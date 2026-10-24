@@ -1,4 +1,112 @@
-# Validation — 2026-10-24: memory and export follow-up
+# Validation — 2026-10-24: SideSketch 0.3.0 local MCP
+
+## Delivered and installed
+
+The native C executable now includes an event-driven stdio MCP adapter with 13
+tools. It connects to the existing private desktop bridge without initializing
+GTK in the adapter. Tools return bounded JSON facts and inline PNG previews from
+the same committed revision. Canvas identity/revision checks, edit locks, atomic
+batches, bounded history, and the existing human viewport are preserved.
+
+Both requested creation layers are included: row/column/grid placement,
+alignment, spacing and shared style patches; and editable buttons, labeled
+inputs and cards built from ordinary shapes. Layout is applied once, without
+resizing existing objects. Shared styling is a batch patch rather than a persistent
+token binding. The document remains version 2 and existing CLI operations remain
+available. Remote MCP transport and persistent constraint layout remain deferred.
+
+The menu launcher uses `~/.local/bin/sidesketch`. Save and reopen existing editor
+windows to load 0.3; older running windows report `UPGRADE_REQUIRED`. Test canvases
+use isolated data and do not replace or edit human drawings.
+
+## Verification
+
+- `make check`: 20 core checks, native UI scenarios, 19 legacy bridge/CLI tests,
+  and 13 MCP tests passed.
+- `make check-sanitize`: the same suites passed address, undefined-behavior and
+  float-cast checks. Ten model checks and three headless MCP protocol tests also
+  passed with leak detection enabled. GTK/Pango runs disable leak detection
+  because those system libraries retain global font caches.
+- `GDK_SCALE=2 make test-ui`: passed. Normal tests use the actual 1.25× compositor.
+- Clang analysis of agent, MCP, bridge, main and UI modules: no diagnostics.
+- Cases cover modern/legacy discovery, headless schemas, malformed and oversized
+  frames, partial UTF-8, cancellation/EOF during bridge IO, stale references and
+  pages, locks, atomic failure, expanded limits, history/undo/redo, recipes,
+  alignment/distribution/grid geometry, contrast, overflow, scoped exports,
+  preview failure after commit, raw command revision tracking, and separate
+  canvas creation.
+
+Native host checks against the installed executable passed without invoking a
+model: Codex 0.164.0 discovered 13 tools through app-server; Hermes connected and
+discovered 13 tools; OpenCode 2.0.16 lists SideSketch connected through its service.
+Claude Code is not installed; setup instructions are provided in `MCP.md`.
+These checks validate tool negotiation, not the quality of every model's designs.
+
+All three installed hosts are registered using their native add commands. Other
+settings were compared with private backups and preserved. Backups are under
+`~/.local/state/sidesketch/mcp-setup-0.3.0-20261024-163446/`; they are not committed.
+Reconnect/restart agent hosts to load the updated tools. OpenCode's service was
+returned to the normal global configuration after an isolated test; its existing
+TinyFish connection is also present.
+
+## Memory and storage
+
+MiB from `/proc/PID/smaps_rollup`; RSS includes shared pages, PSS apportions them.
+All samples had zero swap. The editor comparison uses identical isolated workloads
+and 1100 × 715 canvases, with three idle runs and one heavy run per executable.
+
+| Editor workload | 0.2 RSS | 0.3 RSS | 0.2 PSS | 0.3 PSS |
+|---|---:|---:|---:|---:|
+| Empty, median | 58.90 | 59.02 | 39.29 | 39.49 |
+| 1,000 labeled shapes | 65.92 | 65.83 | 46.31 | 46.27 |
+| Plus 8,000-point stroke | 70.64 | 69.94 | 51.03 | 50.38 |
+| After editing and undo/redo | 70.64 | 69.95 | 51.03 | 50.39 |
+
+All editor phases pass the +5 MiB gate; idle RSS remains below 80 MiB.
+The adapter was measured separately in three runs, using 60 recipes (140 shapes),
+five cycles of ten image inspections plus a style edit, then three simultaneous
+adapters. External agent-host memory is excluded.
+
+| MCP measurement | Range across three runs |
+|---|---:|
+| Idle adapter RSS / PSS | 14.04–14.13 / 4.89–4.96 MiB |
+| Warmed adapter RSS / PSS | 17.14–17.27 / 7.33–7.43 MiB |
+| Additional RSS/PSS retained after first cycle | at most 0.07 MiB |
+| Recipe editor plus three adapters, total PSS | 53.30–53.47 MiB |
+
+The adapter passes the 40 MiB idle and 5 MiB repeated-growth gates. Exactly one
+private preview file was reused and cleaned on shutdown. These bounded workloads
+do not establish a memory ceiling for every document or client.
+
+No runtime packages, fonts, models or new shared-library dependencies were added.
+The executable still links the same 16 direct libraries. The installed file
+payload remains within the original 151,835-byte payload plus 256 KiB allowance;
+exact executable and installation sizes are recorded in
+`mcp-resource-comparison.json`. Build binaries, test artifacts, client hosts,
+private configuration backups and drawings are excluded from that payload.
+
+## Reproduction and records
+
+```sh
+make check
+GDK_SCALE=2 make test-ui
+make check-sanitize
+python3 tests/resources.py
+python3 tests/mcp_resources.py
+SIDESKETCH_TEST_BIN="$HOME/.local/bin/sidesketch" python3 tests/client_smoke.py
+```
+
+`mcp-resource-comparison.json` preserves the matched editor and three adapter runs.
+Raw local logs are `build/mcp-full-check.log`, `build/mcp-sanitize.log`,
+`build/mcp-ui-scale2.log`, `build/mcp-analysis.log`, and
+`build/mcp-client-smoke.log`. The previous executable is preserved as
+`build/sidesketch-02-mcp-baseline`. Client registration details, checksums and
+backup locations are in the untracked `build/mcp-registration.json`.
+The project uses local Git; no remote or upload was created.
+
+---
+
+# Historical validation — 2026-10-24: memory and export follow-up
 
 **Installation update — 2026-10-24:** The tested SideSketch 0.2.0 build is now
 installed at `~/.local/bin/sidesketch`, and the app-menu launcher points to it.

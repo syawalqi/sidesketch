@@ -84,7 +84,9 @@ class ProtocolTests(unittest.TestCase):
                     self.assertEqual(client.data('list_canvases')['items'],[])
                     self.assertFalse(client.rpc('tools/call',{'name':'list_canvases'})['result']['isError'])
                     bad=client.call('compose',canvas={},items=[])
-                    self.assertEqual(bad['error']['code'],-32602)
+                    self.assertTrue(bad['result']['isError'])
+                    self.assertIn('required',bad['result']['structuredContent']['message'])
+                    self.assertEqual(client.call('not_a_tool')['error']['code'],-32602)
                     self.assertEqual(client.rpc('unknown',{})['error']['code'],-32601)
                     self.assertFalse(client.rpc('ping',{}).get('error'))
                 finally:client.close()
@@ -233,6 +235,9 @@ class CanvasTests(unittest.TestCase):
         text=[o for o in facts['objects'] if o['type']=='text']
         self.assertEqual({o['render']['text_color'] for o in text},{'#191e26'})
         self.assertFalse(facts['warnings'])
+        self.client.data('compose',canvas=self.ref(),items=[{'id':'dark-button','kind':'button','style':{'fill':'#191e26'}}],include_image=False)
+        facts=self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'object','id':'dark-button'},include_image=False)
+        self.assertEqual(facts['objects'][0]['render']['text_color'],'#edf2f8')
     def test_08_stale_pages_and_noop(self):
         old=self.ref()
         self.client.data('apply_edits',canvas=old,commands=[{'op':'move','id':'grid-a','dx':1}],include_image=False)

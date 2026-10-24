@@ -1246,6 +1246,8 @@ static const char *methods =
 static void bridge_help(const char *action) {
   g_print(
       "SideSketch bridge %s\nMethods: %s\n"
+      "Agent helpers: tools (offline schemas), agent TOOL < JSON; "
+      "inspect/compose/arrange/style < JSON\n"
       "Session: --session UUID|PREFIX|NAME --actor NAME\n"
       "Reads: --compact|--summary --offset N --limit N --facts --diff\n"
       "Pinned reads: --document ID --generation N --revision N\n"

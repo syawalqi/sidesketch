@@ -25,11 +25,16 @@ claude mcp add --transport stdio --scope user sidesketch -- "$HOME/.local/bin/si
 ```
 
 Reconnect/restart the host's MCP connection after setup or upgrading SideSketch.
+The installed OpenCode 2 CLI stores entries under `mcp.servers`; use its native
+add command instead of copying an older flat `mcp` example. If the service has not
+loaded a newly added server, run `opencode reload`, then
+`opencode api post /api/experimental/mcp/sidesketch/connect --data '{}'`.
 Servers need access to the same desktop user and `XDG_RUNTIME_DIR` as the editor.
 The model may run in the cloud while the host and adapter run locally. A cloud
 container on another machine cannot use this local connection directly.
 
-A typical JSON configuration entry (client-specific outer keys differ) is:
+A Claude Code-style JSON server entry is shown below. Other clients have
+different configuration structures; prefer their native add commands above.
 
 ```json
 {"sidesketch":{"command":"/absolute/path/to/sidesketch","args":["mcp"]}}

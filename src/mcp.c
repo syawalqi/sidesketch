@@ -434,7 +434,10 @@ static void message(Server *s, const char *text, gsize length) {
       goto done;
     }
     if (!agent_validate(name, args, &error)) {
-      respond(s, id, NULL, -32602, error->message, NULL);
+      if (g_str_has_prefix(error->message, "Unknown tool:"))
+        respond(s, id, NULL, -32602, error->message, NULL);
+      else
+        respond(s, id, tool_result(NULL, error, modern), 0, NULL, NULL);
       g_clear_error(&error);
       goto done;
     }

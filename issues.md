@@ -17,7 +17,8 @@ The original observations below are retained as historical context. Current stat
 | 30 | Addressed: explicit temporary highlight/presence API |
 | 31 | Bridge z-order implemented; full layer panel deferred |
 | 32 | Bounded transaction summaries/diffs implemented; durable activity database deferred |
-| 33–34 | Deferred: auto-layout/routing and the broader feature bundle |
+| 33 | One-shot layout foundation implemented in 0.3; persistent auto-layout and advanced routing deferred |
+| 34 | Broader feature bundle remains deferred |
 | 35–36 | Addressed: conservative stale socket cleanup, compact discovery and pinned pagination |
 | 37 | Limits intentionally retained and exposed in capabilities/help |
 | 38 | Execution failures include a command index; aggregate failures remain batch-wide |

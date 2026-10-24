@@ -1,6 +1,7 @@
 """Use installed hosts to discover SideSketch tools, without model generation."""
 import json
 import os
+import re
 from pathlib import Path
 import select
 import shutil
@@ -63,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='ss-host-smoke-') as directory:
         Path('build/mcp-opencode-smoke.log').write_text(r.stdout+r.stderr)
         assert r.returncode==0,('OpenCode discovery failed; see build/mcp-opencode-smoke.log',r.returncode)
         assert 'sidesketch' in r.stdout,'Connect SideSketch with opencode mcp add --global first'
-        assert 'connected' in r.stdout.lower(),r.stdout
+        assert any('sidesketch' in line and re.search(r'\bconnected\b',line.lower()) for line in r.stdout.splitlines()),r.stdout
         results['opencode']={'exit_code':r.returncode,'output':r.stdout.strip()}
         print('OpenCode: native MCP discovery passed',flush=True)
 Path('build/mcp-clients.json').write_text(json.dumps(results,indent=2)+'\n')

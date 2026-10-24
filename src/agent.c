@@ -352,7 +352,9 @@ JsonNode *agent_catalog(void) {
     json_object_set_boolean_member(
         annotations, "destructiveHint",
         !strcmp(t->name, "apply_edits") || !strcmp(t->name, "undo") ||
-            !strcmp(t->name, "redo") || !strcmp(t->name, "export_canvas"));
+            !strcmp(t->name, "redo") || !strcmp(t->name, "export_canvas") ||
+            !strcmp(t->name, "arrange") || !strcmp(t->name, "style") ||
+            !strcmp(t->name, "save_canvas"));
     json_object_set_boolean_member(annotations, "openWorldHint", FALSE);
     json_object_set_object_member(o, "annotations", annotations);
     json_array_add_element(json_node_get_array(catalog), entry);
@@ -688,7 +690,7 @@ static gboolean add_recipe(GPtrArray *shapes, JsonObject *item,
     g_free(s->stroke);
     s->stroke = g_strdup("#79e3bd");
     g_free(s->text_color);
-    s->text_color = g_strdup("#191e26");
+    s->text_color = g_strdup("auto");
     g_ptr_array_add(shapes, s);
   } else if (!strcmp(kind, "input")) {
     if (w < 25 || h < 76)

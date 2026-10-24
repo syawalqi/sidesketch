@@ -1,0 +1,707 @@
+{
+  "date": "2026-10-24",
+  "version": "0.3.0",
+  "editor_baseline": {
+    "idle_runs": [
+      [
+        {
+          "Rss": 58.9,
+          "Pss": 39.25,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.9,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 58.9,
+          "Pss": 39.25,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.9,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 58.9,
+          "Pss": 39.25,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.9,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 58.88,
+          "Pss": 39.29,
+          "Private_Dirty": 10.97,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.88,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 58.88,
+          "Pss": 39.29,
+          "Private_Dirty": 10.97,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.88,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 58.88,
+          "Pss": 39.29,
+          "Private_Dirty": 10.97,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.88,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.14,
+          "Pss": 39.44,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.14,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.14,
+          "Pss": 39.44,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.14,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.14,
+          "Pss": 39.44,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.14,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ]
+    ],
+    "create_1000_ms": 96.3,
+    "1000_shapes": {
+      "Rss": 65.92,
+      "Pss": 46.31,
+      "Private_Dirty": 17.82,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 65.92,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "long_stroke_ms": 208.5,
+    "1000_shapes_and_stroke": {
+      "Rss": 70.64,
+      "Pss": 51.03,
+      "Private_Dirty": 22.54,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 70.64,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "edit_with_1000_ms": 207.1,
+    "after_edit": {
+      "Rss": 70.64,
+      "Pss": 51.03,
+      "Private_Dirty": 22.54,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 70.64,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "after_undo_redo": {
+      "Rss": 70.64,
+      "Pss": 51.03,
+      "Private_Dirty": 22.54,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 70.64,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "temporary_cli_peak_RSS_MiB": 32.87
+  },
+  "editor_current": {
+    "idle_runs": [
+      [
+        {
+          "Rss": 58.99,
+          "Pss": 39.37,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.99,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 58.99,
+          "Pss": 39.37,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.99,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 58.99,
+          "Pss": 39.37,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 58.99,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.02,
+          "Pss": 39.49,
+          "Private_Dirty": 11.16,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.02,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.02,
+          "Pss": 39.49,
+          "Private_Dirty": 11.16,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.02,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.02,
+          "Pss": 39.49,
+          "Private_Dirty": 11.16,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.02,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.24,
+          "Pss": 39.64,
+          "Private_Dirty": 11.16,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.24,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.24,
+          "Pss": 39.64,
+          "Private_Dirty": 11.16,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.24,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.24,
+          "Pss": 39.64,
+          "Private_Dirty": 11.16,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.24,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ]
+    ],
+    "create_1000_ms": 97.1,
+    "1000_shapes": {
+      "Rss": 65.83,
+      "Pss": 46.27,
+      "Private_Dirty": 17.99,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 65.83,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "long_stroke_ms": 207.5,
+    "1000_shapes_and_stroke": {
+      "Rss": 69.94,
+      "Pss": 50.38,
+      "Private_Dirty": 22.1,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 69.94,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "edit_with_1000_ms": 207.4,
+    "after_edit": {
+      "Rss": 69.95,
+      "Pss": 50.39,
+      "Private_Dirty": 22.11,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 69.95,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "after_undo_redo": {
+      "Rss": 69.95,
+      "Pss": 50.39,
+      "Private_Dirty": 22.11,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 69.95,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "temporary_cli_peak_RSS_MiB": 32.92
+  },
+  "adapters": {
+    "runs": [
+      {
+        "idle_adapter": {
+          "Rss": 14.035,
+          "Pss": 4.892,
+          "Private_Dirty": 2.094,
+          "Swap": 0.0,
+          "SwapPss": 0.0
+        },
+        "cycles": [
+          {
+            "editor": {
+              "Rss": 61.973,
+              "Pss": 40.175,
+              "Private_Dirty": 13.359,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.078,
+              "Pss": 7.26,
+              "Private_Dirty": 4.207,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.504,
+              "Pss": 40.706,
+              "Private_Dirty": 13.891,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.082,
+              "Pss": 7.264,
+              "Private_Dirty": 4.211,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.504,
+              "Pss": 40.706,
+              "Private_Dirty": 13.891,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.141,
+              "Pss": 7.322,
+              "Private_Dirty": 4.27,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.504,
+              "Pss": 40.706,
+              "Private_Dirty": 13.891,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.141,
+              "Pss": 7.322,
+              "Private_Dirty": 4.27,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.504,
+              "Pss": 40.706,
+              "Private_Dirty": 13.891,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.145,
+              "Pss": 7.326,
+              "Private_Dirty": 4.273,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          }
+        ],
+        "adapter_growth_MiB": {
+          "Rss": 0.067,
+          "Pss": 0.066
+        },
+        "three_adapters_and_editor_Pss_MiB": 53.3,
+        "preview_files": 1
+      },
+      {
+        "idle_adapter": {
+          "Rss": 14.125,
+          "Pss": 4.949,
+          "Private_Dirty": 2.098,
+          "Swap": 0.0,
+          "SwapPss": 0.0
+        },
+        "cycles": [
+          {
+            "editor": {
+              "Rss": 62.016,
+              "Pss": 40.2,
+              "Private_Dirty": 13.375,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.16,
+              "Pss": 7.316,
+              "Private_Dirty": 4.211,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.551,
+              "Pss": 40.735,
+              "Private_Dirty": 13.91,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.164,
+              "Pss": 7.32,
+              "Private_Dirty": 4.215,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.551,
+              "Pss": 40.735,
+              "Private_Dirty": 13.91,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.223,
+              "Pss": 7.379,
+              "Private_Dirty": 4.273,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.551,
+              "Pss": 40.735,
+              "Private_Dirty": 13.91,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.223,
+              "Pss": 7.379,
+              "Private_Dirty": 4.273,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.551,
+              "Pss": 40.735,
+              "Private_Dirty": 13.91,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.227,
+              "Pss": 7.383,
+              "Private_Dirty": 4.277,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          }
+        ],
+        "adapter_growth_MiB": {
+          "Rss": 0.067,
+          "Pss": 0.067
+        },
+        "three_adapters_and_editor_Pss_MiB": 53.387,
+        "preview_files": 1
+      },
+      {
+        "idle_adapter": {
+          "Rss": 14.055,
+          "Pss": 4.956,
+          "Private_Dirty": 2.09,
+          "Swap": 0.0,
+          "SwapPss": 0.0
+        },
+        "cycles": [
+          {
+            "editor": {
+              "Rss": 62.16,
+              "Pss": 40.25,
+              "Private_Dirty": 13.371,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.211,
+              "Pss": 7.372,
+              "Private_Dirty": 4.207,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.691,
+              "Pss": 40.781,
+              "Private_Dirty": 13.902,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.211,
+              "Pss": 7.372,
+              "Private_Dirty": 4.207,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.691,
+              "Pss": 40.781,
+              "Private_Dirty": 13.902,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.215,
+              "Pss": 7.376,
+              "Private_Dirty": 4.211,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.691,
+              "Pss": 40.781,
+              "Private_Dirty": 13.902,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.215,
+              "Pss": 7.376,
+              "Private_Dirty": 4.211,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          },
+          {
+            "editor": {
+              "Rss": 62.691,
+              "Pss": 40.781,
+              "Private_Dirty": 13.902,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            },
+            "adapter": {
+              "Rss": 17.27,
+              "Pss": 7.431,
+              "Private_Dirty": 4.266,
+              "Swap": 0.0,
+              "SwapPss": 0.0
+            }
+          }
+        ],
+        "adapter_growth_MiB": {
+          "Rss": 0.059,
+          "Pss": 0.059
+        },
+        "three_adapters_and_editor_Pss_MiB": 53.467,
+        "preview_files": 1
+      }
+    ]
+  },
+  "editor_gates": {
+    "Rss": {
+      "deltas_MiB": {
+        "idle": 0.12,
+        "1000_shapes": -0.09,
+        "1000_shapes_and_stroke": -0.7,
+        "after_edit": -0.69,
+        "after_undo_redo": -0.69
+      },
+      "passes_5_MiB": true
+    },
+    "Pss": {
+      "deltas_MiB": {
+        "idle": 0.2,
+        "1000_shapes": -0.04,
+        "1000_shapes_and_stroke": -0.65,
+        "after_edit": -0.64,
+        "after_undo_redo": -0.64
+      },
+      "passes_5_MiB": true
+    }
+  },
+  "measurement_note": "Resource runs preceded final tool annotation/help/error-feedback/button-contrast polish; no allocator, preview, transport or runtime dependency changes followed. Client-host memory excluded.",
+  "installation": {
+    "baseline_payload_bytes": 151835,
+    "allowed_growth_bytes": 262144,
+    "files_bytes": {
+      "executable": 220880,
+      "launcher": 300,
+      "command_alias": 10,
+      "icon.svg": 459,
+      "sidesketch.xml": 358,
+      "LICENSE": 2383,
+      "README.md": 10382,
+      "BRIDGE.md": 14725,
+      "MCP.md": 9632,
+      "VALIDATION.md": 22967
+    },
+    "total_bytes": 282096,
+    "growth_bytes": 130261,
+    "passes_growth_gate": true,
+    "executable_sha256": "e8f3d4ebd843288b544e006e1edd239cc1f8021960102dd6449a38df78f4999f",
+    "direct_libraries": [
+      "libgtk-3.so.0",
+      "libgdk-3.so.0",
+      "libcairo-gobject.so.2",
+      "libgdk_pixbuf-2.0.so.0",
+      "libatk-1.0.so.0",
+      "libpangocairo-1.0.so.0",
+      "libpango-1.0.so.0",
+      "libcairo.so.2",
+      "libharfbuzz.so.0",
+      "libjson-glib-1.0.so.0",
+      "libgio-2.0.so.0",
+      "libgobject-2.0.so.0",
+      "libglib-2.0.so.0",
+      "libz.so.1",
+      "libm.so.6",
+      "libc.so.6"
+    ],
+    "same_direct_libraries": true
+  },
+  "clients": {
+    "codex": "13 tools discovered using native app-server",
+    "hermes": "13 tools discovered using native MCP test",
+    "opencode": "registered server connected in native service",
+    "claude_code": "not installed; instructions only"
+  }
+}
