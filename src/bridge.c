@@ -119,6 +119,7 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
   json_object_set_int_member(
       o, "next_offset", end < a->doc->shapes->len && limit ? (gint64)end : -1);
   json_object_set_int_member(o, "protocol", 1);
+  json_object_set_string_member(o, "editor_version", LD_VERSION);
   json_object_set_boolean_member(o, "can_undo",
                                  !g_queue_is_empty(&a->doc->undo));
   json_object_set_boolean_member(o, "can_redo",
@@ -336,11 +337,13 @@ static gboolean valid_options(JsonObject *o, GError **error) {
     }
   return TRUE;
 }
+static JsonNode *agent_handle(Client *c, JsonObject *o, GError **error);
 static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
   App *a = c->bridge->app;
   if (!valid_options(o, error))
     return NULL;
   const char *method = jstr(o, "method", "");
+  if (!strcmp(method, "agent")) return agent_handle(c, o, error);
   const char *actor = jstr(o, "actor", "agent");
   if (strlen(actor) > 64) {
     fail(error, "Actor name exceeds 64 characters");
@@ -375,6 +378,8 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
   if (!strcmp(method, "capabilities")) {
     JsonNode *n = json_object_node();
     JsonObject *r = json_node_get_object(n);
+    json_object_set_string_member(r, "editor_version", LD_VERSION);
+    json_object_set_boolean_member(r, "agent_tools", TRUE);
     json_object_set_int_member(r, "max_request_bytes", LD_MAX_REQUEST);
     json_object_set_int_member(r, "max_document_bytes", LD_MAX_DOCUMENT);
     json_object_set_int_member(r, "max_history_bytes", LD_MAX_HISTORY);
@@ -653,6 +658,165 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
   }
   fail(error, "Unknown bridge method: %s", method);
   return NULL;
+}
+static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
+  App *a = c->bridge->app;
+  const char *tool = jstr(request, "tool", "");
+  if (!json_object_has_member(request, "arguments") ||
+      !JSON_NODE_HOLDS_OBJECT(json_object_get_member(request, "arguments"))) {
+    fail(error, "Agent call requires arguments object");
+    return NULL;
+  }
+  JsonObject *args = json_object_get_object_member(request, "arguments");
+  if (!agent_validate(tool, args, error))
+    return NULL;
+  if (!json_object_has_member(args, "canvas")) {
+    fail(error, "This tool is handled by the native client");
+    return NULL;
+  }
+  JsonObject *canvas = json_object_get_object_member(args, "canvas");
+  if (strcmp(jstr(canvas, "session", ""), c->bridge->session) ||
+      strcmp(jstr(canvas, "document", ""), a->doc->id) ||
+      jnum(canvas, "generation", -1) != a->doc->generation) {
+    fail(error,
+         "DRAWING_CHANGED: list canvases and inspect the intended document");
+    return NULL;
+  }
+  gboolean inspect = !strcmp(tool, "inspect_canvas"),
+           history = !strcmp(tool, "get_history");
+  if ((!inspect && !history) || jnum(args, "offset", 0) > 0) {
+    if (jnum(canvas, "revision", -1) != a->doc->rev) {
+      fail(error, "CONFLICT: canvas revision changed; inspect before editing "
+                  "or continuing pages");
+      return NULL;
+    }
+  }
+  if (!c->bridge->preview_path)
+    c->bridge->preview_path =
+        g_strconcat(c->bridge->path, ".preview.png", NULL);
+  JsonNode *state = state_page(a, 0, 0, FALSE, FALSE);
+  if (inspect) {
+    JsonNode *result =
+        agent_inspect(a, args, state, c->bridge->preview_path, error);
+    json_node_free(state);
+    return result;
+  }
+  json_node_free(state);
+  JsonNode *base = json_object_node();
+  JsonObject *o = json_node_get_object(base);
+  GList *keys = json_object_get_members(args);
+  for (GList *l = keys; l; l = l->next)
+    if (strcmp(l->data, "canvas"))
+      json_object_set_member(
+          o, l->data, json_node_copy(json_object_get_member(args, l->data)));
+  g_list_free(keys);
+  json_object_set_string_member(o, "actor", jstr(args, "actor", "agent"));
+  json_object_set_string_member(o, "document", a->doc->id);
+  json_object_set_int_member(o, "generation", a->doc->generation);
+  json_object_set_boolean_member(o, "compact", TRUE);
+  const char *method = NULL;
+  gboolean edit = !strcmp(tool, "apply_edits") || !strcmp(tool, "compose") ||
+                  !strcmp(tool, "arrange") || !strcmp(tool, "style");
+  if (edit) {
+    JsonArray *commands = agent_compile(a->doc, tool, args, error);
+    if (!commands) {
+      json_node_free(base);
+      return NULL;
+    }
+    json_object_set_array_member(o, "commands", commands);
+    char *expanded=json_string(base,FALSE);
+    gboolean oversized=strlen(expanded)>LD_MAX_REQUEST;
+    g_free(expanded);
+    if(oversized){json_node_free(base);fail(error,"Expanded action exceeds 256 KiB; split into explicit transactions");return NULL;}
+    method = "apply";
+  } else if (history)
+    method = "history";
+  else if (!strcmp(tool, "save_canvas"))
+    method = "save";
+  else if (!strcmp(tool, "export_canvas"))
+    method = "export";
+  else if (!strcmp(tool, "undo") || !strcmp(tool, "redo"))
+    method = tool;
+  else if (!strcmp(tool, "focus_canvas"))
+    method = "viewport";
+  if (!method) {
+    json_node_free(base);
+    fail(error, "Unknown canvas action");
+    return NULL;
+  }
+  if (!strcmp(method, "export") || !strcmp(method, "viewport")) {
+    ExportOptions opts = {0};
+    if (!agent_scope(a, args, &opts, error)) {
+      json_node_free(base);
+      return NULL;
+    }
+    if (!strcmp(method, "viewport")) {
+      if (!opts.region)
+        json_object_set_boolean_member(o, "fit", TRUE);
+      else {
+        double zoom = CLAMP(MIN(MAX(1, a->width - 80) / opts.w,
+                                MAX(1, a->height - 80) / opts.h),
+                            .1, 8);
+        json_object_set_double_member(o, "zoom", zoom);
+        json_object_set_double_member(o, "x",
+                                      opts.x - (a->width / zoom - opts.w) / 2);
+        json_object_set_double_member(o, "y",
+                                      opts.y - (a->height / zoom - opts.h) / 2);
+      }
+    } else if (opts.region) {
+      json_object_set_double_member(o, "x", opts.x);
+      json_object_set_double_member(o, "y", opts.y);
+      json_object_set_double_member(o, "w", opts.w);
+      json_object_set_double_member(o, "h", opts.h);
+    }
+  }
+  json_object_set_string_member(o, "method", method);
+  guint64 before = a->doc->rev;
+  JsonNode *result = handle(c, o, error);
+  json_node_free(base);
+  if (!result)
+    return NULL;
+  if(edit && before==a->doc->rev) {
+    JsonObject *ro=json_node_get_object(result);
+    json_object_set_array_member(ro,"revisions",json_array_new());
+    json_object_set_array_member(ro,"deleted",json_array_new());
+  }
+  if (history) {
+    JsonArray *entries = json_node_get_array(result);
+    gsize diff_bytes=0;
+    for (guint i = 0; i < json_array_get_length(entries); i++) {
+      JsonNode *item = json_array_get_element(entries, i);
+      char *encoded = json_string(item, FALSE);
+      gsize length = strlen(encoded);
+      g_free(encoded);
+      if (length+diff_bytes > 512 * 1024) {
+        JsonObject *entry = json_node_get_object(item);
+        json_object_remove_member(entry, "before");
+        json_object_remove_member(entry, "after");
+        json_object_set_boolean_member(entry, "diff_omitted", TRUE);
+      } else diff_bytes+=length;
+    }
+    return result;
+  }
+  JsonNode *compact = state_page(a, 0, 0, FALSE, FALSE);
+  /* Same main-loop turn: edits, measured facts and PNG share one revision. */
+  JsonNode *feedback = json_object_node();
+  JsonObject *fo = json_node_get_object(feedback);
+  json_object_set_boolean_member(fo, "include_image",
+                                 jbool(args, "include_image", TRUE));
+  JsonNode *snapshot =
+      agent_inspect(a, fo, compact, c->bridge->preview_path, NULL);
+  json_node_free(feedback);
+  json_node_free(compact);
+  if (!snapshot)
+    snapshot = json_object_node();
+  JsonObject *so = json_node_get_object(snapshot);
+  json_object_set_boolean_member(so, "committed",
+                                 !jbool(args, "dry_run", FALSE));
+  json_object_set_boolean_member(so, "changed", before != a->doc->rev);
+  json_object_set_boolean_member(so, "dry_run", jbool(args, "dry_run", FALSE));
+  json_object_set_member(so, "result", result);
+  return snapshot;
 }
 static gboolean process_line(Client *c, const char *line) {
   c->handling = TRUE;
@@ -1005,6 +1169,8 @@ typedef struct {
   GDataInputStream *in;
   GOutputStream *out;
 } Link;
+static GPrivate client_cancel = G_PRIVATE_INIT(NULL);
+void bridge_client_cancel(GCancellable *c) { g_private_set(&client_cancel,c); }
 static void link_close(Link *l) {
   if (l->in)
     g_object_unref(l->in);
@@ -1018,7 +1184,7 @@ static gboolean link_open(Link *l, const char *path, GError **error) {
   GSocketClient *c = g_socket_client_new();
   g_socket_client_set_timeout(c, 5);
   GSocketAddress *addr = g_unix_socket_address_new(path);
-  l->conn = g_socket_client_connect(c, G_SOCKET_CONNECTABLE(addr), NULL, error);
+  l->conn = g_socket_client_connect(c, G_SOCKET_CONNECTABLE(addr), g_private_get(&client_cancel), error);
   g_object_unref(addr);
   g_object_unref(c);
   if (!l->conn)
@@ -1039,11 +1205,11 @@ static JsonNode *request(Link *l, JsonNode *n, GError **error) {
   char *line = g_strconcat(s, "\n", NULL);
   g_free(s);
   gboolean ok =
-      g_output_stream_write_all(l->out, line, strlen(line), NULL, NULL, error);
+      g_output_stream_write_all(l->out, line, strlen(line), NULL, g_private_get(&client_cancel), error);
   g_free(line);
   if (!ok)
     return NULL;
-  char *r = g_data_input_stream_read_line_utf8(l->in, &len, NULL, error);
+  char *r = g_data_input_stream_read_line_utf8(l->in, &len, g_private_get(&client_cancel), error);
   if (!r) {
     if (!error || !*error)
       fail(error, "Disconnected: last edit may have committed; inspect state "
@@ -1183,6 +1349,67 @@ static void cache_revisions(GHashTable *cache, JsonObject *o, const char *key) {
   }
 }
 int bridge_cli(int argc, char **argv) {
+  const char *helper = argc ? argv[0] : "";
+  if (!strcmp(helper, "tools")) {
+    if (argc > 1) {
+      g_print("sidesketch bridge tools — offline tool schemas\n");
+      return !strcmp(argv[1], "--help") ? 0 : 2;
+    }
+    JsonNode *catalog = agent_catalog();
+    print_json(catalog);
+    json_node_free(catalog);
+    return 0;
+  }
+  if (!strcmp(helper, "agent")) {
+    if (argc != 2 || !strcmp(argv[1], "--help")) {
+      g_print("sidesketch bridge agent TOOL < arguments.json; discover with "
+              "bridge tools\n");
+      return argc == 2 ? 0 : 2;
+    }
+    GError *e = NULL;
+    JsonNode *input = read_command(&e), *result = NULL;
+    if (input && JSON_NODE_HOLDS_OBJECT(input))
+      result = agent_remote(argv[1], json_node_get_object(input), &e);
+    else if (!e)
+      fail(&e, "Tool requires one JSON arguments object");
+    if (result) {
+      print_json(result);
+      json_node_free(result);
+    } else
+      g_printerr("%s\n", e ? e->message : "Invalid request");
+    if (input)
+      json_node_free(input);
+    g_clear_error(&e);
+    return result ? 0 : 1;
+  }
+
+  if (!strcmp(helper, "inspect") || !strcmp(helper, "compose") ||
+      !strcmp(helper, "arrange") || !strcmp(helper, "style")) {
+    if (argc > 1) {
+      g_print("sidesketch bridge %s < arguments.json (same arguments as the "
+              "MCP tool; canvas reference required)\n",
+              helper);
+      return !strcmp(argv[1], "--help") ? 0 : 2;
+    }
+    GError *e = NULL;
+    JsonNode *input = read_command(&e), *result = NULL;
+    if (input && JSON_NODE_HOLDS_OBJECT(input))
+      result =
+          agent_remote(!strcmp(helper, "inspect") ? "inspect_canvas" : helper,
+                       json_node_get_object(input), &e);
+    else if (!e)
+      fail(&e, "Helper requires one JSON arguments object");
+    if (result) {
+      print_json(result);
+      json_node_free(result);
+    } else
+      g_printerr("%s\n", e ? e->message : "Invalid helper request");
+    if (input)
+      json_node_free(input);
+    g_clear_error(&e);
+    return result ? 0 : 1;
+  }
+
   const char *action = argc ? argv[0] : "list", *session = NULL,
              *actor = "agent";
   if (!strcmp(action, "--help") || !strcmp(action, "-h")) {
@@ -1512,4 +1739,157 @@ invalid:
              action);
   json_node_free(opts);
   return 2;
+}
+
+/* Shared native client transport, also used by the MCP adapter. */
+JsonNode *bridge_discover(GError **error) {
+  JsonNode *out = json_array_node();
+  char *dir = g_build_filename(g_get_user_runtime_dir(), "sidesketch", NULL);
+  GDir *d = g_dir_open(dir, 0, NULL);
+  g_free(dir);
+  if (!d)
+    return out;
+  const char *name;
+  while ((name = g_dir_read_name(d))) {
+    GCancellable *cancel = g_private_get(&client_cancel);
+    if (cancel && g_cancellable_is_cancelled(cancel))
+      break;
+    if (!g_str_has_prefix(name, "live-") || !g_str_has_suffix(name, ".sock"))
+      continue;
+    char *path =
+        g_build_filename(g_get_user_runtime_dir(), "sidesketch", name, NULL);
+    Link link = {0};
+    GError *local = NULL;
+    if (link_open(&link, path, &local)) {
+      JsonNode *n = req("state", "agent");
+      json_object_set_boolean_member(json_node_get_object(n), "compact", TRUE);
+      JsonNode *r = request(&link, n, &local);
+      json_node_free(n);
+      if (r) {
+        if (jbool(json_node_get_object(r), "ok", FALSE)) {
+          JsonNode *item = json_node_copy(
+              json_object_get_member(json_node_get_object(r), "result"));
+          JsonObject *io = json_node_get_object(item), *ref = json_object_new();
+          json_object_set_string_member(ref, "session",
+                                        jstr(io, "session", ""));
+          json_object_set_string_member(ref, "document", jstr(io, "id", ""));
+          json_object_set_int_member(ref, "generation",
+                                     jnum(io, "generation", 0));
+          json_object_set_int_member(ref, "revision", jnum(io, "revision", 0));
+          json_object_set_object_member(io, "canvas", ref);
+          json_array_add_element(json_node_get_array(out), item);
+        }
+        json_node_free(r);
+      }
+    }
+    link_close(&link);
+    g_clear_error(&local);
+    g_free(path);
+  }
+  g_dir_close(d);
+  return out;
+}
+JsonNode *bridge_call(const char *session, JsonNode *n, GError **error) {
+  /* Full UUID only: never interpolate arbitrary path fragments. */
+  if (!g_uuid_string_is_valid(session)) {
+    fail(error, "Invalid full canvas session UUID");
+    return NULL;
+  }
+  char *name = g_strdup_printf("live-%s.sock", session),
+       *path =
+           g_build_filename(g_get_user_runtime_dir(), "sidesketch", name, NULL);
+  g_free(name);
+  Link link = {0};
+  JsonNode *result = NULL;
+  if (link_open(&link, path, error))
+    result = request(&link, n, error);
+  link_close(&link);
+  g_free(path);
+  return result;
+}
+JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error) {
+  if (!agent_validate(tool, args, error))
+    return NULL;
+  if (!strcmp(tool, "list_canvases"))
+    return bridge_discover(error);
+  if (!strcmp(tool, "create_canvas")) {
+    const char *name = jstr(args, "name", "Untitled");
+    if (!*name) {
+      fail(error, "Canvas name must not be empty");
+      return NULL;
+    }
+    char *exe = g_file_read_link("/proc/self/exe", error);
+    if (!exe)
+      return NULL;
+    gchar *argv[] = {exe, "--new", (char *)name, NULL};
+    GPid pid = 0;
+    gboolean ok =
+        g_spawn_async(NULL, argv, NULL,
+                      G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, &pid, error);
+    g_free(exe);
+    if (!ok)
+      return NULL;
+    for (int i = 0; i < 100; i++) {
+      GCancellable *cancel = g_private_get(&client_cancel);
+      if (cancel && g_cancellable_is_cancelled(cancel)) {
+        g_spawn_close_pid(pid);
+        fail(error, "Creation cancelled; list canvases before retrying because "
+                    "the window may already exist");
+        return NULL;
+      }
+      JsonNode *sessions = bridge_discover(NULL);
+      JsonArray *a = json_node_get_array(sessions);
+      for (guint k = 0; k < json_array_get_length(a); k++) {
+        JsonObject *s = json_array_get_object_element(a, k);
+        if (jnum(s, "pid", 0) == pid) {
+          JsonNode *out = json_object_node();
+          JsonObject *o = json_node_get_object(out), *ref = json_object_new();
+          json_object_set_string_member(ref, "session", jstr(s, "session", ""));
+          json_object_set_string_member(ref, "document", jstr(s, "id", ""));
+          json_object_set_int_member(ref, "generation",
+                                     jnum(s, "generation", 0));
+          json_object_set_int_member(ref, "revision", jnum(s, "revision", 0));
+          json_object_set_object_member(o, "canvas", ref);
+          json_object_set_int_member(o, "pid", pid);
+          json_object_set_string_member(o, "name", jstr(s, "name", ""));
+          json_node_free(sessions);
+          g_spawn_close_pid(pid);
+          return out;
+        }
+      }
+      json_node_free(sessions);
+      g_usleep(50000);
+    }
+    g_spawn_close_pid(pid);
+    fail(error,
+         "Canvas did not become available; check desktop display access. "
+         "Creation may still finish: list canvases before retrying.");
+    return NULL;
+  }
+  JsonObject *canvas = json_object_get_object_member(args, "canvas");
+  JsonNode *n = req("agent", jstr(args, "actor", "agent"));
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "tool", tool);
+  json_object_set_object_member(o, "arguments", json_object_ref(args));
+  JsonNode *r = bridge_call(jstr(canvas, "session", ""), n, error);
+  json_node_free(n);
+  if (!r) {
+    if(error&&*error)g_prefix_error(error,"DISCONNECTED: inspect the canvas before retrying; an edit may have committed. ");
+    return NULL;
+  }
+  JsonObject *response = json_node_get_object(r);
+  JsonNode *out = NULL;
+  if (jbool(response, "ok", FALSE))
+    out = json_node_copy(json_object_get_member(response, "result"));
+  else {
+    const char *message = jstr(response, "error", "Bridge operation failed");
+    if (strstr(message, "Unknown bridge method"))
+      fail(error, "UPGRADE_REQUIRED: Reopen this canvas with SideSketch 0.3 to "
+                  "use MCP tools");
+    else
+      fail(error, "%s: %s", jstr(response, "code", "INVALID"), message);
+  }
+  json_node_free(r);
+  return out;
 }

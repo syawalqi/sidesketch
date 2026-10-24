@@ -4,7 +4,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.2.0"
+#define LD_VERSION "0.3.0"
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"
@@ -150,3 +150,18 @@ void app_refresh(App *app);
 void app_fit(App *app);
 gboolean app_save(App *app);
 int app_run(int argc, char **argv, const char *path);
+int app_new(int argc, char **argv, const char *name);
+int mcp_run(void);
+JsonNode *agent_catalog(void);
+gboolean agent_validate(const char *tool, JsonObject *args, GError **error);
+JsonArray *agent_compile(Doc *doc, const char *tool, JsonObject *args,
+                         GError **error);
+JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
+                        const char *preview_path, GError **error);
+JsonNode *bridge_discover(GError **error);
+JsonNode *bridge_call(const char *session, JsonNode *request, GError **error);
+JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error);
+
+gboolean agent_scope(App *app, JsonObject *args, ExportOptions *options,
+                     GError **error);
+void bridge_client_cancel(GCancellable *cancel);

@@ -4,7 +4,7 @@ CPPFLAGS += $(shell pkg-config --cflags $(PKGS)) -Isrc
 CFLAGS ?= -Os -g
 CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
-SOURCES = src/main.c src/model.c src/render.c src/export.c src/bridge.c src/ui.c
+SOURCES = src/main.c src/model.c src/render.c src/export.c src/bridge.c src/ui.c src/agent.c src/mcp.c
 OBJECTS = $(SOURCES:src/%.c=build/%.o)
 all: build/sidesketch
 build/%.o: src/%.c src/ld.h
@@ -17,14 +17,14 @@ build/test: tests/test.c src/model.c src/render.c src/export.c src/ld.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test.c src/model.c src/render.c src/export.c $(LDLIBS) -o $@
 test: build/test
 	./build/test
-build/test-ui: tests/ui.c src/ui.c src/bridge.c src/model.c src/render.c src/export.c src/ld.h
+build/test-ui: tests/ui.c src/agent.c src/ui.c src/bridge.c src/model.c src/render.c src/export.c src/ld.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/ui.c src/model.c src/render.c src/export.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/ui.c src/model.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
 test-ui: build/test-ui
 	python3 tests/run-ui.py
 build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) src/ld.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/dialog_resources.c src/model.c src/render.c src/export.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/dialog_resources.c src/model.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
 build/test-font-resources: tests/font_resources.c src/model.c src/render.c src/ld.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/font_resources.c src/model.c src/render.c $(LDLIBS) -ldl -o $@
@@ -37,16 +37,19 @@ build/sidesketch-sanitize: $(SOURCES) src/ld.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) $(SOURCES) $(LDLIBS) -o $@
 build/test-ui-sanitize: tests/ui.c $(SOURCES) src/ld.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/ui.c src/model.c src/render.c src/export.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/ui.c src/model.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
 check-sanitize: build/test-sanitize build/sidesketch-sanitize build/test-ui-sanitize
 	ASAN_OPTIONS=detect_leaks=0 ./build/test-sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize -p /model
 	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py
 	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/integration.py
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py
+	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py ProtocolTests
 check: all
 	$(MAKE) test
 	$(MAKE) test-ui
 	python3 tests/integration.py
+	python3 tests/mcp.py
 install: build/sidesketch
 	install -Dm755 build/sidesketch $(HOME)/.local/bin/sidesketch
 	strip $(HOME)/.local/bin/sidesketch
@@ -57,6 +60,7 @@ install: build/sidesketch
 	install -Dm644 LICENSE $(HOME)/.local/share/doc/sidesketch/LICENSE
 	install -Dm644 README.md $(HOME)/.local/share/doc/sidesketch/README.md
 	install -Dm644 BRIDGE.md $(HOME)/.local/share/doc/sidesketch/BRIDGE.md
+	install -Dm644 MCP.md $(HOME)/.local/share/doc/sidesketch/MCP.md
 	install -Dm644 VALIDATION.md $(HOME)/.local/share/doc/sidesketch/VALIDATION.md
 	sed -i 's|^Exec=.*|Exec=$(HOME)/.local/bin/sidesketch %f|' $(HOME)/.local/share/applications/sidesketch.desktop
 	rm -f $(HOME)/.local/share/applications/lazydraw-desktop.desktop

@@ -10,12 +10,29 @@ int main(int argc, char **argv) {
   g_set_application_name("SideSketch");
   if (argc > 1 && !strcmp(argv[1], "bridge"))
     return bridge_cli(argc - 2, argv + 2);
+  if (argc > 1 && !strcmp(argv[1], "mcp")) {
+    if (argc > 2) {
+      if (!strcmp(argv[2], "--help")) {
+        puts("sidesketch mcp — local MCP server over stdin/stdout; no GUI "
+             "initialization");
+        return 0;
+      }
+      return 2;
+    }
+    return mcp_run();
+  }
+  if (argc > 1 && !strcmp(argv[1], "--new")) {
+    if (argc > 3 || (argc == 3 && (!*argv[2] || strlen(argv[2]) > 4096)))
+      return 2;
+    return app_new(1, argv, argc == 3 ? argv[2] : "Untitled");
+  }
   if (argc > 1 && !strcmp(argv[1], "--version")) {
     puts(LD_VERSION);
     return 0;
   }
   if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
     puts("SideSketch " LD_VERSION "\nUsage: sidesketch [drawing.ldv.json]\n"
+         "  sidesketch --new [NAME]\n  sidesketch mcp\n"
          "  sidesketch bridge COMMAND --help\n  sidesketch export FILE "
          "--output FILE [OPTIONS]\n"
          "Export options: --format svg|png|text --background "

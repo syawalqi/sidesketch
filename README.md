@@ -2,7 +2,7 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
-Version 0.2 keeps the same installed libraries and event-driven architecture.
+Version 0.3 keeps the same installed libraries and event-driven architecture.
 GTK, Cairo, Pango, GLib/GIO, JSON-GLib, and the C build tools were already installed
 on this machine. Nothing is downloaded by the build.
 
@@ -20,6 +20,18 @@ app; measurements and verification are recorded in `VALIDATION.md`.
 SideSketch was previously named LazyDraw Desktop. The old `lazydraw-desktop`
 command remains a symlink to `sidesketch`, so existing command references keep
 working without a second executable. Existing `.ldv.json` drawings still open.
+
+## Agent tools (MCP)
+
+`sidesketch mcp` exposes local typed tools to Codex, Claude Code, Hermes, and
+OpenCode. Agents can discover/open canvases, inspect inline PNGs and measured text,
+apply revision-protected edits, arrange rows/columns/grids, align/distribute items,
+share style patches, and compose button/input/card recipes from editable shapes.
+The same operations are available through the CLI, with schemas from
+`sidesketch bridge tools`. See [MCP.md](MCP.md) for setup, tool arguments, and limits.
+The adapter runs only while a host is connected; it initializes no GTK window and
+adds no runtime libraries or network listener. `sidesketch --new NAME` opens a
+separate empty drawing without reopening the last document.
 
 ## Drawing
 

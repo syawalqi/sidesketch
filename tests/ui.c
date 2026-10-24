@@ -222,6 +222,33 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_nonnull(strstr(e->message, "BUSY"));
     g_clear_error(&e);
     g_free(cmd);
+    /* Typed helper calls share the same human gesture locks. */
+    JsonNode *typed = req("agent", "test-agent");
+    JsonObject *to = json_node_get_object(typed), *args = json_object_new();
+    json_object_set_string_member(to, "tool", "style");
+    JsonObject *canvas = json_object_new();
+    json_object_set_string_member(canvas, "session", a->bridge->session);
+    json_object_set_string_member(canvas, "document", a->doc->id);
+    json_object_set_int_member(canvas, "generation", a->doc->generation);
+    json_object_set_int_member(canvas, "revision", a->doc->rev);
+    json_object_set_object_member(args, "canvas", canvas);
+    JsonArray *targets = json_array_new();
+    JsonObject *target = json_object_new();
+    json_object_set_string_member(target, "id", rect_id);
+    json_array_add_object_element(targets, target);
+    json_object_set_array_member(args, "targets", targets);
+    JsonObject *changes = json_object_new();
+    json_object_set_boolean_member(changes, "bold", TRUE);
+    json_object_set_object_member(args, "changes", changes);
+    json_object_set_boolean_member(args, "include_image", FALSE);
+    json_object_set_object_member(to, "arguments", args);
+    Client typed_client = {.bridge = a->bridge};
+    JsonNode *typed_result = handle(&typed_client, to, &e);
+    g_assert_null(typed_result);
+    g_assert_nonnull(strstr(e->message, "BUSY"));
+    g_clear_error(&e);
+    g_free(typed_client.actor);
+    typed_client.actor = NULL;
     cmd = g_strdup_printf(
         "[{\"op\":\"move\",\"id\":\"%s\",\"dy\":20,\"expected_revision\":1}]",
         ellipse_id);
@@ -241,6 +268,27 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 340);
     g_assert_cmpfloat(doc_find(a->doc, ellipse_id)->y, ==, 220);
     g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
+    /* A failed image after commit must not report the mutation as failed. */
+    char *preview_path = a->bridge->preview_path;
+    a->bridge->preview_path =
+        g_strdup("/proc/sidesketch-preview-unwritable.png");
+    json_object_set_int_member(canvas, "revision", a->doc->rev);
+    json_object_set_boolean_member(args, "include_image", TRUE);
+    guint64 before_preview = a->doc->rev;
+    typed_result = handle(&typed_client, to, &e);
+    g_assert_no_error(e);
+    g_assert_nonnull(typed_result);
+    g_assert_true(
+        jbool(json_node_get_object(typed_result), "committed", FALSE));
+    g_assert_nonnull(
+        strstr(jstr(json_node_get_object(typed_result), "preview_warning", ""),
+               "PNG"));
+    g_assert_cmpuint(a->doc->rev, ==, before_preview + 1);
+    json_node_free(typed_result);
+    json_node_free(typed);
+    g_free(typed_client.actor);
+    g_free(a->bridge->preview_path);
+    a->bridge->preview_path = preview_path;
     Shape *s = doc_find(a->doc, rect_id);
     double old = s->w;
     mouse(a, s->x + s->w, s->y + s->h, 1, 0);

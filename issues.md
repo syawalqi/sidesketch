@@ -10,7 +10,8 @@ The original observations below are retained as historical context. Current stat
 | 1–13 | Addressed: shared measured typography, explicit overflow, text/fill controls, legible themed/scoped exports, live export and save, annotations |
 | 14 | Raster export downscales; finite allocation and text-cell limits deliberately retained |
 | 15–23 | Addressed: compact replies, bounded history/diffs with author attribution, multiline JSON, dry-run, filters/help, viewport framing, name/prefix selection |
-| 24–25 | Deferred: MCP/typed tools and persistent replay |
+| 24 | Implemented in 0.3: local MCP, typed tools, inspection, layouts, and recipes |
+| 25 | Deferred: persistent replay |
 | 26 | Addressed: discovery summaries include document state |
 | 27–29 | Deferred: actor authentication, access controls, and comments |
 | 30 | Addressed: explicit temporary highlight/presence API |
@@ -130,3 +131,12 @@ For the "share ideas fast" goal, the five that matter most:
     retention. Repeated work levels off within the measured workloads; results
     and limits are in VALIDATION.md. No speculative cache-flushing behavior was
     added to the editor. Image formats release the hidden text-preview contents.
+
+## Agent convenience — 0.3
+
+52. **[implemented] Local MCP access.** Native stdio adapter, modern/legacy protocol,
+    typed schemas/examples, inline previews, and revision-protected tool calls.
+53. **[implemented] Layout foundation.** Rows, columns, uniform grids, alignment,
+    equal-gap distribution, and group-aware shared visual patches.
+54. **[implemented] Small UI recipe set.** Buttons, labeled inputs, and cards expand
+    into normal editable shapes in one atomic composition/layout transaction.

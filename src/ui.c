@@ -2183,7 +2183,7 @@ static void responsive(GtkWidget *widget, GtkAllocation *allocation,
   g_list_free(children);
 }
 
-int app_run(int argc, char **argv, const char *path) {
+static int app_run_full(int argc, char **argv, const char *path, const char *new_name) {
   gtk_init(&argc, &argv);
   g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
                TRUE, "gtk-enable-animations", FALSE, NULL);
@@ -2212,14 +2212,14 @@ int app_run(int argc, char **argv, const char *path) {
       JsonObject *o = json_node_get_object(n);
       a.grid = jbool(o, "grid", TRUE);
       a.snap = jbool(o, "snap", FALSE);
-      if (!initial && *jstr(o, "last", ""))
+      if (!initial && !new_name && *jstr(o, "last", ""))
         initial = g_strdup(jstr(o, "last", ""));
     }
     if (n)
       json_node_free(n);
     g_free(settings);
   }
-  a.doc = doc_new("Untitled");
+  a.doc = doc_new(new_name ? new_name : "Untitled");
   GError *startup_error = NULL;
   if (initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
     if (!doc_load(a.doc, initial, &startup_error)) {
@@ -2427,4 +2427,10 @@ int app_run(int argc, char **argv, const char *path) {
   g_free(a.highlight);
   g_free(a.settings_path);
   return 0;
+}
+int app_run(int argc, char **argv, const char *path) {
+  return app_run_full(argc, argv, path, NULL);
+}
+int app_new(int argc, char **argv, const char *name) {
+  return app_run_full(argc, argv, NULL, name);
 }

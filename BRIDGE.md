@@ -249,5 +249,16 @@ selection or viewport; omit `--id` to clear it. `viewport --id ID` frames an
 object; `--fit` frames the drawing; `--x X --y Y --zoom Z` sets the top-left world
 position and zoom. Viewport changes return BUSY during a human interaction.
 
-MCP, authenticated actors/read-only access, persistent event replay, comments,
+Authenticated actors/read-only access, persistent event replay, comments,
 a layer panel, auto-layout, and the feature bundle in issue 34 remain deferred.
+
+## Version 0.3 agent tools
+
+The local MCP adapter and CLI helpers share the same native schemas and execution.
+`bridge tools` returns the catalog without connecting to a canvas; `bridge agent
+TOOL` reads one JSON arguments object from stdin. `bridge inspect`, `compose`,
+`arrange`, and `style` are shorthand aliases. These helpers require the full
+`canvas` identity and revision returned by discovery/inspection and a 0.3 editor.
+The additive socket method `agent` takes `tool` and `arguments`; existing methods
+retain their compatibility. `capabilities` and snapshots expose `editor_version`.
+See [MCP.md](MCP.md) for shapes, recipes, layout, pagination, images, and client setup.
