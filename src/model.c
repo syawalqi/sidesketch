@@ -1,0 +1,996 @@
+#include "ld.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <glib/gstdio.h>
+#include <stdarg.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+GQuark ld_error_quark(void) { return g_quark_from_static_string("sidesketch"); }
+gboolean fail(GError **error, const char *format, ...) {
+  va_list ap;
+  va_start(ap, format);
+  char *s = g_strdup_vprintf(format, ap);
+  va_end(ap);
+  g_set_error_literal(error, LD_ERROR, 1, s);
+  g_free(s);
+  return FALSE;
+}
+JsonNode *json_object_node(void) {
+  JsonNode *n = json_node_new(JSON_NODE_OBJECT);
+  json_node_take_object(n, json_object_new());
+  return n;
+}
+JsonNode *json_array_node(void) {
+  JsonNode *n = json_node_new(JSON_NODE_ARRAY);
+  json_node_take_array(n, json_array_new());
+  return n;
+}
+JsonNode *json_parse(const char *text, GError **error) {
+  JsonParser *p = json_parser_new();
+  JsonNode *n = NULL;
+  if (json_parser_load_from_data(p, text, -1, error))
+    n = json_node_copy(json_parser_get_root(p));
+  g_object_unref(p);
+  return n;
+}
+char *json_string(JsonNode *n, gboolean pretty) {
+  JsonGenerator *g = json_generator_new();
+  json_generator_set_root(g, n);
+  json_generator_set_pretty(g, pretty);
+  char *s = json_generator_to_data(g, NULL);
+  g_object_unref(g);
+  return s;
+}
+static JsonNode *member(JsonObject *o, const char *k) {
+  return json_object_has_member(o, k) ? json_object_get_member(o, k) : NULL;
+}
+const char *jstr(JsonObject *o, const char *k, const char *f) {
+  JsonNode *n = member(o, k);
+  return n && JSON_NODE_HOLDS_VALUE(n) &&
+                 json_node_get_value_type(n) == G_TYPE_STRING
+             ? json_node_get_string(n)
+             : f;
+}
+double jnum(JsonObject *o, const char *k, double f) {
+  JsonNode *n = member(o, k);
+  if (!n || !JSON_NODE_HOLDS_VALUE(n))
+    return f;
+  GType t = json_node_get_value_type(n);
+  return t == G_TYPE_DOUBLE || t == G_TYPE_INT64 ? json_node_get_double(n) : f;
+}
+gboolean jbool(JsonObject *o, const char *k, gboolean f) {
+  JsonNode *n = member(o, k);
+  return n && JSON_NODE_HOLDS_VALUE(n) &&
+                 json_node_get_value_type(n) == G_TYPE_BOOLEAN
+             ? json_node_get_boolean(n)
+             : f;
+}
+Shape *shape_new(const char *type, double x, double y, double w, double h) {
+  Shape *s = g_new0(Shape, 1);
+  s->id = g_uuid_string_random();
+  s->type = g_strdup(type);
+  s->label = g_strdup("");
+  s->stroke = g_strdup("#83baff");
+  s->fill = g_strdup("none");
+  s->parent = g_strdup("");
+  s->from = g_strdup("");
+  s->to = g_strdup("");
+  s->x = x;
+  s->y = y;
+  s->w = w;
+  s->h = h;
+  s->width = 2;
+  s->rev = 1;
+  s->font = g_strdup("Sans");
+  s->text_color = g_strdup("auto");
+  s->align = g_strdup(!strcmp(type, "text") ? "left" : "center");
+  s->valign = g_strdup(!strcmp(type, "text") ? "top" : "center");
+  s->fit = g_strdup(!strcmp(type, "text") ? "wrap" : "shrink");
+  s->font_size = 14;
+  s->padding = !strcmp(type, "text") ? 0 : 4;
+  s->fill_opacity = .16;
+  s->line_height = 1;
+  s->points = g_array_new(FALSE, FALSE, sizeof(Point));
+  return s;
+}
+void shape_free(Shape *s) {
+  if (!s)
+    return;
+  g_free(s->id);
+  g_free(s->type);
+  g_free(s->label);
+  g_free(s->stroke);
+  g_free(s->fill);
+  g_free(s->parent);
+  g_free(s->from);
+  g_free(s->to);
+  g_free(s->font);
+  g_free(s->text_color);
+  g_free(s->align);
+  g_free(s->valign);
+  g_free(s->fit);
+  g_array_unref(s->points);
+  g_free(s);
+}
+static void shape_style(JsonObject *o, const Shape *s, gboolean defaults) {
+#define OPTIONAL_STR(k, default_value)                                         \
+  if (defaults || strcmp(s->k, default_value))                                 \
+  json_object_set_string_member(o, #k, s->k)
+#define OPTIONAL_NUM(k, default_value)                                         \
+  if (defaults || s->k != (default_value))                                     \
+  json_object_set_double_member(o, #k, s->k)
+  OPTIONAL_STR(font, "Sans");
+  OPTIONAL_STR(text_color, "auto");
+  OPTIONAL_STR(align, !strcmp(s->type, "text") ? "left" : "center");
+  OPTIONAL_STR(valign, !strcmp(s->type, "text") ? "top" : "center");
+  OPTIONAL_STR(fit, !strcmp(s->type, "text") ? "wrap" : "shrink");
+  OPTIONAL_NUM(font_size, 14);
+  OPTIONAL_NUM(padding, !strcmp(s->type, "text") ? 0 : 4);
+  OPTIONAL_NUM(fill_opacity, .16);
+  OPTIONAL_NUM(line_height, 1);
+  if (defaults || s->bold)
+    json_object_set_boolean_member(o, "bold", s->bold);
+#undef OPTIONAL_STR
+#undef OPTIONAL_NUM
+}
+JsonNode *shape_json(const Shape *s) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+#define STR(k) json_object_set_string_member(o, #k, s->k)
+#define NUM(k) json_object_set_double_member(o, #k, s->k)
+  STR(id);
+  STR(type);
+  STR(label);
+  STR(stroke);
+  STR(fill);
+  STR(parent);
+  STR(from);
+  STR(to);
+  shape_style(o, s, FALSE);
+  NUM(x);
+  NUM(y);
+  NUM(w);
+  NUM(h);
+  NUM(width);
+#undef STR
+#undef NUM
+  json_object_set_int_member(o, "revision", s->rev);
+  json_object_set_boolean_member(o, "dashed", s->dashed);
+  json_object_set_boolean_member(o, "elbow", s->elbow);
+  JsonArray *a = json_array_new();
+  for (guint i = 0; i < s->points->len; i++) {
+    Point p = g_array_index(s->points, Point, i);
+    JsonArray *pnt = json_array_new();
+    json_array_add_double_element(pnt, p.x);
+    json_array_add_double_element(pnt, p.y);
+    json_array_add_array_element(a, pnt);
+  }
+  json_object_set_array_member(o, "points", a);
+  return n;
+}
+static gboolean color_valid(const char *c, gboolean fill) {
+  if (fill && !strcmp(c, "none"))
+    return TRUE;
+  if (strlen(c) != 7 || c[0] != '#')
+    return FALSE;
+  for (int i = 1; i < 7; i++)
+    if (!g_ascii_isxdigit(c[i]))
+      return FALSE;
+  return TRUE;
+}
+static gboolean coord(double x) { return isfinite(x) && fabs(x) <= 1000000; }
+Shape *shape_parse(JsonObject *o, GError **error) {
+  const char *numbers[] = {"x",           "y",       "w",
+                           "h",           "width",   "revision",
+                           "font_size",   "padding", "fill_opacity",
+                           "line_height", NULL};
+  for (int k = 0; numbers[k]; k++) {
+    JsonNode *n = member(o, numbers[k]);
+    if (n && (!JSON_NODE_HOLDS_VALUE(n) ||
+              (json_node_get_value_type(n) != G_TYPE_DOUBLE &&
+               json_node_get_value_type(n) != G_TYPE_INT64))) {
+      fail(error, "%s must be a number", numbers[k]);
+      return NULL;
+    }
+  }
+  const char *booleans[] = {"dashed", "elbow", "bold", NULL};
+  for (int i = 0; booleans[i]; i++) {
+    JsonNode *n = member(o, booleans[i]);
+    if (n && (!JSON_NODE_HOLDS_VALUE(n) ||
+              json_node_get_value_type(n) != G_TYPE_BOOLEAN)) {
+      fail(error, "%s must be boolean", booleans[i]);
+      return NULL;
+    }
+  }
+  const char *strings[] = {"id",     "label", "stroke", "fill",       "parent",
+                           "from",   "to",    "font",   "text_color", "align",
+                           "valign", "fit",   NULL};
+  for (int i = 0; strings[i]; i++) {
+    JsonNode *n = member(o, strings[i]);
+    if (n && (!JSON_NODE_HOLDS_VALUE(n) ||
+              json_node_get_value_type(n) != G_TYPE_STRING)) {
+      fail(error, "%s must be a string", strings[i]);
+      return NULL;
+    }
+  }
+  const char *type = jstr(o, "type", "");
+  const char *types[] = {"rectangle", "rounded", "ellipse", "triangle",
+                         "diamond",   "hexagon", "line",    "arrow",
+                         "pen",       "text",    NULL};
+  gboolean valid = FALSE;
+  for (int i = 0; types[i]; i++)
+    if (!strcmp(type, types[i]))
+      valid = TRUE;
+  if (!valid) {
+    fail(error, "Unknown shape type: %s", type);
+    return NULL;
+  }
+  Shape *s = shape_new(type, jnum(o, "x", 0), jnum(o, "y", 0),
+                       jnum(o, "w", 160), jnum(o, "h", 100));
+  const char *id = jstr(o, "id", NULL);
+  if (id) {
+    g_free(s->id);
+    s->id = g_strdup(id);
+  }
+#undef READ
+#define READ(k, f)                                                             \
+  do {                                                                         \
+    g_free(s->k);                                                              \
+    s->k = g_strdup(jstr(o, #k, f));                                           \
+  } while (0)
+  READ(label, "");
+  READ(stroke, "#83baff");
+  READ(fill, "none");
+  READ(parent, "");
+  READ(from, "");
+  READ(to, "");
+  READ(font, "Sans");
+  READ(text_color, "auto");
+  READ(align, !strcmp(type, "text") ? "left" : "center");
+  READ(valign, !strcmp(type, "text") ? "top" : "center");
+  READ(fit, !strcmp(type, "text") ? "wrap" : "shrink");
+#undef READ
+  if (!isfinite(jnum(o, "revision", 1)) || jnum(o, "revision", 1) < 1 ||
+      jnum(o, "revision", 1) > 9007199254740991. ||
+      floor(jnum(o, "revision", 1)) != jnum(o, "revision", 1)) {
+    shape_free(s);
+    fail(error, "Invalid object revision");
+    return NULL;
+  }
+  s->font_size = jnum(o, "font_size", 14);
+  s->padding = jnum(o, "padding", !strcmp(type, "text") ? 0 : 4);
+  s->fill_opacity = jnum(o, "fill_opacity", .16);
+  s->line_height = jnum(o, "line_height", 1);
+  s->bold = jbool(o, "bold", FALSE);
+  if (!isfinite(s->font_size) || s->font_size < 10 || s->font_size > 200 ||
+      !isfinite(s->padding) || s->padding < 0 || s->padding > 100 ||
+      !isfinite(s->fill_opacity) || s->fill_opacity < 0 ||
+      s->fill_opacity > 1 || !isfinite(s->line_height) || s->line_height < .5 ||
+      s->line_height > 4 || !*s->font || strlen(s->font) > 128 ||
+      !g_utf8_validate(s->font, -1, NULL) ||
+      (strcmp(s->text_color, "auto") && !color_valid(s->text_color, FALSE)) ||
+      (strcmp(s->align, "left") && strcmp(s->align, "center") &&
+       strcmp(s->align, "right")) ||
+      (strcmp(s->valign, "top") && strcmp(s->valign, "center") &&
+       strcmp(s->valign, "bottom")) ||
+      (strcmp(s->fit, "wrap") && strcmp(s->fit, "shrink"))) {
+    shape_free(s);
+    fail(error, "Invalid typography or fill opacity");
+    return NULL;
+  }
+  s->width = jnum(o, "width", 2);
+  s->rev = (guint64)MAX(1, jnum(o, "revision", 1));
+  s->dashed = jbool(o, "dashed", FALSE);
+  s->elbow = jbool(o, "elbow", FALSE);
+  if (!coord(s->x) || !coord(s->y) || !coord(s->w) || !coord(s->h) ||
+      !coord(s->x + s->w) || !coord(s->y + s->h) || !isfinite(s->width) ||
+      s->width < .5 || s->width > 32 || !color_valid(s->stroke, FALSE) ||
+      !color_valid(s->fill, TRUE) || !g_utf8_validate(s->label, -1, NULL) ||
+      strlen(s->label) > 16384 || !*s->id || strlen(s->id) > 128 ||
+      strlen(s->parent) > 128 || strlen(s->from) > 128 || strlen(s->to) > 128) {
+    fail(error, "Invalid shape geometry, color, label, or identifier");
+    goto bad;
+  }
+  if (strcmp(type, "line") && strcmp(type, "arrow") && strcmp(type, "pen") &&
+      (s->w < 1 || s->h < 1)) {
+    fail(error, "Shape width and height must be positive");
+    goto bad;
+  }
+  JsonNode *pts = member(o, "points");
+  if (pts) {
+    if (!JSON_NODE_HOLDS_ARRAY(pts) ||
+        json_array_get_length(json_node_get_array(pts)) > 10000) {
+      fail(error, "points must be an array of at most 10000 points");
+      goto bad;
+    }
+    JsonArray *a = json_node_get_array(pts);
+    for (guint i = 0; i < json_array_get_length(a); i++) {
+      JsonNode *pn = json_array_get_element(a, i);
+      if (!JSON_NODE_HOLDS_ARRAY(pn) ||
+          json_array_get_length(json_node_get_array(pn)) != 2) {
+        fail(error, "Each point requires two numbers");
+        goto bad;
+      }
+      JsonArray *p = json_node_get_array(pn);
+      JsonNode *nx = json_array_get_element(p, 0),
+               *ny = json_array_get_element(p, 1);
+      if (!JSON_NODE_HOLDS_VALUE(nx) || !JSON_NODE_HOLDS_VALUE(ny) ||
+          (json_node_get_value_type(nx) != G_TYPE_DOUBLE &&
+           json_node_get_value_type(nx) != G_TYPE_INT64) ||
+          (json_node_get_value_type(ny) != G_TYPE_DOUBLE &&
+           json_node_get_value_type(ny) != G_TYPE_INT64)) {
+        fail(error, "Point coordinates must be numbers");
+        goto bad;
+      }
+      Point v = {json_node_get_double(nx), json_node_get_double(ny)};
+      if (!coord(v.x) || !coord(v.y)) {
+        fail(error, "Point outside coordinate limits");
+        goto bad;
+      }
+      g_array_append_val(s->points, v);
+    }
+  }
+  return s;
+bad:
+  shape_free(s);
+  return NULL;
+}
+Shape *shape_clone(const Shape *s) {
+  Shape *r = g_memdup2(s, sizeof(*s));
+#define COPY(k) r->k = g_strdup(s->k)
+  COPY(id);
+  COPY(type);
+  COPY(label);
+  COPY(stroke);
+  COPY(fill);
+  COPY(parent);
+  COPY(from);
+  COPY(to);
+  COPY(font);
+  COPY(text_color);
+  COPY(align);
+  COPY(valign);
+  COPY(fit);
+#undef COPY
+  r->points = g_array_sized_new(FALSE, FALSE, sizeof(Point), s->points->len);
+  g_array_append_vals(r->points, s->points->data, s->points->len);
+  return r;
+}
+void shape_detach_geometry(Doc *d, Shape *s) {
+  if (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")) {
+    Point a, b;
+    shape_endpoints(d, s, &a, &b);
+    s->x = a.x;
+    s->y = a.y;
+    s->w = b.x - a.x;
+    s->h = b.y - a.y;
+  }
+}
+static void history_free(History *h) {
+  g_free(h->before);
+  g_free(h->after);
+  g_free(h->actor);
+  g_free(h);
+}
+static void clear_queue(GQueue *q) {
+  while (!g_queue_is_empty(q))
+    history_free(g_queue_pop_head(q));
+}
+Doc *doc_new(const char *name) {
+  Doc *d = g_new0(Doc, 1);
+  d->id = g_uuid_string_random();
+  d->name = g_strdup(name);
+  GDateTime *now = g_date_time_new_now_utc();
+  d->created = g_date_time_format_iso8601(now);
+  g_date_time_unref(now);
+  d->shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+  d->lock_fd = -1;
+  d->format = 1;
+  return d;
+}
+void doc_free(Doc *d) {
+  if (!d)
+    return;
+  if (d->lock_fd >= 0)
+    close(d->lock_fd);
+  g_free(d->id);
+  g_free(d->name);
+  g_free(d->path);
+  g_free(d->created);
+  g_ptr_array_unref(d->shapes);
+  clear_queue(&d->undo);
+  clear_queue(&d->redo);
+  g_free(d);
+}
+Shape *doc_find(Doc *d, const char *id) {
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(d->shapes, i);
+    if (!strcmp(s->id, id))
+      return s;
+  }
+  return NULL;
+}
+JsonNode *doc_json(Doc *d) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_int_member(o, "version", d->format);
+  json_object_set_string_member(o, "id", d->id);
+  json_object_set_string_member(o, "name", d->name);
+  json_object_set_string_member(o, "created", d->created);
+  json_object_set_int_member(o, "revision", d->rev);
+  JsonArray *a = json_array_new();
+  for (guint i = 0; i < d->shapes->len; i++)
+    json_array_add_element(a, shape_json(g_ptr_array_index(d->shapes, i)));
+  json_object_set_array_member(o, "objects", a);
+  return n;
+}
+gboolean doc_lock(Doc *d, const char *path, GError **error) {
+  char *dir = g_path_get_dirname(path);
+  if (g_mkdir_with_parents(dir, 0700) < 0) {
+    g_free(dir);
+    return fail(error, "Cannot create document directory: %s",
+                g_strerror(errno));
+  }
+  g_free(dir);
+  char *lp = g_strconcat(path, ".lock", NULL);
+  int fd = open(lp, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  g_free(lp);
+  if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) < 0) {
+    if (fd >= 0)
+      close(fd);
+    return fail(error, "Document is already open or cannot be locked");
+  }
+  if (d->lock_fd >= 0)
+    close(d->lock_fd);
+  d->lock_fd = fd;
+  g_free(d->path);
+  d->path = g_strdup(path);
+  return TRUE;
+}
+gboolean doc_load(Doc *d, const char *path, GError **error) {
+  GStatBuf info;
+  if (g_stat(path, &info) == 0 && info.st_size > LD_MAX_DOCUMENT)
+    return fail(error, "Document exceeds 32 MiB limit");
+  gchar *data = NULL;
+  gsize len = 0;
+  if (!g_file_get_contents(path, &data, &len, error))
+    return FALSE;
+  if (len > LD_MAX_DOCUMENT) {
+    g_free(data);
+    return fail(error, "Document exceeds 32 MiB limit");
+  }
+  JsonNode *n = json_parse(data, error);
+  g_free(data);
+  if (!n)
+    return FALSE;
+  if (!JSON_NODE_HOLDS_OBJECT(n)) {
+    json_node_free(n);
+    return fail(error, "Invalid document");
+  }
+  JsonObject *o = json_node_get_object(n);
+  JsonNode *on = member(o, "objects");
+  if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2) || !on ||
+      !JSON_NODE_HOLDS_ARRAY(on) ||
+      json_array_get_length(json_node_get_array(on)) > 10000) {
+    json_node_free(n);
+    return fail(error, "Unsupported document version or object count");
+  }
+  double revision = jnum(o, "revision", 0);
+  if (!isfinite(revision) || revision < 0 || revision > 9007199254740990. ||
+      floor(revision) != revision || strlen(jstr(o, "id", "document")) > 128 ||
+      strlen(jstr(o, "name", "Untitled")) > 4096 ||
+      strlen(jstr(o, "created", "")) > 128) {
+    json_node_free(n);
+    return fail(error, "Invalid document metadata");
+  }
+  GPtrArray *a = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+  GHashTable *ids = g_hash_table_new(g_str_hash, g_str_equal);
+  JsonArray *objects = json_node_get_array(on);
+  for (guint i = 0; i < json_array_get_length(objects); i++) {
+    JsonNode *sn = json_array_get_element(objects, i);
+    Shape *s = JSON_NODE_HOLDS_OBJECT(sn)
+                   ? shape_parse(json_node_get_object(sn), error)
+                   : NULL;
+    if (!s || g_hash_table_contains(ids, s->id)) {
+      if (s) {
+        shape_free(s);
+        fail(error, "Duplicate object identifier");
+      } else if (!error || !*error)
+        fail(error, "Invalid shape");
+      g_hash_table_unref(ids);
+      g_ptr_array_unref(a);
+      json_node_free(n);
+      return FALSE;
+    }
+    g_hash_table_add(ids, s->id);
+    g_ptr_array_add(a, s);
+  }
+  g_hash_table_unref(ids);
+  Doc check = {.shapes = a};
+  for (guint i = 0; i < a->len; i++) {
+    Shape *s = g_ptr_array_index(a, i);
+    if ((*s->from && (!doc_find(&check, s->from) || !strcmp(s->from, s->id))) ||
+        (*s->to && (!doc_find(&check, s->to) || !strcmp(s->to, s->id)))) {
+      g_ptr_array_unref(a);
+      json_node_free(n);
+      return fail(error, "Invalid connector references in document");
+    }
+  }
+  if (!doc_lock(d, path, error)) {
+    g_ptr_array_unref(a);
+    json_node_free(n);
+    return FALSE;
+  }
+  g_ptr_array_unref(d->shapes);
+  d->shapes = a;
+  g_free(d->id);
+  d->id = g_strdup(jstr(o, "id", "document"));
+  g_free(d->name);
+  d->name = g_strdup(jstr(o, "name", "Untitled"));
+  g_free(d->created);
+  d->created = g_strdup(jstr(o, "created", ""));
+  d->rev = (guint64)revision;
+  for (guint i = 0; i < a->len; i++)
+    d->rev = MAX(d->rev, ((Shape *)g_ptr_array_index(a, i))->rev);
+  d->format = jnum(o, "version", 1);
+  d->last_change = NULL;
+  d->dirty = FALSE;
+  clear_queue(&d->undo);
+  clear_queue(&d->redo);
+  d->history_bytes = 0;
+  json_node_free(n);
+  return TRUE;
+}
+gboolean doc_save(Doc *d, GError **error) {
+  if (!d->path)
+    return fail(error, "No document path");
+  JsonNode *n = doc_json(d);
+  char *data = json_string(n, FALSE);
+  json_node_free(n);
+  if (strlen(data) > LD_MAX_DOCUMENT) {
+    g_free(data);
+    return fail(error, "Document exceeds 32 MiB limit");
+  }
+  char *tmp = g_strconcat(d->path, ".tmp", NULL),
+       *bak = g_strconcat(d->path, ".bak", NULL);
+  gboolean ok = g_file_set_contents_full(tmp, data, -1,
+                                         G_FILE_SET_CONTENTS_CONSISTENT |
+                                             G_FILE_SET_CONTENTS_DURABLE,
+                                         0600, error);
+  if (ok && g_file_test(d->path, G_FILE_TEST_EXISTS)) {
+    char *old = NULL;
+    gsize len;
+    if (g_file_get_contents(d->path, &old, &len, NULL)) {
+      JsonNode *old_json = json_parse(old, NULL);
+      if (old_json && JSON_NODE_HOLDS_OBJECT(old_json) &&
+          (jnum(json_node_get_object(old_json), "version", 0) == 1 ||
+           jnum(json_node_get_object(old_json), "version", 0) == 2))
+        ok = g_file_set_contents_full(
+            bak, old, len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
+      if (old_json)
+        json_node_free(old_json);
+      g_free(old);
+    }
+  }
+  if (ok && g_rename(tmp, d->path) < 0)
+    ok = fail(error, "Cannot replace drawing: %s", g_strerror(errno));
+  if (ok)
+    d->dirty = FALSE;
+  else
+    g_unlink(tmp);
+  g_free(data);
+  g_free(tmp);
+  g_free(bak);
+  return ok;
+}
+JsonArray *commands_new(void) { return json_array_new(); }
+void commands_add(JsonArray *a, JsonNode *n) { json_array_add_element(a, n); }
+JsonNode *command_create(Shape *s) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "op", "create");
+  json_object_set_member(o, "shape", shape_json(s));
+  return n;
+}
+JsonNode *command_update(Shape *s) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "op", "update");
+  json_object_set_string_member(o, "id", s->id);
+  JsonNode *sn = shape_json(s);
+  JsonObject *so = json_node_get_object(sn);
+  shape_style(so, s, TRUE);
+  json_object_remove_member(so, "id");
+  json_object_remove_member(so, "revision");
+  json_object_remove_member(so, "type");
+  json_object_set_member(o, "changes", sn);
+  return n;
+}
+static void remove_id(Doc *d, const char *id) {
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(d->shapes, i);
+    if (!strcmp(s->id, id)) {
+      g_ptr_array_remove_index(d->shapes, i);
+      return;
+    }
+  }
+}
+static gboolean execute(Doc *d, JsonObject *c, GError **error) {
+  const char *op = jstr(c, "op", "");
+  if (!strcmp(op, "create")) {
+    JsonNode *n = member(c, "shape");
+    if (!n || !JSON_NODE_HOLDS_OBJECT(n))
+      return fail(error, "create requires shape");
+    Shape *s = shape_parse(json_node_get_object(n), error);
+    if (!s)
+      return FALSE;
+    if (doc_find(d, s->id) || d->shapes->len >= 10000) {
+      shape_free(s);
+      return fail(error, "Duplicate id or 10000-object limit");
+    }
+    g_ptr_array_add(d->shapes, s);
+    return TRUE;
+  }
+  const char *id = jstr(c, "id", "");
+  Shape *s = doc_find(d, id);
+  if (!s)
+    return fail(error, "Object not found: %s", id);
+  if (json_object_has_member(c, "expected_revision") &&
+      jnum(c, "expected_revision", -1) != (double)s->rev)
+    return fail(error, "CONFLICT: object revision changed: %s", id);
+  if (!strcmp(op, "delete")) { /* preserve attached connector endpoints before
+                                  detaching */
+    for (guint i = 0; i < d->shapes->len; i++) {
+      Shape *k = g_ptr_array_index(d->shapes, i);
+      if (!strcmp(k->from, id) || !strcmp(k->to, id)) {
+        Point a, b;
+        shape_endpoints(d, k, &a, &b);
+        k->x = a.x;
+        k->y = a.y;
+        k->w = b.x - a.x;
+        k->h = b.y - a.y;
+        if (!strcmp(k->from, id)) {
+          g_free(k->from);
+          k->from = g_strdup("");
+        }
+        if (!strcmp(k->to, id)) {
+          g_free(k->to);
+          k->to = g_strdup("");
+        }
+      }
+    }
+    remove_id(d, id);
+    return TRUE;
+  }
+  if (!strcmp(op, "move")) {
+    double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
+    if (!coord(dx) || !coord(dy) || !coord(s->x + dx) || !coord(s->y + dy) ||
+        !coord(s->x + s->w + dx) || !coord(s->y + s->h + dy))
+      return fail(error, "Invalid movement");
+    for (guint i = 0; i < s->points->len; i++) {
+      Point p = g_array_index(s->points, Point, i);
+      if (!coord(p.x + dx) || !coord(p.y + dy))
+        return fail(error, "Invalid stroke movement");
+    }
+    s->x += dx;
+    s->y += dy;
+    for (guint i = 0; i < s->points->len; i++) {
+      Point *p = &g_array_index(s->points, Point, i);
+      p->x += dx;
+      p->y += dy;
+    }
+    return TRUE;
+  }
+  if (!strcmp(op, "reorder")) {
+    double value = jnum(c, "index", -1);
+    if (!isfinite(value) || value < 0 || value >= d->shapes->len ||
+        floor(value) != value)
+      return fail(error, "Invalid stacking index");
+    for (guint i = 0; i < d->shapes->len; i++)
+      if (g_ptr_array_index(d->shapes, i) == s) {
+        g_ptr_array_steal_index(d->shapes, i);
+        g_ptr_array_insert(d->shapes, (guint)value, s);
+        break;
+      }
+    return TRUE;
+  }
+  if (!strcmp(op, "update") || !strcmp(op, "resize") ||
+      !strcmp(op, "connect") || !strcmp(op, "group")) {
+    JsonNode *n = shape_json(s);
+    JsonObject *o = json_node_get_object(n);
+    JsonNode *ch = member(c, "changes");
+    if (!ch || !JSON_NODE_HOLDS_OBJECT(ch)) {
+      json_node_free(n);
+      return fail(error, "%s requires changes object", op);
+    }
+    GList *keys = json_object_get_members(json_node_get_object(ch));
+    for (GList *l = keys; l; l = l->next) {
+      const char *k = l->data;
+      if (!strcmp(k, "id") || !strcmp(k, "revision") || !strcmp(k, "type")) {
+        g_list_free(keys);
+        json_node_free(n);
+        return fail(error, "id, revision, and type cannot be changed");
+      }
+      json_object_set_member(
+          o, k,
+          json_node_copy(json_object_get_member(json_node_get_object(ch), k)));
+    }
+    g_list_free(keys);
+    Shape *next = shape_parse(o, error);
+    json_node_free(n);
+    if (!next)
+      return FALSE;
+    if (!strcmp(next->type, "text")) {
+      double h = next->h;
+      shape_text_autosize(next);
+      next->h = MAX(h, next->h);
+    }
+    for (guint i = 0; i < d->shapes->len; i++)
+      if (g_ptr_array_index(d->shapes, i) == s) {
+        g_ptr_array_index(d->shapes, i) = next;
+        shape_free(s);
+        break;
+      }
+    return TRUE;
+  }
+  return fail(error, "Unknown operation: %s", op);
+}
+static JsonNode *diff_side(Doc *a, Doc *b) {
+  JsonNode *n = json_array_node();
+  JsonArray *arr = json_node_get_array(n);
+  for (guint i = 0; i < a->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(a->shapes, i), *other = doc_find(b, s->id);
+    JsonNode *sn = shape_json(s), *on = other ? shape_json(other) : NULL;
+    gboolean same =
+        on && json_node_equal(sn, on) && i < b->shapes->len &&
+        !strcmp(s->id, ((Shape *)g_ptr_array_index(b->shapes, i))->id);
+    if (on)
+      json_node_free(on);
+    if (!same) {
+      json_object_set_int_member(json_node_get_object(sn), "_index", i);
+      json_array_add_element(arr, sn);
+    } else
+      json_node_free(sn);
+  }
+  return n;
+}
+gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
+  if (json_array_get_length(cmds) > 10000)
+    return fail(error, "Edit exceeds 10000 commands");
+  Doc *copy = doc_new(d->name);
+  for (guint i = 0; i < d->shapes->len; i++)
+    g_ptr_array_add(copy->shapes, shape_clone(g_ptr_array_index(d->shapes, i)));
+  for (guint i = 0; i < json_array_get_length(cmds); i++) {
+    JsonNode *n = json_array_get_element(cmds, i);
+    if (!JSON_NODE_HOLDS_OBJECT(n) ||
+        !execute(copy, json_node_get_object(n), error)) {
+      if (!error || !*error)
+        fail(error, "Commands must be objects");
+      if (error && *error)
+        g_prefix_error(error, "command[%u]: ", i);
+      doc_free(copy);
+      return FALSE;
+    }
+  }
+  for (guint i = 0; i < copy->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(copy->shapes, i);
+    JsonNode *validated = shape_json(s);
+    Shape *valid = shape_parse(json_node_get_object(validated), error);
+    json_node_free(validated);
+    if (!valid) {
+      doc_free(copy);
+      return FALSE;
+    }
+    shape_free(valid);
+    if ((*s->from && (!doc_find(copy, s->from) || !strcmp(s->from, s->id))) ||
+        (*s->to && (!doc_find(copy, s->to) || !strcmp(s->to, s->id)))) {
+      doc_free(copy);
+      return fail(error, "Connector references missing or self object");
+    }
+  }
+  if (d->rev >= 9007199254740990ULL) {
+    doc_free(copy);
+    return fail(error, "Revision limit reached");
+  }
+  Doc measure = *d;
+  measure.shapes = copy->shapes;
+  measure.rev = d->rev + 1;
+  measure.format = 2;
+  GPtrArray *empty = g_ptr_array_new();
+  Doc header = measure;
+  header.shapes = empty;
+  JsonNode *hn = doc_json(&header);
+  char *hs = json_string(hn, FALSE);
+  gsize serialized = strlen(hs) + 32;
+  g_free(hs);
+  json_node_free(hn);
+  g_ptr_array_unref(empty);
+  for (guint i = 0; i < copy->shapes->len; i++) {
+    JsonNode *sn = shape_json(g_ptr_array_index(copy->shapes, i));
+    char *ss = json_string(sn, FALSE);
+    serialized += strlen(ss) + 1;
+    g_free(ss);
+    json_node_free(sn);
+    if (serialized > LD_MAX_DOCUMENT) {
+      doc_free(copy);
+      return fail(error, "Edit exceeds 32 MiB document limit");
+    }
+  }
+  JsonNode *before = diff_side(d, copy), *after = diff_side(copy, d);
+  if (!json_array_get_length(json_node_get_array(before)) &&
+      !json_array_get_length(json_node_get_array(after))) {
+    json_node_free(before);
+    json_node_free(after);
+    doc_free(copy);
+    return TRUE;
+  }
+  for (guint i = 0; i < json_array_get_length(json_node_get_array(after));
+       i++) {
+    JsonObject *o =
+        json_array_get_object_element(json_node_get_array(after), i);
+    Shape *s = doc_find(copy, jstr(o, "id", "")), *old = doc_find(d, s->id);
+    s->rev = MAX(d->rev + 1, old ? old->rev + 1 : 1);
+    json_object_set_int_member(o, "revision", s->rev);
+  }
+  History *h = g_new0(History, 1);
+  h->before = json_string(before, FALSE);
+  h->after = json_string(after, FALSE);
+  json_node_free(before);
+  json_node_free(after);
+  h->actor = g_strdup(actor);
+  h->timestamp = g_get_real_time();
+  h->revision_before = d->rev;
+  h->revision_after = d->rev + 1;
+  h->bytes =
+      strlen(h->before) + strlen(h->after) + strlen(h->actor) + sizeof(*h) + 3;
+  if (h->bytes > LD_MAX_HISTORY) {
+    history_free(h);
+    doc_free(copy);
+    return fail(
+        error,
+        "Edit exceeds the 8 MiB undo budget; split it into smaller edits");
+  }
+  for (GList *l = d->redo.head; l; l = l->next)
+    d->history_bytes -= ((History *)l->data)->bytes;
+  clear_queue(&d->redo);
+  g_queue_push_tail(&d->undo, h);
+  d->history_bytes += h->bytes;
+  while (d->undo.length > 100 || d->history_bytes > LD_MAX_HISTORY) {
+    History *old = g_queue_pop_head(&d->undo);
+    d->history_bytes -= old->bytes;
+    history_free(old);
+  }
+  GPtrArray *previous = d->shapes;
+  d->shapes = copy->shapes;
+  copy->shapes = previous;
+  doc_free(copy);
+  d->rev++;
+  d->format = 2;
+  d->change_revision = d->rev;
+  d->last_change = h;
+  d->last_reverse = FALSE;
+  d->dirty = TRUE;
+  return TRUE;
+}
+gboolean doc_undo(Doc *d, gboolean redo, GError **error) {
+  GQueue *src = redo ? &d->redo : &d->undo, *dst = redo ? &d->undo : &d->redo;
+  History *h = g_queue_pop_tail(src);
+  if (!h)
+    return fail(error, "Nothing to %s", redo ? "redo" : "undo");
+  JsonNode *bn = json_parse(h->before, NULL), *an = json_parse(h->after, NULL);
+  JsonArray *remove = json_node_get_array(redo ? bn : an),
+            *restore = json_node_get_array(redo ? an : bn);
+  for (guint i = 0; i < json_array_get_length(remove); i++)
+    remove_id(d, jstr(json_array_get_object_element(remove, i), "id", ""));
+  for (guint i = 0; i < json_array_get_length(restore); i++) {
+    JsonObject *o = json_array_get_object_element(restore, i);
+    Shape *s = shape_parse(o, NULL);
+    s->rev = ++d->rev;
+    guint index = MIN(d->shapes->len, (guint)jnum(o, "_index", d->shapes->len));
+    g_ptr_array_insert(d->shapes, index, s);
+  }
+  json_node_free(bn);
+  json_node_free(an);
+  g_queue_push_tail(dst, h);
+  d->change_revision = d->rev;
+  d->last_change = h;
+  d->last_reverse = !redo;
+  d->format = 2;
+  d->rev++;
+  d->change_revision = d->rev;
+  d->dirty = TRUE;
+  return TRUE;
+}
+void doc_bounds(Doc *d, double *x, double *y, double *w, double *h) {
+  double l = 0, t = 0, r = 1, b = 1;
+  gboolean first = TRUE;
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(d->shapes, i);
+    double sl = MIN(s->x, s->x + s->w), st = MIN(s->y, s->y + s->h),
+           sr = MAX(s->x, s->x + s->w), sb = MAX(s->y, s->y + s->h);
+    if (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")) {
+      Point a, z;
+      shape_endpoints(d, s, &a, &z);
+      sl = MIN(a.x, z.x);
+      st = MIN(a.y, z.y);
+      sr = MAX(a.x, z.x);
+      sb = MAX(a.y, z.y);
+    }
+    if (*s->label && (!strcmp(s->type, "text") || !strcmp(s->type, "line") ||
+                      !strcmp(s->type, "arrow") || !strcmp(s->type, "pen"))) {
+      double tx, ty, tw, th;
+      shape_bounds(d, s, &tx, &ty, &tw, &th);
+      sl = MIN(sl, tx);
+      st = MIN(st, ty);
+      sr = MAX(sr, tx + tw);
+      sb = MAX(sb, ty + th);
+    }
+    for (guint k = 0; k < s->points->len; k++) {
+      Point p = g_array_index(s->points, Point, k);
+      sl = MIN(sl, p.x);
+      st = MIN(st, p.y);
+      sr = MAX(sr, p.x);
+      sb = MAX(sb, p.y);
+    }
+    if (first) {
+      l = sl;
+      t = st;
+      r = sr;
+      b = sb;
+      first = FALSE;
+    } else {
+      l = MIN(l, sl);
+      t = MIN(t, st);
+      r = MAX(r, sr);
+      b = MAX(b, sb);
+    }
+  }
+  *x = l;
+  *y = t;
+  *w = MAX(1, r - l);
+  *h = MAX(1, b - t);
+}
+
+/* Save the copy before releasing the original lock. Failure leaves d unchanged.
+ */
+gboolean doc_save_as(Doc *d, const char *path, GError **error) {
+  if (d->path && !strcmp(path, d->path))
+    return doc_save(d, error);
+  Doc *copy = doc_new(d->name);
+  g_free(copy->created);
+  copy->created = g_strdup(d->created);
+  copy->rev = d->rev;
+  copy->format = d->format;
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = shape_clone(g_ptr_array_index(d->shapes, i));
+    copy->rev = MAX(copy->rev, s->rev);
+    g_ptr_array_add(copy->shapes, s);
+  }
+  gboolean ok = doc_lock(copy, path, error) && doc_save(copy, error);
+  if (ok) {
+    if (d->lock_fd >= 0)
+      close(d->lock_fd);
+    d->lock_fd = copy->lock_fd;
+    copy->lock_fd = -1;
+    g_free(d->path);
+    d->path = g_strdup(copy->path);
+    g_free(d->id);
+    d->id = g_strdup(copy->id);
+    d->rev = copy->rev;
+    d->dirty = FALSE;
+    d->generation++;
+  }
+  doc_free(copy);
+  return ok;
+}
+gboolean doc_validate(Doc *d, JsonArray *commands, const char *actor,
+                      GError **error) {
+  Doc *copy = doc_new(d->name);
+  copy->rev = d->rev;
+  for (guint i = 0; i < d->shapes->len; i++)
+    g_ptr_array_add(copy->shapes, shape_clone(g_ptr_array_index(d->shapes, i)));
+  gboolean ok = doc_apply(copy, commands, actor, error);
+  doc_free(copy);
+  return ok;
+}

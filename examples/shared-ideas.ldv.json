@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "id": "bf8c1bdb-62a6-41cd-a11d-75a8ad9ef397",
+  "name": "Shared ideas",
+  "created": "2026-10-19T10:31:30.744425+00:00",
+  "revision": 1,
+  "objects": [
+    {
+      "id": "ask",
+      "type": "ellipse",
+      "x": 80,
+      "y": 160,
+      "w": 140,
+      "h": 140,
+      "label": "Ask\nA question",
+      "stroke": "#83baff",
+      "fill": "#83baff",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "",
+      "to": "",
+      "elbow": false,
+      "points": [],
+      "revision": 1
+    },
+    {
+      "id": "explore",
+      "type": "rounded",
+      "x": 390,
+      "y": 160,
+      "w": 230,
+      "h": 140,
+      "label": "Explore\nConnect the ideas",
+      "stroke": "#b5a4ff",
+      "fill": "#b5a4ff",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "",
+      "to": "",
+      "elbow": false,
+      "points": [],
+      "revision": 1
+    },
+    {
+      "id": "build",
+      "type": "rounded",
+      "x": 390,
+      "y": 400,
+      "w": 230,
+      "h": 110,
+      "label": "Build\nTogether, live",
+      "stroke": "#79e3bd",
+      "fill": "#79e3bd",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "",
+      "to": "",
+      "elbow": false,
+      "points": [],
+      "revision": 1
+    },
+    {
+      "id": "ask-explore",
+      "type": "arrow",
+      "x": 220,
+      "y": 230,
+      "w": 170,
+      "h": 0,
+      "label": "",
+      "stroke": "#83baff",
+      "fill": "none",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "ask",
+      "to": "explore",
+      "elbow": false,
+      "points": [],
+      "revision": 1
+    },
+    {
+      "id": "explore-build",
+      "type": "arrow",
+      "x": 505,
+      "y": 300,
+      "w": 0,
+      "h": 100,
+      "label": "",
+      "stroke": "#b5a4ff",
+      "fill": "none",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "explore",
+      "to": "build",
+      "elbow": false,
+      "points": [],
+      "revision": 1
+    },
+    {
+      "id": "note",
+      "type": "text",
+      "x": 80,
+      "y": 400,
+      "w": 250,
+      "h": 72,
+      "label": "Keep it simple.\nMake room for ideas.",
+      "stroke": "#f3c381",
+      "fill": "none",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "",
+      "to": "",
+      "elbow": false,
+      "points": [],
+      "revision": 1
+    },
+    {
+      "id": "underline",
+      "type": "pen",
+      "x": 80,
+      "y": 490,
+      "w": 220,
+      "h": 8,
+      "label": "",
+      "stroke": "#f3c381",
+      "fill": "none",
+      "width": 2,
+      "dashed": false,
+      "parent": "",
+      "from": "",
+      "to": "",
+      "elbow": false,
+      "points": [
+        [
+          80,
+          491
+        ],
+        [
+          110,
+          493
+        ],
+        [
+          140,
+          490
+        ],
+        [
+          180,
+          495
+        ],
+        [
+          220,
+          491
+        ],
+        [
+          260,
+          493
+        ],
+        [
+          300,
+          490
+        ]
+      ],
+      "revision": 1
+    }
+  ]
+}

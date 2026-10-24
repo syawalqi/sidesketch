@@ -1,0 +1,388 @@
+/* Exercise the actual native widgets and event handlers in an isolated
+ * document. */
+#include "../src/ui.c"
+#include "../src/bridge.c"
+static int scenario;
+static char *rect_id, *ellipse_id;
+static App *test_app(void) {
+  GList *windows = gtk_window_list_toplevels();
+  App *a = NULL;
+  for (GList *l = windows; l; l = l->next) {
+    a = g_object_get_data(G_OBJECT(l->data), "ld-app");
+    if (a)
+      break;
+  }
+  g_list_free(windows);
+  g_assert_nonnull(a);
+  return a;
+}
+static void mouse(App *a, double x, double y, int kind, guint state) {
+  double sx = x * a->zoom + a->pan_x, sy = y * a->zoom + a->pan_y;
+  if (kind == 1) {
+    GdkEventButton e = {.type = GDK_BUTTON_PRESS,
+                        .button = 1,
+                        .x = sx,
+                        .y = sy,
+                        .state = state};
+    button_press(a->area, &e, a);
+  } else if (kind == 2) {
+    GdkEventMotion e = {.x = sx, .y = sy, .state = state};
+    motion(a->area, &e, a);
+  } else {
+    GdkEventButton e = {.button = 1, .x = sx, .y = sy, .state = state};
+    button_release(a->area, &e, a);
+  }
+}
+static void drag(App *a, const char *tool, double x, double y, double xx,
+                 double yy, guint state) {
+  set_tool(a, tool);
+  mouse(a, x, y, 1, state);
+  mouse(a, xx, yy, 2, state);
+  mouse(a, xx, yy, 3, state);
+}
+static JsonNode *agent(App *a, const char *cmd, GError **error) {
+  JsonNode *n = req("apply", "test-agent");
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "document", a->doc->id);
+  json_object_set_int_member(o, "generation", a->doc->generation);
+  JsonNode *cn = json_parse(cmd, NULL);
+  json_object_set_member(o, "commands", cn);
+  Client c = {.bridge = a->bridge};
+  JsonNode *out = handle(&c, o, error);
+  g_free(c.actor);
+  json_node_free(n);
+  return out;
+}
+static GtkWidget *find_type(GtkWidget *w, GType type) {
+  if (G_TYPE_CHECK_INSTANCE_TYPE(w, type))
+    return w;
+  if (GTK_IS_CONTAINER(w)) {
+    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+    for (GList *l = children; l; l = l->next) {
+      GtkWidget *found = find_type(l->data, type);
+      if (found) {
+        g_list_free(children);
+        return found;
+      }
+    }
+    g_list_free(children);
+  }
+  return NULL;
+}
+static gboolean close_export(gpointer data) {
+  static int step;
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next)
+    if (GTK_IS_DIALOG(l->data) && gtk_widget_get_visible(l->data)) {
+      GtkWidget *combo = find_type(l->data, GTK_TYPE_COMBO_BOX_TEXT);
+      g_assert_nonnull(combo);
+      GtkWidget *advanced = find_type(l->data, GTK_TYPE_EXPANDER);
+      g_assert_nonnull(advanced);
+      GtkWidget *view = find_type(l->data, GTK_TYPE_TEXT_VIEW);
+      g_assert_nonnull(view);
+      if (gtk_combo_box_get_active(GTK_COMBO_BOX(combo)) != 2)
+        g_assert_cmpint(gtk_text_buffer_get_char_count(
+                            gtk_text_view_get_buffer(GTK_TEXT_VIEW(view))), ==, 0);
+      if (step == 0)
+        g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(advanced)));
+      GdkMonitor *monitor = gdk_display_get_monitor_at_window(
+          gtk_widget_get_display(l->data), gtk_widget_get_window(l->data));
+      GdkRectangle work;
+      gdk_monitor_get_workarea(monitor, &work);
+      int width = gtk_widget_get_allocated_width(l->data),
+          height = gtk_widget_get_allocated_height(l->data);
+      g_assert_cmpint(width, <=, work.width - 32);
+      g_assert_cmpint(height, <=, work.height - 64);
+      if (step > 7) {
+        g_assert_cmpint(width, <=, 440);
+        g_assert_cmpint(height, <=, 320);
+      }
+      const char *snapshot = g_getenv("SIDESKETCH_EXPORT_SNAPSHOT");
+      if (snapshot && (step == 0 || step == 8)) {
+        cairo_surface_t *surface = cairo_image_surface_create(
+            CAIRO_FORMAT_ARGB32, width, height);
+        cairo_t *c = cairo_create(surface);
+        gtk_widget_draw(l->data, c);
+        cairo_destroy(c);
+        char *path = g_strdup_printf("%s-%s.png", snapshot,
+                                     step ? "small" : "normal");
+        g_assert_cmpint(cairo_surface_write_to_png(surface, path), ==,
+                        CAIRO_STATUS_SUCCESS);
+        cairo_surface_destroy(surface);
+        g_free(path);
+      }
+      const int responses[] = {GTK_RESPONSE_CANCEL, 10, GTK_RESPONSE_ACCEPT};
+      for (guint i = 0; i < G_N_ELEMENTS(responses); i++) {
+        GtkWidget *button = gtk_dialog_get_widget_for_response(l->data, responses[i]);
+        int x, y;
+        g_assert_true(gtk_widget_translate_coordinates(button, l->data, 0, 0, &x, &y));
+        g_assert_cmpint(x, >=, 0);
+        g_assert_cmpint(y, >=, 0);
+        g_assert_cmpint(x + gtk_widget_get_allocated_width(button), <=, width);
+        g_assert_cmpint(y + gtk_widget_get_allocated_height(button), <=, height);
+        gtk_widget_grab_focus(button);
+        /* Check dialog focus even when the user is working in another window. */
+        g_assert_true(gtk_window_get_focus(GTK_WINDOW(l->data)) == button);
+      }
+      if (step < 12) {
+        const char *formats[] = {"svg", "png", "text"};
+        gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), formats[(step / 2) % 3]);
+        gtk_expander_set_expanded(GTK_EXPANDER(advanced), step % 2);
+        if (step == 6) {
+          GdkGeometry small = {.max_width = 420, .max_height = 300};
+          gtk_window_set_geometry_hints(GTK_WINDOW(l->data), NULL, &small,
+                                         GDK_HINT_MAX_SIZE);
+          gtk_window_set_default_size(GTK_WINDOW(l->data), 420, 300);
+          gtk_window_resize(GTK_WINDOW(l->data), 420, 300);
+        }
+        step++;
+        g_list_free(windows);
+        return G_SOURCE_CONTINUE;
+      }
+      g_assert_cmpint(gtk_text_buffer_get_char_count(
+                          gtk_text_view_get_buffer(GTK_TEXT_VIEW(view))),
+                      >, 30);
+      gtk_dialog_response(l->data, GTK_RESPONSE_CANCEL);
+      step = 0;
+      break;
+    }
+  g_list_free(windows);
+  return G_SOURCE_REMOVE;
+}
+static gboolean type_label(gpointer data) {
+  g_print("Typing label callback\n");
+  App *a = data;
+  g_assert_cmpuint(g_hash_table_size(a->locked), >, 0);
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next)
+    if (GTK_IS_DIALOG(l->data) && gtk_widget_get_visible(l->data)) {
+      GtkWidget *view = find_type(l->data, GTK_TYPE_TEXT_VIEW);
+      g_assert_nonnull(view);
+      gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
+                               "Question", -1);
+      gtk_dialog_response(l->data, GTK_RESPONSE_OK);
+      break;
+    }
+  g_list_free(windows);
+  return G_SOURCE_REMOVE;
+}
+static gboolean set_typography(gpointer data) {
+  App *a = data;
+  g_assert_cmpuint(g_hash_table_size(a->locked), >, 0);
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next)
+    if (GTK_IS_DIALOG(l->data) && gtk_widget_get_visible(l->data)) {
+      GtkWidget *grid = find_type(l->data, GTK_TYPE_GRID);
+      g_assert_nonnull(grid);
+      GtkWidget *spin = gtk_grid_get_child_at(GTK_GRID(grid), 1, 1);
+      g_assert_nonnull(spin);
+      gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), 18);
+      gtk_dialog_response(l->data, GTK_RESPONSE_OK);
+      break;
+    }
+  g_list_free(windows);
+  return G_SOURCE_REMOVE;
+}
+static gboolean run_scenario(gpointer unused) {
+  App *a = test_app();
+  /* Sanitized startup may reach the timer before the first canvas draw. */
+  if (!gtk_widget_get_mapped(a->area) || a->width < 1)
+    return G_SOURCE_CONTINUE;
+  GError *e = NULL;
+  g_print("Scenario %d\n", scenario);
+  if (scenario == 0) {
+    g_assert_cmpint(a->width, >, 500);
+    g_assert_cmpint(a->height, >, 400);
+    g_print("Create rectangle\n");
+    drag(a, "rectangle", 300, 200, 480, 310, 0);
+    g_assert_cmpuint(a->doc->shapes->len, ==, 1);
+    rect_id = g_strdup(((Shape *)g_ptr_array_index(a->doc->shapes, 0))->id);
+    drag(a, "ellipse", 650, 200, 740, 260, GDK_SHIFT_MASK);
+    g_assert_cmpuint(a->doc->shapes->len, ==, 2);
+    Shape *ellipse = g_ptr_array_index(a->doc->shapes, 1);
+    ellipse_id = g_strdup(ellipse->id);
+    g_assert_cmpfloat(ellipse->w, ==, ellipse->h);
+    drag(a, "arrow", 390, 250, 690, 240, 0);
+    Shape *edge = g_ptr_array_index(a->doc->shapes, 2);
+    g_assert_cmpstr(edge->from, ==, rect_id);
+    g_assert_cmpstr(edge->to, ==, ellipse_id);
+    g_print("Move and conflicts\n");
+    set_tool(a, "select");
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, rect_id);
+    mouse(a, 350, 250, 1, 0);
+    mouse(a, 390, 280, 2, 0);
+    g_assert_cmpuint(g_hash_table_size(a->locked), ==, 1);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 300);
+    char *cmd = g_strdup_printf(
+        "[{\"op\":\"move\",\"id\":\"%s\",\"dx\":100,\"expected_revision\":1}]",
+        rect_id);
+    JsonNode *n = agent(a, cmd, &e);
+    g_assert_null(n);
+    g_assert_nonnull(strstr(e->message, "BUSY"));
+    g_clear_error(&e);
+    g_free(cmd);
+    cmd = g_strdup_printf(
+        "[{\"op\":\"move\",\"id\":\"%s\",\"dy\":20,\"expected_revision\":1}]",
+        ellipse_id);
+    JsonNode *adjust = json_parse(cmd, NULL);
+    json_object_set_int_member(
+        json_array_get_object_element(json_node_get_array(adjust), 0),
+        "expected_revision", doc_find(a->doc, ellipse_id)->rev);
+    g_free(cmd);
+    cmd = json_string(adjust, FALSE);
+    json_node_free(adjust);
+    n = agent(a, cmd, &e);
+    g_assert_no_error(e);
+    g_assert_nonnull(n);
+    json_node_free(n);
+    g_free(cmd);
+    mouse(a, 390, 280, 3, 0);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 340);
+    g_assert_cmpfloat(doc_find(a->doc, ellipse_id)->y, ==, 220);
+    g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
+    Shape *s = doc_find(a->doc, rect_id);
+    double old = s->w;
+    mouse(a, s->x + s->w, s->y + s->h, 1, 0);
+    mouse(a, 560, 380, 2, 0);
+    mouse(a, 560, 380, 3, 0);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->w, >, old);
+    g_print("Text entry\n");
+    g_timeout_add(50, type_label, a);
+    text_edit(a, doc_find(a->doc, rect_id), 0, 0);
+    g_assert_cmpstr(doc_find(a->doc, rect_id)->label, ==, "Question");
+    double wx = (450 - a->pan_x) / a->zoom, wy = (350 - a->pan_y) / a->zoom;
+    zoom_at(a, .5, 450, 350);
+    g_assert_cmpfloat_with_epsilon((450 - a->pan_x) / a->zoom, wx, 1e-8);
+    g_assert_cmpfloat_with_epsilon((350 - a->pan_y) / a->zoom, wy, 1e-8);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 340);
+    zoom_at(a, 1, 450, 350);
+    drag(a, "pen", 450, 450, 470, 480, 0);
+    g_assert_cmpuint(a->doc->shapes->len, ==, 4);
+    Shape *pen = g_ptr_array_index(a->doc->shapes, 3);
+    g_assert_cmpuint(pen->points->len, >, 1);
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, rect_id);
+    selection_add(a, ellipse_id);
+    group_selection(a, FALSE);
+    g_assert_cmpstr(doc_find(a->doc, rect_id)->parent, ==,
+                    doc_find(a->doc, ellipse_id)->parent);
+    g_assert_cmpstr(doc_find(a->doc, rect_id)->parent, !=, "");
+    group_selection(a, TRUE);
+    g_assert_cmpstr(doc_find(a->doc, rect_id)->parent, ==, "");
+    guint count = a->doc->shapes->len;
+    g_print("Clipboard\n");
+    copy_selection(a, FALSE);
+    char *copied =
+        gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
+    g_assert_nonnull(copied);
+    paste_text(a, copied);
+    g_free(copied);
+    g_assert_cmpuint(a->doc->shapes->len, ==, count + 2);
+    delete_selection(a);
+    g_assert_cmpuint(a->doc->shapes->len, ==, count);
+    action(a, "undo");
+    g_assert_cmpuint(a->doc->shapes->len, ==, count + 2);
+    action(a, "redo");
+    g_assert_cmpuint(a->doc->shapes->len, ==, count);
+    /* Copy an attached connector after its endpoints have moved. */
+    Shape *connector = NULL;
+    for (guint i = 0; i < a->doc->shapes->len; i++) {
+      Shape *candidate = g_ptr_array_index(a->doc->shapes, i);
+      if (!strcmp(candidate->type, "arrow")) {
+        connector = candidate;
+        break;
+      }
+    }
+    g_assert_nonnull(connector);
+    Point ca, cb;
+    shape_endpoints(a->doc, connector, &ca, &cb);
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, connector->id);
+    copy_selection(a, FALSE);
+    char *edge_clip =
+        gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
+    paste_text(a, edge_clip);
+    g_free(edge_clip);
+    Shape *pasted_edge = selected_one(a);
+    g_assert_nonnull(pasted_edge);
+    g_assert_cmpfloat_with_epsilon(pasted_edge->x, ca.x + 24, .01);
+    g_assert_cmpfloat_with_epsilon(pasted_edge->y, ca.y + 24, .01);
+    g_assert_cmpstr(pasted_edge->from, ==, "");
+    g_assert_cmpstr(pasted_edge->to, ==, "");
+    delete_selection(a);
+    paste_text(a, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\ne"
+                  "leven\ntwelve");
+    g_assert_cmpfloat(selected_one(a)->h, >, 200);
+    delete_selection(a);
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, rect_id);
+    g_timeout_add(50, set_typography, a);
+    typography_dialog(a);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->font_size, ==, 18);
+    char *original_path = a->doc->path;
+    a->doc->path = g_strconcat(original_path, "/blocked.ldv.json", NULL);
+    a->doc->dirty = TRUE;
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*Save:*");
+    g_assert_false(app_save(a));
+    g_test_assert_expected_messages();
+    g_assert_true(a->save_failed);
+    g_assert_true(a->doc->dirty);
+    g_free(a->doc->path);
+    a->doc->path = original_path;
+    g_assert_true(app_save(a));
+    g_assert_false(a->save_failed);
+    g_assert_false(a->doc->dirty);
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, rect_id);
+    app_refresh(a);
+    g_assert_true(gtk_widget_get_visible(a->appearance));
+    g_print("Export dialog\n");
+    g_timeout_add(120, close_export, NULL);
+    export_dialog(a);
+    GList *toolbar_children =
+        gtk_container_get_children(GTK_CONTAINER(a->toolbar));
+    GtkWidget *menu = toolbar_children->data;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu), TRUE);
+    g_assert_true(gtk_widget_get_visible(
+        GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)))));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu), FALSE);
+    g_list_free(toolbar_children);
+    app_fit(a);
+  } else if (scenario == 1) {
+    int width = gtk_widget_get_allocated_width(a->window),
+        height = gtk_widget_get_allocated_height(a->window);
+    cairo_surface_t *surface =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    cairo_t *c = cairo_create(surface);
+    gtk_widget_draw(a->window, c);
+    cairo_destroy(c);
+    char *render =
+        g_build_filename(g_get_user_data_dir(), "native-ui.png", NULL);
+    g_assert_cmpint(cairo_surface_write_to_png(surface, render), ==,
+                    CAIRO_STATUS_SUCCESS);
+    g_free(render);
+    cairo_surface_destroy(surface);
+    gtk_window_resize(GTK_WINDOW(a->window), 800, 600);
+  } else {
+    g_assert_cmpint(a->width, >=, 500);
+    g_assert_cmpint(gtk_widget_get_allocated_width(a->toolbar), <=,
+                    a->width - 16);
+    char *st = json_string(app_state(a), FALSE);
+    g_assert_nonnull(strstr(st, "Question"));
+    g_free(st);
+    g_free(rect_id);
+    g_free(ellipse_id);
+    closing(a->window, NULL, a);
+    g_print("Native interactions, conflicts, text entry, clipboard, export "
+            "controls, zoom, grouping, and rendering passed.\n");
+    return G_SOURCE_REMOVE;
+  }
+  scenario++;
+  return G_SOURCE_CONTINUE;
+}
+int main(int argc, char **argv) {
+  g_test_init(&argc, &argv, NULL);
+  g_timeout_add(500, run_scenario, NULL);
+  return app_run(1, argv, NULL);
+}

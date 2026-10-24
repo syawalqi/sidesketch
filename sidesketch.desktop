@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SideSketch
+StartupWMClass=sidesketch
+Comment=Lightweight drawing canvas with a live local agent bridge
+Exec=sidesketch %f
+Icon=sidesketch
+Terminal=false
+Categories=Graphics;2DGraphics;
+StartupNotify=true
+MimeType=application/x-sidesketch;

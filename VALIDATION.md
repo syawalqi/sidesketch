@@ -1,0 +1,314 @@
+# Validation — 2026-10-24: memory and export follow-up
+
+**Installation update — 2026-10-24:** The tested SideSketch 0.2.0 build is now
+installed at `~/.local/bin/sidesketch`, and the app-menu launcher points to it.
+The installed binary was verified to match `build/sidesketch-release` exactly.
+The measurements and installation status below describe the earlier validation
+run, before that subsequent installation.
+
+## Result
+
+The export popup now defaults to **560 × 420 logical pixels**, with Advanced
+collapsed. Its body scrolls within the monitor work area; action buttons remain
+outside the scroller. Format visibility is applied before the window is mapped.
+A stable 160-pixel image preview avoids creating additional font-cache entries
+when Advanced expands. Changing from text to an image format clears the hidden
+text buffer as well as its cached string. On glibc, closing the popup calls
+`malloc_trim(0)` once to return freed pixel-buffer pages to the OS. A diagnostic
+measured roughly 6 MiB less settled RSS with this cleanup. Live font caches are
+retained. Public document and bridge formats are
+unchanged. Your live drawing/session and the installed executable were untouched.
+
+## Real-document memory measurements
+
+Three independent runs per executable used temporary copies of the same saved
+**226-object drawing** (SHA-256 `39096ac5e3abbba8b9c139a0333fa6709930cc51f4f703d1b299d252b514edab`), with the same
+**1100 × 715 canvas**. Every run repeated five cycles of 24 zoom/pan positions,
+10 edits, 10 undo/redo pairs, four live previews, and SVG/PNG/text export.
+All samples had zero swap. RSS includes shared pages; PSS apportions them.
+
+| Workload | Before RSS MiB | After RSS MiB | Before PSS MiB | After PSS MiB |
+|---|---:|---:|---:|---:|
+| Freshly opened 226-object drawing | 63.66 | 63.79 | 32.03 | 32.24 |
+| After five repeated workloads | 83.54 | 83.72 | 52.51 | 53.06 |
+
+The editor's warmed working memory is effectively unchanged. After the first
+cycle, four more cycles retained **2.55–3.18 MiB RSS**
+and **3.32–3.88 MiB PSS**, passing the 5 MiB gate
+(including swap). No continuing rapid growth appeared in these workloads.
+Zooming accounted for roughly 15 MiB of the initial increase. The separate,
+headless allocator probe retained about 23 MiB after zooming; clearing the
+Pango font-map cache reduced active allocations to about 11 MiB. Heap-reserved
+memory stayed allocated, so cache flushing does not imply equivalent RSS savings.
+Those resets are diagnostic only; the editor keeps its normal font caching.
+These bounded tests do not establish a ceiling for every drawing or window size.
+
+Repeated native-dialog tests open eight popups in each of three processes,
+switching all three formats and expanding/collapsing Advanced. After three
+warm-up opens, the final popup retained at most
+**0.04 MiB RSS** and
+**0.020 MiB active heap allocations**.
+All samples remain in the raw report, including startup and first-open costs.
+The final build also passes the 5 MiB gate measured from the first open; its
+maximum RSS increase on that comparison is
+**0.11 MiB**.
+Median native-dialog process peak (kernel high-water RSS) was
+**84.83 → 75.16 MiB**.
+There is no claim of a large reduction in steady editor RAM.
+
+## Verification and storage
+
+- `make check`: 20 core checks, native UI scenarios, and 19 bridge/CLI checks.
+- `GDK_SCALE=2 make test-ui`: dialog fit/focus checks at high DPI. Normal-scale
+  checks ran on the actual 1.25× compositor desktop. Tests cover SVG, PNG, text,
+  Advanced expanded/collapsed, and a constrained 420 × 300 window. All three
+  action buttons remain visible and focusable; hidden image-mode text is cleared.
+- `make check-sanitize`: address/undefined/float-cast checks include the native
+  dialog scenarios; model tests also run with leak detection enabled. Full
+  GTK/Pango checks retain system font caches and run with leak detection disabled.
+- Clang analysis of the changed UI module: no diagnostics.
+- No packages, fonts, assets, persistent processes, or runtime dependencies added.
+
+Stripped executable: **171,304 → 171,368 bytes**. Projected installed
+file payload, including guides: **215,554 bytes** (about 211 KiB).
+The development folder currently occupies about **12.7 MiB** of
+file contents, including **12.3 MiB** of build/test binaries, logs,
+and preserved baselines. These artifacts are separate from installation.
+The installed executable is still the earlier 128,744-byte version; this pass
+updates `build/sidesketch` and `build/sidesketch-release` only. The already-open
+window must be reopened with the updated build to use the dialog fix.
+
+## Reproduction and raw data
+
+```sh
+make check
+GDK_SCALE=2 make test-ui
+make check-sanitize
+python3 tests/usage_resources.py DRAWING --output build/usage-after.json
+make build/test-dialog-resources build/test-font-resources
+python3 tests/dialog_resources.py DRAWING --output build/dialog-after.json
+build/test-font-resources DRAWING
+```
+
+The scripts copy DRAWING into temporary storage before opening or editing it.
+`build/usage-before.json` and `build/usage-after.json` contain all phase samples;
+`build/dialog-before.json` and `build/dialog-after.json` contain all popup samples.
+`build/font-resources.log` records the allocator diagnostic. Combined raw data:
+`build/lean-resource-comparison.json`. Logs: `build/lean-check.log`,
+`build/lean-ui-scale2.log`, `build/lean-sanitize.log`, `build/lean-analysis.log`.
+The immediate previous binary is `build/sidesketch-lean-before`; source is
+preserved in `build/lean-before-source.tar`. Earlier measurements below describe
+previous builds and remain historical.
+
+---
+
+# Historical validation — 2026-10-23 (before this follow-up)
+
+The six code-review bugs and the approved drawing/export/bridge improvements are
+implemented. Deferred subsystems remain explicit in `issues.md`. The installed
+executable remains version 0.1.0; no installation or edit of a live user drawing
+was performed. Build outputs are `build/sidesketch` and the stripped
+`build/sidesketch-release`.
+
+## Verification
+
+- `make check`: **20 core checks**, native GTK interaction scenarios, and
+  **19 real bridge/CLI integration checks** passed sequentially.
+- `GDK_SCALE=2 make test-ui`: passed. Only temporary test windows were floated
+  and sized; desktop configuration was not edited.
+- AddressSanitizer, UndefinedBehaviorSanitizer, and float-cast-overflow checks:
+  all 20 core checks and all 19 integration checks passed. Ten model checks
+  additionally passed with leak detection enabled. Full Pango/rendering checks
+  disable leak detection because the system font libraries retain global caches.
+- Clang static analysis: all six source modules checked without remaining
+  diagnostics. Normal compiler builds produced no warnings.
+- Regression cases cover oversized edit/save atomicity, bad-path Save As,
+  revision reuse, connector-only clipboard geometry, multiline text bounds,
+  label contrast/overflow, default-style resets, connector labels, undo ordering,
+  compact-stream conflicts, pinned pages, malformed options, stale/active sockets,
+  preview cleanup, and themed/scoped live exports.
+- Streaming PNG output matches a full Cairo reference pixel-for-pixel for opaque
+  output; transparent channel round-trips differ by at most one quantization unit.
+  Checks span multiple 64-row strips and decode the produced PNG with Cairo.
+
+## Matched memory measurements
+
+Raw current data and gate results: `resource-comparison.json`. The original
+executable was preserved before implementation as `build/sidesketch-before`.
+Both versions use isolated drawings/settings and the same **1100 × 715 canvas**
+inside a 1100 × 800 temporary window, at normal display scale. There are three
+idle runs with three samples each, one matched heavy workload per version, and
+three independent offline PNG exports per version. High-DPI checks above test
+functionality; these RAM figures are for normal scale.
+
+MiB from `/proc/PID/smaps_rollup`; idle values are medians. RSS counts shared
+pages in full; PSS apportions them. All recorded samples have zero swap.
+
+| Workload | Before RSS | After RSS | Before PSS | After PSS |
+|---|---:|---:|---:|---:|
+| Empty editor | 59.13 | 59.11 | 29.38 | 29.63 |
+| 1,000 labeled shapes | 69.16 | 66.23 | 39.37 | 36.57 |
+| Shapes + 8,000-point stroke | 76.54 | 70.95 | 46.74 | 41.29 |
+| After editing | 76.54 | 70.95 | 46.74 | 41.29 |
+| After undo/redo | 76.54 | 70.95 | 46.74 | 41.29 |
+
+All matched workloads pass the **+5 MiB steady-memory gate** for RSS plus swap
+and PSS plus proportional swap. The idle editor remains below 80 MiB RSS.
+Process high-water RSS at every measured heavy-workload phase is below its old
+counterpart; the final peak is 76.54 → 70.95 MiB.
+
+The identical **7218 × 3268 PNG** export peaks at a median **112.08 →
+24.93 MiB RSS**. Resolution is unchanged. A full opaque bitmap initially
+failed the peak-memory gate; the delivered encoder renders 64-row strips and
+streams PNG through the already linked zlib library instead. It preserves the
+24-megapixel/16,384-pixel limits with at most a 4 MiB strip plus small row and
+compression buffers. The default background is now opaque/legible; the measured
+PNG file size is 307,865 → 323,824 bytes.
+
+Eight repeated live previews retained **0.00 MiB** beyond their starting
+workload, used exactly one preview path, stayed within one megapixel, and left
+no preview file after shutdown. Previews have no permanent bitmap cache or
+helper process.
+
+## Installed storage and compatibility
+
+The stripped executable is **128,744 → 171,304 bytes**
+(+42,560). The projected installation payload
+(file contents: executable, absolute-path launcher, command alias, icon, MIME entry,
+license, and installed guides) is
+**151,835 → 209,670 bytes**, an increase of 57,835 bytes,
+below the **256 KiB growth limit**. User drawings, backups, temporary exports,
+and development/build artifacts are separate. The direct shared-library list
+is identical; no packages, fonts, runtimes, or other assets were added.
+
+Version-1 `.ldv.json` and legacy clipboard input remain readable. Committed edits
+write version 2; older editors cannot open version-2 saves. Opening a drawing
+alone does not migrate it. Existing storage directories and the legacy command
+alias are retained. History/replay remain bounded and in memory; cloud, MCP,
+comments, authentication/access controls, full layer UI, and auto-layout are
+deferred as recorded in `issues.md`.
+
+## Reproduction
+
+```sh
+make check
+make check-sanitize
+GDK_SCALE=2 make test-ui
+SIDESKETCH_TEST_BIN=build/sidesketch-before SIDESKETCH_RESOURCE_REPORT=build/baseline-resources.json python3 tests/resources.py
+SIDESKETCH_RESOURCE_REPORT=build/after-resources.json python3 tests/resources.py
+python3 tests/compare_resources.py
+python3 tests/export_resources.py
+python3 tests/preview_resources.py
+```
+
+The comparison commands need the preserved original executable. Raw baseline,
+after, export, and preview reports are also embedded in `resource-comparison.json`.
+Sanitizer binaries and detailed check logs are development artifacts under `build/`.
+
+## Historical validation — 2026-10-19
+
+### SideSketch rename
+
+Renamed the application/header, command, launcher/icon, MIME registration,
+bridge socket directory, guides, and source project directory to SideSketch.
+The original command is a symlink to the same installed executable. Drawings,
+settings, `.ldv.json` files, and legacy clipboard input remain compatible;
+existing data/config directories are retained rather than copied or moved.
+
+After the rename: all 13 core checks, all 10 real bridge/CLI integration checks,
+and the native UI interaction scenarios passed. The UI check initially failed
+because the tiling desktop assigned only 355 pixels of canvas height; it passed
+with only its temporary test window floated and sized to 1100×800. No desktop
+configuration was edited. Resource figures below are the original measurements;
+the rename introduces no additional persistent process or runtime.
+
+### Initial implementation
+
+The installed native app is running with the **Shared ideas** sample. A real
+`bridge apply --actor assistant --reveal` added the green **Live bridge** hexagon
+to that same native window. The edit was acknowledged, displayed, and autosaved.
+The application log was empty after opening and editing the sample.
+
+### Verification
+
+- `make test`: **13 passed**, including atomic failure, stale revisions,
+  identifier reuse, undo/redo and history limits, geometry/hit testing,
+  connector attachment to all six shape outlines, storage locking and previous
+  save recovery, every text wrapper, ASCII/Unicode/Markdown, SVG/PNG output, and
+  export allocation limits.
+- `make test-ui`: actual GTK widgets and mouse/key handlers passed drawing,
+  resizing, attached arrows, protected/unrelated concurrent agent edits,
+  multiline label entry, clipboard copy/paste, grouping, shared undo/redo,
+  zoom anchoring, file-menu opening, export-preview controls, save failure and
+  retry, narrow-window toolbar layout, and native widget rendering.
+- The native interaction checks also passed with `GDK_SCALE=2`.
+- `python3 tests/integration.py`: **10 passed**, covering real private Unix
+  sockets, atomic edits, revisions/document generations, subscription deltas,
+  reconnect snapshots, partial UTF-8 frames, malformed and oversized input,
+  actual CLI streaming/find/undo/redo, autosave, multiple sessions, and validation.
+- AddressSanitizer + UndefinedBehaviorSanitizer: all 13 core checks passed.
+  All nine model checks also passed with leak detection enabled. Full rendering
+  checks used leak detection disabled because Pango/font libraries keep global
+  caches; no address/undefined-behavior failures were reported.
+- Installed executable/version and desktop entry validated. The launcher uses
+  an absolute executable path with `Terminal=false`. A custom `*.ldv.json` MIME
+  registration is installed without replacing generic JSON associations.
+- Offline native CLI exports of the example were verified for SVG, PNG, and
+  Markdown-fenced text. Example artifacts were written under `/tmp`.
+
+Checks used temporary drawing/configuration directories. The existing terminal
+LazyDraw project, drawings, and configuration were not modified by implementation.
+
+### Measured resources
+
+Raw data: `resource-measurements.json`. Reproduce with
+`python3 tests/resources.py` (writes the new report under `build/`).
+
+Three independent native runs, each settled for two seconds and sampled three
+times through `/proc/PID/smaps_rollup`. The bridge was enabled. GTK requested a
+1280×800 window; the current tiling desktop assigned a **764×749 canvas**, which
+is the actual measured geometry. These are normal-display measurements, not an
+exact 1280×800 or high-DPI RAM benchmark.
+
+| Workload | RSS | PSS |
+|---|---:|---:|
+| Empty editor, three-run range | 55.33–55.41 MiB | 27.66–27.80 MiB |
+| 1,000 labeled shapes | 65.38 MiB | 37.77 MiB |
+| 1,000 shapes + 8,000-point stroke | 73.73 MiB | 46.12 MiB |
+
+The open eight-object example separately measured **56.11 MiB RSS / 28.70 MiB
+PSS**. RSS includes shared library pages in full; PSS apportions shared pages.
+The measured empty editor is above the 50 MiB stretch goal and below the agreed
+**80 MiB idle ceiling**. Larger windows, scaling, dialogs, drawings, exports,
+undo history, and connected clients can increase working memory.
+
+The temporary native command client peaked at **31.72 MiB RSS**. It exits after
+commands and does not initialize GTK or open a window. Shared-library mappings
+are still counted in that RSS, so adding editor and client RSS double-counts
+shared pages. `watch` stays alive only while explicitly running.
+
+Buffered socket round trips, including request/reply serialization and the test
+client's parsing: 1,000-object creation **48.4 ms**; adding the long stroke
+**106.5 ms**; editing with the full scene present **111.8 ms**. These are transaction
+measurements, not a frame-rate guarantee. The benchmark client uses buffered
+reads to avoid measuring one system call per response byte.
+
+### Storage and behavior limits
+
+The stripped executable is about **126 KiB**. Executable, launcher, icon, MIME
+definition, license, and installed guides together occupy about **145 kB**, plus
+this small report. The entire source/test/build project occupies about **1.9 MB**
+of file contents (roughly 2 MiB of allocated disk space). Shared dependencies
+were already installed; no packages or runtimes were downloaded or copied.
+Saved drawings, their one previous-save backup, and desktop-managed caches are
+separate from program files. Temporary sanitizer binaries were removed.
+
+This is the first local release: text export approximates curves; erasing removes
+whole objects/strokes; connector routing is straight or a simple elbow; legacy
+character-drawing import, rotation, embedded images, cloud features, and advanced
+layers are outside this release. Very large snapshots must fit the bridge's
+8 MiB output queue. Undo is shared chronological history, not per-author history.
+
+The renderer redraws on changes and samples only the visible grid. No permanent
+render loop, hidden AI process, secondary editor, or separate bridge server runs.
+Normal close removes the live socket and exits the application process.

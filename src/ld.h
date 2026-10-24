@@ -1,0 +1,152 @@
+#pragma once
+#include <gio/gunixsocketaddress.h>
+#include <gtk/gtk.h>
+#include <json-glib/json-glib.h>
+#include <math.h>
+
+#define LD_VERSION "0.2.0"
+/* Keep existing drawings and preferences accessible after the SideSketch
+ * rename. */
+#define LD_STORAGE_ID "lazydraw-desktop"
+#define LD_MAX_REQUEST (256 * 1024)
+#define LD_MAX_HISTORY (8 * 1024 * 1024)
+#define LD_MAX_DOCUMENT (32 * 1024 * 1024)
+typedef struct {
+  double x, y;
+} Point;
+typedef struct {
+  char *id, *type, *label, *stroke, *fill, *parent, *from, *to;
+  double x, y, w, h, width;
+  gboolean dashed, elbow;
+  guint64 rev;
+  GArray *points;
+  char *font, *text_color, *align, *valign, *fit;
+  double font_size, padding, fill_opacity, line_height;
+  gboolean bold;
+} Shape;
+typedef struct {
+  char *before, *after;
+  char *actor;
+  gsize bytes;
+  gint64 timestamp;
+  guint64 revision_before, revision_after;
+} History;
+typedef struct {
+  char *id, *name, *path, *created;
+  GPtrArray *shapes;
+  GQueue undo, redo;
+  gsize history_bytes;
+  guint64 rev, generation;
+  gboolean dirty;
+  int lock_fd;
+  History *last_change; /* borrowed from undo/redo; no duplicate scene cache */
+  guint64 change_revision;
+  gboolean last_reverse;
+  int format;
+} Doc;
+typedef struct {
+  double width, height, font_size, x, y;
+  gboolean overflow;
+} TextMetrics;
+typedef struct {
+  const char *format, *background, *theme, *title, *legend;
+  double x, y, w, h;
+  gboolean region, frame;
+  int scale, max_pixels;
+} ExportOptions;
+typedef struct Bridge Bridge;
+typedef struct {
+  GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
+      *popover;
+  GtkWidget *stroke_row, *fill_row, *title_label;
+  Doc *doc;
+  Bridge *bridge;
+  GHashTable *selection, *locked;
+  GPtrArray *drag_shapes;
+  Shape *preview;
+  char *tool, *stroke, *fill, *last_actor, *settings_path;
+  double line_width, zoom, pan_x, pan_y, start_x, start_y, mouse_x, mouse_y,
+      drag_pan_x, drag_pan_y;
+  gboolean dashed, grid, snap, dragging, panning, space, gesture_select;
+  gboolean save_failed, syncing;
+  int drag_kind, resize_handle;
+  int compact;
+  guint save_timer, preview_timer, presence_timer;
+  guint64 next_generation;
+  gint64 last_presence;
+  Point agent_cursor;
+  char *agent_actor;
+  char *highlight;
+  int width, height;
+} App;
+
+GQuark ld_error_quark(void);
+#define LD_ERROR (ld_error_quark())
+gboolean fail(GError **error, const char *format, ...) G_GNUC_PRINTF(2, 3);
+JsonNode *json_object_node(void);
+JsonNode *json_array_node(void);
+JsonNode *json_parse(const char *text, GError **error);
+char *json_string(JsonNode *node, gboolean pretty);
+const char *jstr(JsonObject *o, const char *key, const char *fallback);
+double jnum(JsonObject *o, const char *key, double fallback);
+gboolean jbool(JsonObject *o, const char *key, gboolean fallback);
+Shape *shape_new(const char *type, double x, double y, double w, double h);
+Shape *shape_clone(const Shape *s);
+void shape_detach_geometry(Doc *d, Shape *s);
+void shape_free(Shape *s);
+JsonNode *shape_json(const Shape *s);
+Shape *shape_parse(JsonObject *o, GError **error);
+Doc *doc_new(const char *name);
+void doc_free(Doc *d);
+Shape *doc_find(Doc *d, const char *id);
+JsonNode *doc_json(Doc *d);
+gboolean doc_load(Doc *d, const char *path, GError **error);
+gboolean doc_save(Doc *d, GError **error);
+gboolean doc_lock(Doc *d, const char *path, GError **error);
+gboolean doc_apply(Doc *d, JsonArray *commands, const char *actor,
+                   GError **error);
+gboolean doc_undo(Doc *d, gboolean redo, GError **error);
+gboolean doc_validate(Doc *d, JsonArray *commands, const char *actor,
+                      GError **error);
+gboolean doc_save_as(Doc *d, const char *path, GError **error);
+JsonNode *command_create(Shape *s);
+JsonNode *command_update(Shape *s);
+JsonArray *commands_new(void);
+void commands_add(JsonArray *a, JsonNode *n);
+void doc_bounds(Doc *d, double *x, double *y, double *w, double *h);
+void shape_endpoints(Doc *d, Shape *s, Point *a, Point *b);
+gboolean shape_hit(Doc *d, Shape *s, double x, double y, double tolerance);
+void draw_shape(cairo_t *cr, Doc *doc, Shape *s);
+void draw_document(cairo_t *cr, Doc *d);
+void draw_grid(cairo_t *cr, int width, int height, double zoom, double px,
+               double py);
+PangoLayout *shape_layout(cairo_t *cr, Shape *s, TextMetrics *metrics);
+void shape_text_autosize(Shape *s);
+void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w, double *h);
+JsonNode *shape_render_facts(Shape *s);
+void render_background(cairo_t *cr, const char *background);
+gboolean export_image(Doc *d, const char *path, const char *format, int scale,
+                      gboolean background, GError **error);
+gboolean export_image_options(Doc *d, const char *path, ExportOptions *options,
+                              GError **error);
+void export_draw_preview(cairo_t *cr, Doc *d, ExportOptions *options,
+                         double width, double height);
+gboolean export_png_size(const char *path, guint32 *width, guint32 *height);
+char *export_text(Doc *d, int columns, gboolean unicode, const char *wrapper,
+                  gboolean fenced, GError **error);
+char *export_text_region(Doc *d, int columns, gboolean unicode,
+                         const char *wrapper, gboolean fenced,
+                         const ExportOptions *options, GError **error);
+Bridge *bridge_start(App *app, GError **error);
+void bridge_stop(Bridge *b);
+void bridge_changed(Bridge *b, const char *event, const char *actor);
+void bridge_preview(Bridge *b);
+int bridge_cli(int argc, char **argv);
+JsonNode *app_state(App *app);
+gboolean app_apply(App *app, JsonArray *commands, const char *actor,
+                   GError **error);
+void app_changed(App *app, const char *actor);
+void app_refresh(App *app);
+void app_fit(App *app);
+gboolean app_save(App *app);
+int app_run(int argc, char **argv, const char *path);

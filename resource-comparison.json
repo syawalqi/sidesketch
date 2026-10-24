@@ -1,0 +1,576 @@
+{
+  "date": "2026-10-23",
+  "version": "0.2.0",
+  "baseline": {
+    "idle_runs": [
+      [
+        {
+          "Rss": 59.07,
+          "Pss": 29.33,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.07,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.07,
+          "Pss": 29.33,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.07,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.07,
+          "Pss": 29.33,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.07,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.33,
+          "Pss": 29.48,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.33,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.33,
+          "Pss": 29.48,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.33,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.33,
+          "Pss": 29.48,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.33,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.13,
+          "Pss": 29.38,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.13,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.13,
+          "Pss": 29.38,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.13,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.13,
+          "Pss": 29.38,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.13,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ]
+    ],
+    "create_1000_ms": 87.6,
+    "1000_shapes": {
+      "Rss": 69.16,
+      "Pss": 39.37,
+      "Private_Dirty": 20.96,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 69.16,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "long_stroke_ms": 198.7,
+    "1000_shapes_and_stroke": {
+      "Rss": 76.54,
+      "Pss": 46.74,
+      "Private_Dirty": 28.34,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 76.54,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "edit_with_1000_ms": 213.0,
+    "after_edit": {
+      "Rss": 76.54,
+      "Pss": 46.74,
+      "Private_Dirty": 28.34,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 76.54,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "after_undo_redo": {
+      "Rss": 76.54,
+      "Pss": 46.74,
+      "Private_Dirty": 28.34,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 76.54,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "temporary_cli_peak_RSS_MiB": 32.78
+  },
+  "after": {
+    "idle_runs": [
+      [
+        {
+          "Rss": 59.07,
+          "Pss": 29.52,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.07,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.07,
+          "Pss": 29.52,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.07,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.07,
+          "Pss": 29.52,
+          "Private_Dirty": 10.96,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.07,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.18,
+          "Pss": 29.69,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.18,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.18,
+          "Pss": 29.69,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.18,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.18,
+          "Pss": 29.69,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.18,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ],
+      [
+        {
+          "Rss": 59.11,
+          "Pss": 29.63,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.11,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.11,
+          "Pss": 29.63,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.11,
+          "canvas": [
+            1100,
+            715
+          ]
+        },
+        {
+          "Rss": 59.11,
+          "Pss": 29.63,
+          "Private_Dirty": 10.95,
+          "Swap": 0.0,
+          "SwapPss": 0.0,
+          "Peak_Rss": 59.11,
+          "canvas": [
+            1100,
+            715
+          ]
+        }
+      ]
+    ],
+    "create_1000_ms": 98.8,
+    "1000_shapes": {
+      "Rss": 66.23,
+      "Pss": 36.57,
+      "Private_Dirty": 17.82,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 66.23,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "long_stroke_ms": 210.5,
+    "1000_shapes_and_stroke": {
+      "Rss": 70.95,
+      "Pss": 41.29,
+      "Private_Dirty": 22.53,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 70.95,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "edit_with_1000_ms": 209.4,
+    "after_edit": {
+      "Rss": 70.95,
+      "Pss": 41.29,
+      "Private_Dirty": 22.53,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 70.95,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "after_undo_redo": {
+      "Rss": 70.95,
+      "Pss": 41.29,
+      "Private_Dirty": 22.53,
+      "Swap": 0.0,
+      "SwapPss": 0.0,
+      "Peak_Rss": 70.95,
+      "canvas": [
+        1100,
+        715
+      ]
+    },
+    "temporary_cli_peak_RSS_MiB": 32.62
+  },
+  "gates": {
+    "idle": {
+      "before": {
+        "Rss": 59.13,
+        "Pss": 29.38,
+        "Swap": 0.0,
+        "SwapPss": 0.0
+      },
+      "after": {
+        "Rss": 59.11,
+        "Pss": 29.63,
+        "Swap": 0.0,
+        "SwapPss": 0.0
+      },
+      "resident_plus_swap_delta_MiB": -0.02,
+      "proportional_plus_swap_delta_MiB": 0.25
+    },
+    "1000_shapes": {
+      "before": {
+        "Rss": 69.16,
+        "Pss": 39.37,
+        "Private_Dirty": 20.96,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 69.16,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "after": {
+        "Rss": 66.23,
+        "Pss": 36.57,
+        "Private_Dirty": 17.82,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 66.23,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "resident_plus_swap_delta_MiB": -2.93,
+      "proportional_plus_swap_delta_MiB": -2.8,
+      "peak_RSS_delta_MiB": -2.93
+    },
+    "1000_shapes_and_stroke": {
+      "before": {
+        "Rss": 76.54,
+        "Pss": 46.74,
+        "Private_Dirty": 28.34,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 76.54,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "after": {
+        "Rss": 70.95,
+        "Pss": 41.29,
+        "Private_Dirty": 22.53,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 70.95,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "resident_plus_swap_delta_MiB": -5.59,
+      "proportional_plus_swap_delta_MiB": -5.45,
+      "peak_RSS_delta_MiB": -5.59
+    },
+    "after_edit": {
+      "before": {
+        "Rss": 76.54,
+        "Pss": 46.74,
+        "Private_Dirty": 28.34,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 76.54,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "after": {
+        "Rss": 70.95,
+        "Pss": 41.29,
+        "Private_Dirty": 22.53,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 70.95,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "resident_plus_swap_delta_MiB": -5.59,
+      "proportional_plus_swap_delta_MiB": -5.45,
+      "peak_RSS_delta_MiB": -5.59
+    },
+    "after_undo_redo": {
+      "before": {
+        "Rss": 76.54,
+        "Pss": 46.74,
+        "Private_Dirty": 28.34,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 76.54,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "after": {
+        "Rss": 70.95,
+        "Pss": 41.29,
+        "Private_Dirty": 22.53,
+        "Swap": 0.0,
+        "SwapPss": 0.0,
+        "Peak_Rss": 70.95,
+        "canvas": [
+          1100,
+          715
+        ]
+      },
+      "resident_plus_swap_delta_MiB": -5.59,
+      "proportional_plus_swap_delta_MiB": -5.45,
+      "peak_RSS_delta_MiB": -5.59
+    }
+  },
+  "offline_export": {
+    "before": {
+      "peak_RSS_MiB": [
+        112.08,
+        112.36,
+        112.04
+      ],
+      "dimensions": [
+        [
+          7218,
+          3268
+        ],
+        [
+          7218,
+          3268
+        ],
+        [
+          7218,
+          3268
+        ]
+      ],
+      "png_bytes": [
+        307865,
+        307865,
+        307865
+      ]
+    },
+    "after": {
+      "peak_RSS_MiB": [
+        24.95,
+        24.93,
+        24.77
+      ],
+      "dimensions": [
+        [
+          7218,
+          3268
+        ],
+        [
+          7218,
+          3268
+        ],
+        [
+          7218,
+          3268
+        ]
+      ],
+      "png_bytes": [
+        323824,
+        323824,
+        323824
+      ]
+    }
+  },
+  "repeated_previews": {
+    "before": {
+      "Rss": 66.06,
+      "Pss": 36.39,
+      "Swap": 0.0,
+      "SwapPss": 0.0
+    },
+    "after": {
+      "Rss": 66.06,
+      "Pss": 36.39,
+      "Swap": 0.0,
+      "SwapPss": 0.0
+    },
+    "renders": 8,
+    "preview_paths": 1,
+    "resident_plus_swap_delta_MiB": 0.0
+  },
+  "storage": {
+    "before_binary_bytes": 128744,
+    "after_binary_bytes": 171304,
+    "before_installed_bytes": 151835,
+    "after_installed_bytes": 209670,
+    "installed_growth_bytes": 57835
+  },
+  "shared_libraries": [
+    "libgtk-3.so.0",
+    "libgdk-3.so.0",
+    "libcairo-gobject.so.2",
+    "libgdk_pixbuf-2.0.so.0",
+    "libatk-1.0.so.0",
+    "libpangocairo-1.0.so.0",
+    "libpango-1.0.so.0",
+    "libcairo.so.2",
+    "libharfbuzz.so.0",
+    "libjson-glib-1.0.so.0",
+    "libgio-2.0.so.0",
+    "libgobject-2.0.so.0",
+    "libglib-2.0.so.0",
+    "libz.so.1",
+    "libm.so.6",
+    "libc.so.6"
+  ],
+  "release_sha256": "7dafb39543ae4c4f833bb953338a400dfc871b132ec67b8395f24b6964470f2d",
+  "installation_performed": false
+}

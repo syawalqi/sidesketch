@@ -1,0 +1,17 @@
+# Working on SideSketch
+
+Native C/GTK 3 project. Build with `make`; run `make test`, `make test-ui`, and
+`python3 tests/integration.py` after relevant changes. UI/integration tests open
+temporary native windows and use isolated data. Keep the app event driven, share
+installed libraries, and measure memory after changes affecting resource use.
+
+For live drawing, read `BRIDGE.md`. Use `sidesketch bridge list`, then
+`state --session ID` before editing. Use object IDs and expected revisions,
+preserve the human viewport by default, and respect BUSY/CONFLICT responses.
+Do not clear or replace the user's document without an instruction to do so.
+Watching receives live structured data; it does not run an AI model in the app.
+
+The public app/CLI name is SideSketch/`sidesketch`. `LD_STORAGE_ID` deliberately
+keeps the previous data/config directory names so existing drawings and settings
+remain accessible without migration. Keep `.ldv.json` and legacy clipboard reads
+compatible when changing names.

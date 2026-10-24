@@ -1,0 +1,287 @@
+"""Real Unix-socket/CLI checks; all app data lives in temporary directories."""
+import json
+import os
+from pathlib import Path
+import socket
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from window import size_test_window
+
+BIN=str(Path(os.environ.get('SIDESKETCH_TEST_BIN','build/sidesketch')).resolve())
+SOCKET_DIR=Path(os.environ['XDG_RUNTIME_DIR'])/'sidesketch'
+
+class Connection:
+    def __init__(self,path):
+        self.socket=socket.socket(socket.AF_UNIX)
+        self.socket.settimeout(5)
+        try:self.socket.connect(str(path))
+        except BaseException:self.socket.close();raise
+        self.file=self.socket.makefile('rwb')
+    def request(self,**body):
+        self.file.write((json.dumps({'id':'test',**body})+'\n').encode());self.file.flush()
+        return self.read()
+    def read(self):
+        line=self.file.readline()
+        if not line: raise EOFError('bridge disconnected')
+        return json.loads(line)
+    def close(self):
+        self.file.close();self.socket.close()
+
+class RunningApp:
+    def __init__(self,runtime=None,drawing=None):
+        self.temp=tempfile.TemporaryDirectory(prefix='ld-integration-')
+        self.root=Path(self.temp.name)
+        self.env=os.environ|{'XDG_CONFIG_HOME':str(self.root/'config'),'XDG_DATA_HOME':str(self.root/'data')}
+        self.socket_dir=SOCKET_DIR if runtime is None else Path(runtime)/'sidesketch'
+        if runtime is not None:self.env['XDG_RUNTIME_DIR']=str(runtime)
+        self.log=open(self.root/'stderr','w+')
+        args=[BIN]
+        if drawing is not None:
+            copy=self.root/'workload.ldv.json'
+            shutil.copyfile(drawing,copy)
+            args.append(str(copy))
+        self.process=subprocess.Popen(args,env=self.env,stdout=subprocess.DEVNULL,stderr=self.log)
+        self.path=None
+        for _ in range(100):
+            if self.process.poll() is not None:
+                self.log.seek(0);raise RuntimeError(self.log.read())
+            for path in self.socket_dir.glob('*.sock'):
+                try:
+                    c=Connection(path)
+                    r=c.request(method='state');c.close()
+                    if r['result']['pid']==self.process.pid:
+                        self.path=path;self.initial=r['result'];break
+                except (OSError,EOFError,KeyError): pass
+            if self.path:break
+            time.sleep(.05)
+        if not self.path: self.close();raise RuntimeError('No desktop socket')
+        size_test_window(self.process.pid)
+        self.connection=Connection(self.path)
+        self.session=self.initial['session']
+        time.sleep(.2)
+    def state(self):return self.connection.request(method='state')['result']
+    def apply(self,commands,**overrides):
+        state=self.state()
+        return self.connection.request(method='apply',document=state['id'],generation=state['generation'],commands=commands,**overrides)
+    def cli(self,*args,input=None):
+        return subprocess.run([BIN,'bridge',*args,'--session',self.session],input=input,text=True,capture_output=True,timeout=15,env=self.env)
+    def close(self):
+        if hasattr(self,'connection'):self.connection.close()
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:self.process.kill();self.process.wait()
+        if self.path and self.path.exists():self.path.unlink()
+        self.log.close();self.temp.cleanup()
+
+class BridgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=RunningApp()
+    @classmethod
+    def tearDownClass(cls):
+        preview=getattr(cls.app,'preview_path',None)
+        cls.app.close()
+        if preview is not None:assert not preview.exists(),'Preview was not cleaned up'
+    def create(self,id,**fields):
+        r=self.app.apply([{'op':'create','shape':{'id':id,'type':'rectangle','x':100,'y':100,'w':160,'h':100,**fields}}])
+        self.assertTrue(r['ok'],r)
+        return next(s for s in r['result']['objects'] if s['id']==id)
+    def test_01_private_socket(self):
+        self.assertEqual(stat.S_IMODE(self.app.path.stat().st_mode),0o600)
+        self.assertEqual(stat.S_IMODE(SOCKET_DIR.stat().st_mode),0o700)
+        self.assertEqual(self.app.state()['version'],1)
+    def test_02_atomic_failure(self):
+        self.create('atomic')
+        rev=self.app.state()['revision']
+        r=self.app.apply([{'op':'move','id':'atomic','dx':42,'expected_revision':1},{'op':'delete','id':'missing','expected_revision':1}])
+        self.assertFalse(r['ok'])
+        st=self.app.state();self.assertEqual(st['revision'],rev)
+        self.assertEqual(next(s for s in st['objects'] if s['id']=='atomic')['x'],100)
+    def test_03_revision_and_generation(self):
+        obj=self.create('revision')
+        r=self.app.apply([{'op':'move','id':obj['id'],'dx':10,'expected_revision':obj['revision']}]);self.assertTrue(r['ok'])
+        r=self.app.apply([{'op':'move','id':obj['id'],'dx':10,'expected_revision':obj['revision']}]);self.assertEqual(r['code'],'CONFLICT')
+        st=self.app.state();r=self.app.connection.request(method='apply',document=st['id'],generation=999,commands=[])
+        self.assertEqual(r['code'],'DRAWING_CHANGED')
+        r=self.app.apply([{'op':'delete','id':obj['id']}]);self.assertEqual(r['code'],'CONFLICT')
+    def test_04_watch_deltas_and_reconnect(self):
+        watch=Connection(self.app.path);r=watch.request(method='watch');self.assertTrue(r['ok'])
+        self.create('watched',label='Live')
+        for _ in range(10):
+            event=watch.read()
+            if event.get('event')=='changed':break
+        self.assertEqual(event['actor'],'agent')
+        self.assertEqual(event['created'][0]['id'],'watched')
+        watch.close();watch=Connection(self.app.path)
+        r=watch.request(method='watch');self.assertIn('watched',[s['id'] for s in r['result']['objects']]);watch.close()
+    def test_05_utf8_partial_frames_and_malformed(self):
+        c=Connection(self.app.path);payload=json.dumps({'id':'u','method':'find','label':'café'},ensure_ascii=False).encode()+b'\n';cut=payload.index('é'.encode())+1
+        c.socket.sendall(payload[:cut]);time.sleep(.02);c.socket.sendall(payload[cut:]);self.assertTrue(c.read()['ok'])
+        c.socket.sendall(b'not json\n');self.assertFalse(c.read()['ok']);self.assertTrue(c.request(method='state')['ok']);c.close()
+    def test_06_oversized_disconnect(self):
+        c=Connection(self.app.path)
+        try:c.socket.sendall(b'x'*(256*1024+1));self.assertEqual(c.socket.recv(1),b'')
+        except ConnectionResetError:pass
+        c.close();self.assertTrue(self.app.connection.request(method='state')['ok'])
+    def test_07_cli_stream_find_undo(self):
+        commands='\n'.join(json.dumps(c) for c in [{'op':'create','shape':{'id':'cli','type':'ellipse','label':'Find Me','x':20,'y':30,'w':80,'h':80}},{'op':'move','id':'cli','dx':22}])+'\n'
+        r=self.app.cli('apply','--actor','integration',input=commands);self.assertEqual(r.returncode,0,r.stderr)
+        replies=[json.loads(l) for l in r.stdout.splitlines()];self.assertEqual(len(replies),2)
+        r=self.app.cli('find','--label','find me');self.assertEqual(json.loads(r.stdout)['result'][0]['x'],42)
+        self.assertEqual(self.app.cli('undo').returncode,0)
+        self.assertEqual(self.app.cli('redo').returncode,0)
+    def test_08_autosave_and_offline_export(self):
+        self.create('saved',label='Saved drawing');time.sleep(.7)
+        st=self.app.state();self.assertFalse(st['dirty']);self.assertTrue(Path(st['path']).exists())
+        doc=json.loads(Path(st['path']).read_text());self.assertIn('saved',[s['id'] for s in doc['objects']])
+    def test_09_multiple_sessions(self):
+        second=RunningApp()
+        try:
+            r=subprocess.run([BIN,'bridge','state'],text=True,capture_output=True,timeout=10)
+            self.assertNotEqual(r.returncode,0);self.assertIn('Multiple sessions',r.stderr)
+            self.assertEqual(self.app.cli('state').returncode,0)
+        finally:second.close()
+    def test_10_invalid_geometry_keeps_state(self):
+        rev=self.app.state()['revision']
+        r=self.app.apply([{'op':'create','shape':{'type':'ellipse','x':1000001}}]);self.assertFalse(r['ok']);self.assertEqual(self.app.state()['revision'],rev)
+
+    def test_11_compact_pages_filters_and_facts(self):
+        self.create('facts',label='A word far too long for this tiny box',w=24,h=12)
+        summary=self.app.cli('state','--compact');self.assertEqual(summary.returncode,0,summary.stderr)
+        st=json.loads(summary.stdout);self.assertEqual(st['objects'],[]);self.assertGreater(st['object_count'],0)
+        page=self.app.connection.request(method='state',offset=0,limit=2,facts=True)
+        self.assertTrue(page['ok']);self.assertEqual(len(page['result']['objects']),2)
+        self.assertIn('render',page['result']['objects'][0]);self.assertGreaterEqual(page['result']['next_offset'],2)
+        found=self.app.cli('find','--id','facts','--facts');self.assertEqual(found.returncode,0,found.stderr)
+        fact=json.loads(found.stdout)['result'][0]['render'];self.assertTrue(fact['overflow']);self.assertFalse(fact['ellipsized'])
+        self.assertGreaterEqual(fact['effective_font_size'],10)
+        stale=self.app.connection.request(method='state',offset=2,limit=2,expected_document_revision=-1)
+        self.assertEqual(stale['code'],'CONFLICT')
+        self.assertEqual(self.app.cli('find','--help').returncode,0)
+        self.assertEqual(self.app.cli('capabilities').returncode,0)
+        current=self.app.state()
+        pinned=self.app.cli('state','--document',current['id'],'--generation',str(current['generation']),'--revision',str(current['revision']),'--limit','1')
+        self.assertEqual(pinned.returncode,0,pinned.stderr);self.assertEqual(len(json.loads(pinned.stdout)['objects']),1)
+        switched=self.app.cli('state','--document','wrong','--generation','0','--limit','1')
+        self.assertNotEqual(switched.returncode,0);self.assertEqual(json.loads(switched.stdout)['code'],'DRAWING_CHANGED')
+        self.assertEqual(self.app.cli('find','tiny box').returncode,0)
+    def test_12_multiline_dry_run_and_error_index(self):
+        cmd={'op':'create','shape':{'id':'multiline','type':'rectangle','label':'quoted "text" and slash \\ end'}}
+        before=self.app.state()['revision']
+        result=self.app.cli('apply','--compact','--dry-run',input=json.dumps(cmd,indent=2))
+        self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(self.app.state()['revision'],before)
+        result=self.app.cli('apply','--compact',input=json.dumps(cmd,indent=2))
+        self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['result']['objects'],[])
+        failed=self.app.apply([{'op':'move','id':'multiline','dx':12,'expected_revision':next(o['revision'] for o in self.app.state()['objects'] if o['id']=='multiline')},{'op':'delete','id':'absent','expected_revision':1}])
+        self.assertFalse(failed['ok']);self.assertEqual(failed['command_index'],1)
+        found=self.app.cli('find','--id','multiline');self.assertEqual(json.loads(found.stdout)['result'][0]['x'],0)
+    def test_13_watch_undo_order_and_authors(self):
+        self.app.apply([{'op':'create','shape':{'id':'order-'+letter,'type':'rectangle'}} for letter in 'ABC'])
+        watch=Connection(self.app.path)
+        try:
+            state=watch.request(method='watch')['result'];ordered=state['objects']
+            def changed():
+                for _ in range(30):
+                    event=watch.read()
+                    if event.get('event')=='changed':return event
+                self.fail('No changed event')
+            def consume(event):
+                nonlocal ordered
+                changed_objects=event['created']+event['updated']
+                removed=set(event['deleted'])|{o['id'] for o in changed_objects}
+                ordered=[o for o in ordered if o['id'] not in removed]
+                for o in sorted(changed_objects,key=lambda o:o['_index']):ordered.insert(o['_index'],o)
+                self.assertEqual([o['id'] for o in ordered],[o['id'] for o in self.app.state()['objects']])
+            obj=next(o for o in state['objects'] if o['id']=='order-B')
+            self.app.apply([{'op':'delete','id':'order-B','expected_revision':obj['revision']}],actor='original-author')
+            consume(changed());self.assertEqual(self.app.cli('undo','--actor','undo-invoker').returncode,0)
+            event=changed();self.assertEqual(event['actor'],'undo-invoker');self.assertEqual(event['transaction_actor'],'original-author');consume(event)
+            history=self.app.cli('history');self.assertEqual(history.returncode,0,history.stderr)
+            self.assertIn('original-author',[h['actor'] for h in json.loads(history.stdout)['result']])
+        finally:watch.close()
+    def test_14_live_exports_viewport_and_preview_cleanup(self):
+        output=self.app.root/'live.svg'
+        result=self.app.cli('export','--output',str(output),'--theme','light','--background','canvas','--frame','--title','Live')
+        self.assertEqual(result.returncode,0,result.stderr);self.assertIn('<svg',output.read_text())
+        result=self.app.cli('render','--viewport');self.assertEqual(result.returncode,0,result.stderr)
+        first=json.loads(result.stdout)['result'];self.assertLessEqual(first['width']*first['height'],1000000)
+        path=Path(first['path']);self.assertTrue(path.exists());self.assertEqual(stat.S_IMODE(path.stat().st_mode),0o600)
+        result=self.app.cli('render','--id','facts');self.assertEqual(json.loads(result.stdout)['result']['path'],str(path))
+        self.app.preview_path=path
+        state=self.app.state();zoom=state['zoom']
+        result=self.app.cli('highlight','--id','facts','--compact');self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(self.app.state()['zoom'],zoom)
+        self.assertEqual(self.app.cli('viewport','--id','facts','--compact').returncode,0)
+        self.assertEqual(self.app.cli('save','--compact').returncode,0)
+        self.assertFalse(self.app.state()['dirty'])
+    def test_15_style_and_raster_limits(self):
+        self.create('big-render',w=100000,h=100000,label='Large',fill='#ffffff',fill_opacity=1,text_color='auto',font_size=18,bold=True)
+        result=self.app.cli('render');self.assertEqual(result.returncode,0,result.stderr)
+        image=json.loads(result.stdout)['result'];self.assertLessEqual(image['width']*image['height'],1000000)
+        bad=self.app.apply([{'op':'create','shape':{'type':'rectangle','fill_opacity':2}}]);self.assertFalse(bad['ok'])
+
+    def test_16_compact_stream_keeps_conflicts(self):
+        process=subprocess.Popen([BIN,'bridge','apply','--session',self.app.session,'--compact'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=self.app.env)
+        try:
+            process.stdin.write(json.dumps({'op':'create','shape':{'id':'stream-guard','type':'rectangle','label':'original'}})+'\n');process.stdin.flush()
+            first=json.loads(process.stdout.readline());self.assertTrue(first['ok'],first)
+            obj=next(o for o in self.app.state()['objects'] if o['id']=='stream-guard')
+            result=self.app.apply([{'op':'update','id':'stream-guard','expected_revision':obj['revision'],'changes':{'label':'human change'}}],actor='human')
+            self.assertTrue(result['ok'])
+            process.stdin.write(json.dumps({'op':'update','id':'stream-guard','changes':{'label':'stale stream'}})+'\n');process.stdin.flush()
+            reply=json.loads(process.stdout.readline());self.assertFalse(reply['ok']);self.assertEqual(reply['code'],'CONFLICT')
+            process.stdin.close();self.assertEqual(process.wait(timeout=5),1)
+            self.assertEqual(next(o['label'] for o in self.app.state()['objects'] if o['id']=='stream-guard'),'human change')
+        finally:
+            if process.poll() is None:process.kill();process.wait()
+            process.stdout.close();process.stderr.close()
+            if not process.stdin.closed:process.stdin.close()
+    def test_17_numeric_validation_and_regions(self):
+        state=self.app.state()
+        for key,value in [('scale',1e100),('columns',1e100),('limit',1e100)]:
+            reply=self.app.connection.request(method='render',document=state['id'],generation=state['generation'],**{key:value})
+            self.assertFalse(reply['ok'])
+        target=self.app.root/'region.txt'
+        result=self.app.cli('export','--format','text','--output',str(target),'--region','0','0','200','100')
+        self.assertEqual(result.returncode,0,result.stderr);self.assertTrue(target.exists())
+        self.assertEqual(subprocess.run([BIN,'bridge','--help'],capture_output=True).returncode,0)
+
+    def test_18_stale_socket_cleanup_and_session_prefixes(self):
+        with tempfile.TemporaryDirectory(prefix='ss-runtime-') as runtime:
+            active=RunningApp(runtime)
+            second=None
+            try:
+                directory=Path(runtime)/'sidesketch'
+                dead=directory/'live-stale.sock'
+                sock=socket.socket(socket.AF_UNIX);sock.bind(str(dead));sock.close()
+                preview=Path(str(dead)+'.preview.png');preview.write_bytes(b'temporary preview')
+                fresh=directory/'live-fresh.sock'
+                sock=socket.socket(socket.AF_UNIX);sock.bind(str(fresh));sock.close()
+                timestamp=time.time()-120;os.utime(dead,(timestamp,timestamp));os.utime(active.path,(timestamp,timestamp))
+                second=RunningApp(runtime)
+                self.assertFalse(dead.exists());self.assertFalse(preview.exists());self.assertTrue(fresh.exists());self.assertTrue(active.path.exists())
+                result=subprocess.run([BIN,'bridge','state','--compact','--session',active.session[:8]],capture_output=True,text=True,env=active.env,timeout=10)
+                self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['session'],active.session)
+                result=subprocess.run([BIN,'bridge','state','--session','Untitled'],capture_output=True,text=True,env=active.env,timeout=10)
+                self.assertNotEqual(result.returncode,0);self.assertIn('Multiple sessions',result.stderr)
+            finally:
+                if second is not None:second.close()
+                active.close()
+
+    def test_19_region_search_uses_live_connector_geometry(self):
+        commands=[{'op':'create','shape':{'id':'region-'+name,'type':'rectangle','x':x,'y':400,'w':100,'h':100}} for name,x in [('a',10),('b',300)]]
+        commands.append({'op':'create','shape':{'id':'region-edge','type':'arrow','from':'region-a','to':'region-b','x':110,'y':450,'w':190,'h':0}})
+        self.assertTrue(self.app.apply(commands)['ok'])
+        objects={o['id']:o for o in self.app.state()['objects']}
+        self.assertTrue(self.app.apply([{'op':'move','id':'region-'+name,'dy':500,'expected_revision':objects['region-'+name]['revision']} for name in ['a','b']])['ok'])
+        result=self.app.cli('find','--type','arrow','--region','0','850','500','200')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn('region-edge',[o['id'] for o in json.loads(result.stdout)['result']])
+        result=self.app.cli('find','--type','arrow','--region','0','350','500','200')
+        self.assertNotIn('region-edge',[o['id'] for o in json.loads(result.stdout)['result']])
+
+if __name__=='__main__':unittest.main(verbosity=2)

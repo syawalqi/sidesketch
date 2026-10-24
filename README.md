@@ -1,0 +1,175 @@
+# SideSketch
+
+A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
+with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.2 keeps the same installed libraries and event-driven architecture.
+GTK, Cairo, Pango, GLib/GIO, JSON-GLib, and the C build tools were already installed
+on this machine. Nothing is downloaded by the build.
+
+```sh
+make
+make install
+sidesketch
+sidesketch /path/to/drawing.ldv.json
+```
+
+The application launcher entry is **SideSketch**. The installed executable
+is `~/.local/bin/sidesketch`. Build artifacts are separate from the installed
+app; measurements and verification are recorded in `VALIDATION.md`.
+
+SideSketch was previously named LazyDraw Desktop. The old `lazydraw-desktop`
+command remains a symlink to `sidesketch`, so existing command references keep
+working without a second executable. Existing `.ldv.json` drawings still open.
+
+## Drawing
+
+The floating toolbar keeps the canvas open. Select **Shapes** for rectangle,
+rounded rectangle, ellipse, triangle, diamond, and hexagon. Other tools are Select,
+Circle, Arrow, Line, Pen, Text, and Erase. Narrow windows use compact icon controls;
+tooltips and Help in the file menu remain available.
+
+- `V R C A L P T E`: select, rectangle, ellipse, arrow, line, pen, text, erase.
+- Drag to draw; hold Shift for a square/circle or a constrained line.
+- Select and drag objects; drag corner handles to resize. Shift-click extends
+  the selection; drag empty canvas for a selection rectangle.
+- Double-click a shape or press Enter on a selected shape to edit its label.
+  The Text tool creates standalone text on empty canvas.
+- Arrows/lines started and finished on shapes attach and follow their movement.
+  Press `F` during drawing to toggle a simple elbow route.
+- Erase removes whole objects or whole freehand strokes.
+- Appearance opens for selected objects: outline colors, empty/tinted fill,
+  1/2/4-pixel outlines, solid/dashed lines. **Text and fill…** adds system font
+  family, size, weight, alignment, padding, line height, label color, and fill
+  opacity (0–1, including solid fills). No fonts are bundled or downloaded.
+- Labels wrap at word boundaries and shrink to at least 10 points when needed.
+  An orange corner marks remaining overflow; labels are never silently ellipsized.
+  Standalone text uses measured bounds, including multiline clipboard text.
+- **Shared history…** shows original transaction authors, timestamps, revision
+  ranges, and retained storage. Undo/redo still follows one chronological history.
+- `Ctrl+C/X/V`: copy/cut/paste objects. Plain text can also be pasted.
+- `Ctrl+D`: duplicate; `Ctrl+G` / `Ctrl+Shift+G`: group/ungroup selection.
+- Delete removes selected objects; arrows nudge by one unit (Shift: ten units).
+- `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y`: shared chronological undo/redo.
+- Space+drag or middle drag: pan. Wheel: pan; Shift+wheel: horizontal pan.
+- Ctrl+wheel or `+`/`-`: pointer/center anchored zoom from 10–800%.
+  `0`: 100%; `1`: fit drawing. Bottom controls offer the same functions.
+- `Ctrl+N/O/S/E`: new, open, save, export. `Ctrl+Shift+S`: Save as.
+- Escape cancels the current gesture or deselects. `?` opens Help.
+
+Undo retains up to 100 transactions or 8 MiB of compact object deltas. Each
+gesture or agent batch is one shared step. The undo button tooltip identifies
+the author. A transaction exceeding that storage budget is rejected without
+changing the drawing. History is in memory and is not saved in the document.
+
+## Files and recovery
+
+Editable drawings use `.ldv.json`. Version-1 drawings remain readable; committed
+edits write version 2 to preserve the added text/fill properties. Older SideSketch
+versions cannot open version-2 drawings. Opening alone does not rewrite a file.
+Default style values are omitted from JSON to reduce memory and storage use.
+The object array is ordered back to front and stores stable IDs, revisions, geometry,
+labels, colors, fill, stroke style, group IDs, and connector endpoints.
+Coordinates are world coordinates; zoom and panning never alter them.
+
+- Drawings: `${XDG_DATA_HOME:-~/.local/share}/lazydraw-desktop/drawings/`.
+- Settings: `${XDG_CONFIG_HOME:-~/.config}/lazydraw-desktop/settings.json`.
+- Autosave: 500 ms after a committed edit, plus on close and document switch.
+- Edits and saves enforce the same 32 MiB serialized-document limit as the loader.
+  Oversized edits leave the drawing and its existing save/backup unchanged.
+- Save as can recover a dirty drawing even when its original location is unwritable.
+- Each save uses a durable temporary file and atomic rename, retaining one
+  `.bak` copy of the previous successful JSON save. A recovery attempt is made
+  on startup if the current file is unreadable; Open also offers recovery.
+- The last document is reopened automatically. Document locks prevent two
+  processes from editing the same file. `.lock` files are small persistent lock
+  markers; the actual lock is released when the process exits.
+
+Storage retains the previous directory names to preserve drawings and settings
+without moving or duplicating them. The live socket directory is `sidesketch`.
+
+Existing terminal LazyDraw drawings and configuration are separate. Importing
+`.ld.json` character drawings is not part of this release.
+
+## Export
+
+The dialog opens with format, scope, and a preview. Expand **Advanced** for
+background, title, legend, frame, and format-specific settings. On small screens,
+the content scrolls while Cancel, Copy text, and Export stay visible.
+
+The Export dialog supports SVG, PNG, and text. SVG stays vector; PNG supports
+1×/2× resolution and transparent/canvas backgrounds. PNG exports downscale to
+24 megapixels and a maximum side of 16,384 pixels. PNGs render and encode in
+64-row strips instead of allocating a whole-document bitmap. This uses the zlib
+library already linked by the app.
+The actual exported PNG dimensions are reported. Canvas background is the default;
+transparent output is explicit. Choose dark/light themes, whole drawing, selection,
+or current viewport, plus optional title, frame, and legend. The preview shares
+the export renderer. Exports cannot overwrite the current editable drawing.
+
+Text export offers an actual preview, Copy text, save, ASCII/Unicode lines,
+40–240 columns (default 100), Markdown fencing, and all LazyDraw comment wrappers.
+Curves and freehand strokes become character approximations; color, fill,
+dashing, and line thickness do not carry over. Labels and connections are
+preserved where the selected grid resolution permits. Output is capped at one
+million cells. Export never replaces the editable document.
+
+An unopened file can also be exported without starting the UI:
+
+```sh
+sidesketch export drawing.ldv.json --format svg --output drawing.svg
+sidesketch export drawing.ldv.json --format png --output drawing.png
+sidesketch export drawing.ldv.json --format text --output drawing.md --fenced
+```
+
+Offline export observes the document lock; use the UI or `bridge export` for an
+open document. Use `sidesketch export --help` for background/theme, region, object,
+annotation, and text options. Text wrappers are listed in `BRIDGE.md`.
+
+## Live agent bridge
+
+Agents interact with the same document as the native UI. They read structured
+objects and separate gesture previews rather than screenshots, and can create,
+move, resize, connect, group, style, and delete objects. The app contains the
+event-driven socket server; no extra persistent process or AI model is started.
+
+```sh
+sidesketch bridge list
+sidesketch bridge state
+sidesketch bridge find --label question
+sidesketch bridge watch
+sidesketch bridge apply --actor assistant <<'JSON'
+{"op":"create","shape":{"id":"question","type":"ellipse","x":300,"y":200,"w":160,"h":160,"label":"Question","stroke":"#83baff","fill":"#83baff"}}
+JSON
+```
+
+Use `--session ID` when multiple windows are running. `--reveal` fits changes into
+view when you are not in an active gesture; the default preserves the user's
+viewport. `--delay MS` spaces streamed commands. Other methods include undo/redo,
+explicit save, live export/render, history,
+validation, viewport framing, and temporary highlighting.
+Use `--compact` for small acknowledgments, `state --limit N --offset N` for pages,
+and `--facts` for actual text dimensions, effective font size, and overflow.
+Pretty-printed JSON and JSONL are both accepted. See `BRIDGE.md` for pinned
+pagination, conflicts, subscription ordering, and examples.
+
+## Checks
+
+```sh
+make check                      # core, native UI, integration (sequential)
+make check-sanitize             # address/undefined-behavior checks
+make test                       # document/geometry/storage/export tests
+make test-ui                    # actual native interactions; existing display
+python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
+python3 tests/resources.py       # process memory and 1000-object workload
+python3 tests/usage_resources.py DRAWING --output build/usage.json
+make build/test-dialog-resources build/test-font-resources
+python3 tests/dialog_resources.py DRAWING --output build/dialogs.json
+build/test-font-resources DRAWING # test-only font-cache allocation diagnostic
+```
+
+UI/socket/resource checks use temporary configuration and document directories.
+They open temporary native windows and close them afterward. Python is used for
+development checks only; the installed app and bridge CLI are native binaries.
+
+This release focuses on local drawing and collaboration. It has no cloud
+accounts, image embedding, rotation tools, advanced layer editor, or plugin runtime.

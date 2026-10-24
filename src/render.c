@@ -1,0 +1,432 @@
+#include "ld.h"
+static void source(cairo_t *c, const char *hex, double alpha) {
+  GdkRGBA color;
+  if (!gdk_rgba_parse(&color, hex))
+    gdk_rgba_parse(&color, "#83baff");
+  cairo_set_source_rgba(c, color.red, color.green, color.blue, alpha);
+}
+static Point anchor(Shape *s, Point toward) {
+  double cx = s->x + s->w / 2, cy = s->y + s->h / 2, dx = toward.x - cx,
+         dy = toward.y - cy;
+  double rw = MAX(1, s->w / 2), rh = MAX(1, s->h / 2), scale;
+  if (!strcmp(s->type, "ellipse"))
+    scale = 1 / sqrt(dx * dx / (rw * rw) + dy * dy / (rh * rh) + 1e-12);
+  else if (!strcmp(s->type, "diamond"))
+    scale = 1 / (fabs(dx) / rw + fabs(dy) / rh + 1e-12);
+  else
+    scale = MIN(rw / MAX(fabs(dx), 1e-9), rh / MAX(fabs(dy), 1e-9));
+  if (!strcmp(s->type, "triangle") || !strcmp(s->type, "hexagon")) {
+    Point vertices[6];
+    int count;
+    if (!strcmp(s->type, "triangle")) {
+      vertices[0] = (Point){cx, s->y};
+      vertices[1] = (Point){s->x + s->w, s->y + s->h};
+      vertices[2] = (Point){s->x, s->y + s->h};
+      count = 3;
+    } else {
+      vertices[0] = (Point){s->x + s->w * .25, s->y};
+      vertices[1] = (Point){s->x + s->w * .75, s->y};
+      vertices[2] = (Point){s->x + s->w, cy};
+      vertices[3] = (Point){s->x + s->w * .75, s->y + s->h};
+      vertices[4] = (Point){s->x + s->w * .25, s->y + s->h};
+      vertices[5] = (Point){s->x, cy};
+      count = 6;
+    }
+    double nearest = G_MAXDOUBLE;
+    for (int i = 0; i < count; i++) {
+      Point p = vertices[i], q = vertices[(i + 1) % count];
+      double ex = q.x - p.x, ey = q.y - p.y, den = dx * ey - dy * ex;
+      if (fabs(den) < 1e-12)
+        continue;
+      double t = ((p.x - cx) * ey - (p.y - cy) * ex) / den,
+             u = ((p.x - cx) * dy - (p.y - cy) * dx) / den;
+      if (t >= 0 && u >= -1e-9 && u <= 1 + 1e-9)
+        nearest = MIN(nearest, t);
+    }
+    if (nearest < G_MAXDOUBLE)
+      scale = nearest;
+  }
+  if (!strcmp(s->type, "rounded")) {
+    double radius = MIN(16, MIN(s->w, s->h) / 2), px = cx + dx * scale,
+           py = cy + dy * scale;
+    if ((px < s->x + radius || px > s->x + s->w - radius) &&
+        (py < s->y + radius || py > s->y + s->h - radius)) {
+      double kx = px < cx ? s->x + radius : s->x + s->w - radius,
+             ky = py < cy ? s->y + radius : s->y + s->h - radius;
+      double aa = dx * dx + dy * dy, bb = 2 * ((cx - kx) * dx + (cy - ky) * dy),
+             cc = (cx - kx) * (cx - kx) + (cy - ky) * (cy - ky) -
+                  radius * radius;
+      double disc = bb * bb - 4 * aa * cc;
+      if (aa > 1e-12 && disc >= 0)
+        scale = MIN(scale, (-bb + sqrt(disc)) / (2 * aa));
+    }
+  }
+  return (Point){cx + dx * scale, cy + dy * scale};
+}
+void shape_endpoints(Doc *d, Shape *s, Point *a, Point *b) {
+  *a = (Point){s->x, s->y};
+  *b = (Point){s->x + s->w, s->y + s->h};
+  Shape *from = doc_find(d, s->from), *to = doc_find(d, s->to);
+  if (from)
+    *a = (Point){from->x + from->w / 2, from->y + from->h / 2};
+  if (to)
+    *b = (Point){to->x + to->w / 2, to->y + to->h / 2};
+  Point ca = *a, cb = *b;
+  if (from)
+    *a = anchor(from, cb);
+  if (to)
+    *b = anchor(to, ca);
+}
+static void rounded(cairo_t *c, double x, double y, double w, double h,
+                    double r) {
+  r = MIN(r, MIN(w, h) / 2);
+  cairo_new_sub_path(c);
+  cairo_arc(c, x + w - r, y + r, r, -G_PI / 2, 0);
+  cairo_arc(c, x + w - r, y + h - r, r, 0, G_PI / 2);
+  cairo_arc(c, x + r, y + h - r, r, G_PI / 2, G_PI);
+  cairo_arc(c, x + r, y + r, r, G_PI, 3 * G_PI / 2);
+  cairo_close_path(c);
+}
+static void shape_path(cairo_t *c, Doc *d, Shape *s) {
+  double x = s->x, y = s->y, w = s->w, h = s->h;
+  if (!strcmp(s->type, "ellipse")) {
+    cairo_save(c);
+    cairo_translate(c, x + w / 2, y + h / 2);
+    cairo_scale(c, MAX(.01, w / 2), MAX(.01, h / 2));
+    cairo_arc(c, 0, 0, 1, 0, 2 * G_PI);
+    cairo_restore(c);
+  } else if (!strcmp(s->type, "rounded"))
+    rounded(c, x, y, w, h, 16);
+  else if (!strcmp(s->type, "triangle")) {
+    cairo_move_to(c, x + w / 2, y);
+    cairo_line_to(c, x + w, y + h);
+    cairo_line_to(c, x, y + h);
+    cairo_close_path(c);
+  } else if (!strcmp(s->type, "diamond")) {
+    cairo_move_to(c, x + w / 2, y);
+    cairo_line_to(c, x + w, y + h / 2);
+    cairo_line_to(c, x + w / 2, y + h);
+    cairo_line_to(c, x, y + h / 2);
+    cairo_close_path(c);
+  } else if (!strcmp(s->type, "hexagon")) {
+    cairo_move_to(c, x + w * .25, y);
+    cairo_line_to(c, x + w * .75, y);
+    cairo_line_to(c, x + w, y + h * .5);
+    cairo_line_to(c, x + w * .75, y + h);
+    cairo_line_to(c, x + w * .25, y + h);
+    cairo_line_to(c, x, y + h * .5);
+    cairo_close_path(c);
+  } else if (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")) {
+    Point a, b;
+    shape_endpoints(d, s, &a, &b);
+    cairo_move_to(c, a.x, a.y);
+    if (s->elbow) {
+      cairo_line_to(c, (a.x + b.x) / 2, a.y);
+      cairo_line_to(c, (a.x + b.x) / 2, b.y);
+    }
+    cairo_line_to(c, b.x, b.y);
+  } else if (!strcmp(s->type, "pen")) {
+    for (guint i = 0; i < s->points->len; i++) {
+      Point p = g_array_index(s->points, Point, i);
+      if (i)
+        cairo_line_to(c, p.x, p.y);
+      else
+        cairo_move_to(c, p.x, p.y);
+    }
+  } else if (strcmp(s->type, "text"))
+    cairo_rectangle(c, x, y, w, h);
+}
+gboolean shape_hit(Doc *d, Shape *s, double x, double y, double tolerance) {
+  cairo_surface_t *surface =
+      cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+  cairo_t *c = cairo_create(surface);
+  shape_path(c, d, s);
+  cairo_set_line_width(c, MAX(s->width, tolerance * 2));
+  gboolean hit = cairo_in_stroke(c, x, y);
+  if (strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
+      strcmp(s->type, "pen")) {
+    if (!strcmp(s->type, "text")) {
+      double tx, ty, tw, th;
+      shape_bounds(d, s, &tx, &ty, &tw, &th);
+      hit |= x >= tx && x <= tx + tw && y >= ty && y <= ty + th;
+    } else
+      hit |= cairo_in_fill(c, x, y);
+  }
+  cairo_destroy(c);
+  cairo_surface_destroy(surface);
+  return hit;
+}
+static cairo_user_data_key_t background_key;
+void render_background(cairo_t *c, const char *background) {
+  cairo_set_user_data(c, &background_key, (void *)background, NULL);
+}
+static double luminance(GdkRGBA color) {
+  double rgb[] = {color.red, color.green, color.blue};
+  for (int i = 0; i < 3; i++)
+    rgb[i] =
+        rgb[i] <= .04045 ? rgb[i] / 12.92 : pow((rgb[i] + .055) / 1.055, 2.4);
+  return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+}
+static const char *label_color(cairo_t *c, Shape *s) {
+  if (strcmp(s->text_color, "auto"))
+    return s->text_color;
+  const char *background = cairo_get_user_data(c, &background_key);
+  if (!background)
+    background = "#191e26";
+  GdkRGBA bg, fill;
+  gdk_rgba_parse(&bg, background);
+  if (strcmp(s->fill, "none") && gdk_rgba_parse(&fill, s->fill)) {
+    bg.red = bg.red * (1 - s->fill_opacity) + fill.red * s->fill_opacity;
+    bg.green = bg.green * (1 - s->fill_opacity) + fill.green * s->fill_opacity;
+    bg.blue = bg.blue * (1 - s->fill_opacity) + fill.blue * s->fill_opacity;
+  }
+  double value = luminance(bg);
+  if (!strcmp(s->type, "text")) {
+    GdkRGBA stroke;
+    gdk_rgba_parse(&stroke, s->stroke);
+    double foreground = luminance(stroke);
+    if ((MAX(value, foreground) + .05) / (MIN(value, foreground) + .05) >= 4.5)
+      return s->stroke;
+  }
+  GdkRGBA dark, light;
+  gdk_rgba_parse(&dark, "#191e26");
+  gdk_rgba_parse(&light, "#edf2f8");
+  double dark_contrast =
+      (MAX(value, luminance(dark)) + .05) / (MIN(value, luminance(dark)) + .05);
+  double light_contrast = (MAX(value, luminance(light)) + .05) /
+                          (MIN(value, luminance(light)) + .05);
+  return dark_contrast >= light_contrast ? "#191e26" : "#edf2f8";
+}
+static gboolean measure_layout(PangoLayout *l, PangoFontDescription *f,
+                               double size, double w, double h,
+                               PangoRectangle *ink, PangoRectangle *logical) {
+  pango_font_description_set_size(f, lround(size * PANGO_SCALE));
+  pango_layout_set_font_description(l, f);
+  pango_layout_get_pixel_extents(l, ink, logical);
+  return MAX(logical->width, ink->x + ink->width) - MIN(0, ink->x) <= w &&
+         MAX(logical->height, ink->y + ink->height) - MIN(0, ink->y) <= h;
+}
+PangoLayout *shape_layout(cairo_t *c, Shape *s, TextMetrics *m) {
+  gboolean floating = !strcmp(s->type, "line") || !strcmp(s->type, "arrow") ||
+                      !strcmp(s->type, "pen");
+  double box_width = floating ? MAX(80, fabs(s->w)) : s->w;
+  PangoLayout *l = pango_cairo_create_layout(c);
+  PangoFontDescription *f = pango_font_description_new();
+  pango_font_description_set_family(f, s->font);
+  pango_font_description_set_weight(f, s->bold ? PANGO_WEIGHT_BOLD
+                                               : PANGO_WEIGHT_NORMAL);
+  pango_layout_set_text(l, s->label, -1);
+  pango_layout_set_width(l, MAX(1, box_width - 2 * s->padding) * PANGO_SCALE);
+  pango_layout_set_wrap(l, PANGO_WRAP_WORD);
+  pango_layout_set_alignment(l, !strcmp(s->align, "left") ? PANGO_ALIGN_LEFT
+                                : !strcmp(s->align, "right")
+                                    ? PANGO_ALIGN_RIGHT
+                                    : PANGO_ALIGN_CENTER);
+  pango_layout_set_line_spacing(l, s->line_height);
+  double size = s->font_size;
+  PangoRectangle ink, logical;
+  double w = MAX(1, box_width - 2 * s->padding),
+         h = floating ? G_MAXDOUBLE : MAX(1, s->h - 2 * s->padding);
+  gboolean fits = measure_layout(l, f, size, w, h, &ink, &logical);
+  if (*s->label && !strcmp(s->fit, "shrink") && !fits && size > 10) {
+    int low = 10, high = ceil(size);
+    if (measure_layout(l, f, 10, w, h, &ink, &logical)) {
+      /* Integer sizes bound both the search and the number of font-cache
+       * entries. */
+      while (high - low > 1) {
+        int middle = (low + high) / 2;
+        if (measure_layout(l, f, middle, w, h, &ink, &logical))
+          low = middle;
+        else
+          high = middle;
+      }
+    }
+    size = low;
+    fits = measure_layout(l, f, size, w, h, &ink, &logical);
+  }
+  pango_font_description_free(f);
+  m->width = *s->label ? MAX(logical.x + logical.width, ink.x + ink.width) -
+                             MIN(logical.x, ink.x)
+                       : 0;
+  m->height = *s->label ? MAX(logical.y + logical.height, ink.y + ink.height) -
+                              MIN(logical.y, ink.y)
+                        : 0;
+  m->font_size = size;
+  m->x = s->x + s->padding;
+  m->y = s->y + s->padding;
+  if (strcmp(s->type, "text")) {
+    double extra = MAX(0, s->h - 2 * s->padding - m->height);
+    if (!strcmp(s->valign, "center"))
+      m->y += extra / 2;
+    else if (!strcmp(s->valign, "bottom"))
+      m->y += extra;
+  }
+  m->overflow = *s->label && !fits;
+  return l;
+}
+void shape_text_autosize(Shape *s) {
+  if (strcmp(s->type, "text"))
+    return;
+  cairo_surface_t *surface =
+      cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+  cairo_t *c = cairo_create(surface);
+  TextMetrics m;
+  PangoLayout *l = shape_layout(c, s, &m);
+  s->h = MAX(28, ceil(m.height + 2 * s->padding));
+  s->w = MAX(s->w, ceil(m.width + 2 * s->padding));
+  g_object_unref(l);
+  cairo_destroy(c);
+  cairo_surface_destroy(surface);
+}
+JsonNode *shape_render_facts(Shape *s) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  cairo_surface_t *surface =
+      cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+  cairo_t *c = cairo_create(surface);
+  TextMetrics m;
+  PangoLayout *l = shape_layout(c, s, &m);
+  json_object_set_double_member(o, "text_width", m.width);
+  json_object_set_double_member(o, "text_height", m.height);
+  json_object_set_double_member(o, "effective_font_size", m.font_size);
+  json_object_set_boolean_member(o, "overflow", m.overflow);
+  json_object_set_boolean_member(o, "ellipsized", FALSE);
+  json_object_set_double_member(o, "fill_opacity", s->fill_opacity);
+  json_object_set_string_member(o, "text_color", label_color(c, s));
+  json_object_set_double_member(o, "line_height", s->line_height);
+  g_object_unref(l);
+  cairo_destroy(c);
+  cairo_surface_destroy(surface);
+  return n;
+}
+void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
+                  double *h) {
+  *x = MIN(s->x, s->x + s->w);
+  *y = MIN(s->y, s->y + s->h);
+  *w = fabs(s->w);
+  *h = fabs(s->h);
+  if (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")) {
+    Point a, b;
+    shape_endpoints(d, s, &a, &b);
+    *x = MIN(a.x, b.x);
+    *y = MIN(a.y, b.y);
+    *w = fabs(b.x - a.x);
+    *h = fabs(b.y - a.y);
+  }
+  if (!strcmp(s->type, "pen")) {
+    double right = *x + *w, bottom = *y + *h;
+    for (guint i = 0; i < s->points->len; i++) {
+      Point p = g_array_index(s->points, Point, i);
+      *x = MIN(*x, p.x);
+      *y = MIN(*y, p.y);
+      right = MAX(right, p.x);
+      bottom = MAX(bottom, p.y);
+    }
+    *w = right - *x;
+    *h = bottom - *y;
+  }
+  if (*s->label && (!strcmp(s->type, "text") || !strcmp(s->type, "line") ||
+                    !strcmp(s->type, "arrow") || !strcmp(s->type, "pen"))) {
+    cairo_surface_t *surface =
+        cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+    cairo_t *c = cairo_create(surface);
+    TextMetrics m;
+    PangoLayout *l = shape_layout(c, s, &m);
+    PangoRectangle ink, logical;
+    pango_layout_get_pixel_extents(l, &ink, &logical);
+    double right = MAX(*x + *w, m.x + MAX(logical.width, ink.x + ink.width));
+    double bottom = MAX(*y + *h, m.y + MAX(logical.height, ink.y + ink.height));
+    *x = MIN(*x, m.x + MIN(0, ink.x));
+    *y = MIN(*y, m.y + MIN(0, ink.y));
+    *w = right - *x;
+    *h = bottom - *y;
+    g_object_unref(l);
+    cairo_destroy(c);
+    cairo_surface_destroy(surface);
+  }
+}
+void draw_shape(cairo_t *c, Doc *d, Shape *s) {
+  cairo_save(c);
+  cairo_new_path(c);
+  shape_path(c, d, s);
+  cairo_set_line_width(c, s->width);
+  cairo_set_line_cap(c, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
+  double dash[] = {8, 6};
+  if (s->dashed)
+    cairo_set_dash(c, dash, 2, 0);
+  if (strcmp(s->fill, "none") && strcmp(s->type, "line") &&
+      strcmp(s->type, "arrow") && strcmp(s->type, "pen")) {
+    source(c, s->fill, s->fill_opacity);
+    cairo_fill_preserve(c);
+  }
+  source(c, s->stroke, 1);
+  cairo_stroke(c);
+  if (!strcmp(s->type, "arrow")) {
+    Point a, b;
+    shape_endpoints(d, s, &a, &b);
+    double angle = s->elbow && fabs(b.x - a.x) > .1
+                       ? (b.x > a.x ? 0 : G_PI)
+                       : atan2(b.y - a.y, b.x - a.x);
+    double len = 10 + s->width;
+    cairo_set_dash(c, NULL, 0, 0);
+    cairo_move_to(c, b.x - len * cos(angle - .45),
+                  b.y - len * sin(angle - .45));
+    cairo_line_to(c, b.x, b.y);
+    cairo_line_to(c, b.x - len * cos(angle + .45),
+                  b.y - len * sin(angle + .45));
+    cairo_stroke(c);
+  }
+  if (*s->label) {
+    TextMetrics m;
+    PangoLayout *l = shape_layout(c, s, &m);
+    source(c, label_color(c, s), 1);
+    cairo_save(c);
+    gboolean box_label = strcmp(s->type, "text") && strcmp(s->type, "line") &&
+                         strcmp(s->type, "arrow") && strcmp(s->type, "pen");
+    if (box_label) {
+      cairo_rectangle(c, s->x, s->y, s->w, s->h);
+      cairo_clip(c);
+    }
+    cairo_move_to(c, m.x, m.y);
+    pango_cairo_show_layout(c, l);
+    cairo_restore(c);
+    if (m.overflow && box_label) {
+      cairo_set_source_rgb(c, 1, .65, .25);
+      cairo_move_to(c, s->x + s->w - 7, s->y);
+      cairo_line_to(c, s->x + s->w, s->y);
+      cairo_line_to(c, s->x + s->w, s->y + 7);
+      cairo_close_path(c);
+      cairo_fill(c);
+    }
+    g_object_unref(l);
+  }
+  cairo_restore(c);
+}
+void draw_document(cairo_t *c, Doc *d) {
+  double left, top, right, bottom;
+  cairo_clip_extents(c, &left, &top, &right, &bottom);
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(d->shapes, i);
+    double x, y, w, h;
+    shape_bounds(d, s, &x, &y, &w, &h);
+    double margin = s->width + 12;
+    if (x + w + margin < left || x - margin > right || y + h + margin < top ||
+        y - margin > bottom)
+      continue;
+    draw_shape(c, d, s);
+  }
+}
+void draw_grid(cairo_t *c, int w, int h, double zoom, double px, double py) {
+  double step = 24 * zoom;
+  while (step < 12)
+    step *= 2;
+  while (step > 60)
+    step /= 2;
+  cairo_set_source_rgba(c, .52, .6, .7, .16);
+  for (double y = fmod(py, step); y < h; y += step)
+    for (double x = fmod(px, step); x < w; x += step) {
+      cairo_arc(c, x, y, .7, 0, 2 * G_PI);
+      cairo_fill(c);
+    }
+}
