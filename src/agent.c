@@ -736,7 +736,7 @@ static gboolean add_recipe(GPtrArray *shapes, JsonObject *item,
         if (json_object_has_member(style, "fill") &&
             !json_object_has_member(style, "text_color")) {
           JsonNode *facts =
-              shape_render_facts(g_ptr_array_index(shapes, start));
+              shape_render_facts(NULL, g_ptr_array_index(shapes, start));
           json_object_set_string_member(
               o, "text_color",
               jstr(json_node_get_object(facts), "text_color", "#edf2f8"));
@@ -1014,7 +1014,7 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
     }
     JsonNode *item = shape_json(s);
     JsonObject *so = json_node_get_object(item);
-    JsonNode *facts = shape_render_facts(s);
+    JsonNode *facts = shape_render_facts(app->doc, s);
     gboolean overflow = jbool(json_node_get_object(facts), "overflow", FALSE);
     json_object_set_member(so, "render", facts);
     double x, y, w, h;

@@ -420,3 +420,37 @@ layers are outside this release. Very large snapshots must fit the bridge's
 The renderer redraws on changes and samples only the visible grid. No permanent
 render loop, hidden AI process, secondary editor, or separate bridge server runs.
 Normal close removes the live socket and exits the application process.
+
+## Text rendering fixes — 2026-10-26
+
+The renderer creates Pango layouts at an identity Cairo transform, restoring the
+view/export transform for drawing. A six-line 17-point label previously measured
+111 canvas units high at 50% zoom, 195 at 100%, and 364 at 200%. Layout metrics,
+line breaks, baselines, effective font sizes, and overflow flags now stay fixed
+from 10% to 800%, including fractional zoom and surface device scales 1 and 2.
+
+Connector captions follow the midpoint of the resolved straight/elbow path,
+offset eight canvas units from its local segment. Bounds and hit tests include
+the caption. Standalone text editing preserves custom widths and measures the
+required height without fitting to the previous height first. No file-format,
+MCP-schema, dependency, or runtime-process changes were introduced.
+
+Validation: 24 unit tests; native UI scenarios at GDK scales 1 and 2; 19 bridge
+integration tests; 13 MCP tests; AddressSanitizer/UndefinedBehaviorSanitizer unit,
+UI, integration, and MCP runs. Unit coverage includes connector movement,
+detachment, reversed paths, undo, note edits and save/reload, and stable layout
+across zoom. Scaled PNGs are compared with a layout created before scaling; pixel
+differences relative to text coverage were 0.26% at 1×, 0.11% at 2×, and 0% at
+approximately 0.245×. PNG and SVG exports of the real drawing were also checked.
+
+One repeated-use run on an isolated copy of the current 26-object drawing passed
+the existing 5 MiB post-warm-up retention gate: 3.83 MiB RSS and 3.84 MiB PSS
+after five zoom/edit/undo/preview/export cycles. This is a bounded workload, not
+a general memory ceiling. The headless font probe settled at 23.10 MiB active
+allocations on rounds two and three (previous renderer: 22.99 then 23.33 MiB).
+Font-cache flushing remains diagnostic only and is absent from the application.
+
+Logs and raw measurements: `build/zoom-unit.log`, `build/zoom-ui*.log`,
+`build/zoom-integration.log`, `build/zoom-mcp.log`, `build/zoom-sanitize-*.log`,
+`build/zoom-usage-after.json`, and `build/zoom-font-before.log` /
+`build/zoom-font-after.log`. Visual checks used temporary copies of the drawing.

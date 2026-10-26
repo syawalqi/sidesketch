@@ -120,10 +120,11 @@ void draw_shape(cairo_t *cr, Doc *doc, Shape *s);
 void draw_document(cairo_t *cr, Doc *d);
 void draw_grid(cairo_t *cr, int width, int height, double zoom, double px,
                double py);
-PangoLayout *shape_layout(cairo_t *cr, Shape *s, TextMetrics *metrics);
+PangoLayout *canvas_text_layout(cairo_t *cr);
+PangoLayout *shape_layout(cairo_t *cr, Doc *doc, Shape *s, TextMetrics *metrics);
 void shape_text_autosize(Shape *s);
 void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w, double *h);
-JsonNode *shape_render_facts(Shape *s);
+JsonNode *shape_render_facts(Doc *doc, Shape *s);
 void render_background(cairo_t *cr, const char *background);
 gboolean export_image(Doc *d, const char *path, const char *format, int scale,
                       gboolean background, GError **error);

@@ -141,3 +141,17 @@ For the "share ideas fast" goal, the five that matter most:
     equal-gap distribution, and group-aware shared visual patches.
 54. **[implemented] Small UI recipe set.** Buttons, labeled inputs, and cards expand
     into normal editable shapes in one atomic composition/layout transaction.
+
+## Text rendering follow-up — 2026-10-26
+
+55. **[fixed] Zoom changes text layout and line spacing.** Pango layouts are now
+    created in canvas coordinates before the view/output transform is restored.
+    Zoom, scaled previews, and 2×/downscaled PNG exports retain the same wrapping,
+    fitting, and overflow decisions.
+56. **[fixed] Attached connector labels stay at stored coordinates.** Labels follow
+    the resolved straight/elbow path midpoint, with an 8-unit perpendicular gap.
+    Drawing, bounds, hit testing, and inspection use the same placement.
+57. **[fixed] Editing a standalone note resets its custom width.** Editing retains
+    the width and measures height with the shared renderer. Autosizing no longer
+    shrinks fonts to the old height or expands widths for unbreakable words;
+    genuine horizontal overflow remains visible in render facts.

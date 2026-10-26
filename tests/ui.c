@@ -4,6 +4,7 @@
 #include "../src/bridge.c"
 static int scenario;
 static char *rect_id, *ellipse_id;
+static const char *dialog_label = "Question";
 static App *test_app(void) {
   GList *windows = gtk_window_list_toplevels();
   App *a = NULL;
@@ -159,7 +160,7 @@ static gboolean type_label(gpointer data) {
       GtkWidget *view = find_type(l->data, GTK_TYPE_TEXT_VIEW);
       g_assert_nonnull(view);
       gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
-                               "Question", -1);
+                               dialog_label, -1);
       gtk_dialog_response(l->data, GTK_RESPONSE_OK);
       break;
     }
@@ -182,6 +183,39 @@ static gboolean set_typography(gpointer data) {
     }
   g_list_free(windows);
   return G_SOURCE_REMOVE;
+}
+static void check_note_edits(App *a) {
+  JsonNode *reply = agent(a,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"width-note\",\"type\":\"text\","
+      "\"x\":20,\"y\":20,\"w\":173,\"h\":60,\"font_size\":25,"
+      "\"line_height\":1.3,\"label\":\"Question\"}}]", NULL);
+  g_assert_nonnull(reply);
+  json_node_free(reply);
+  const char *labels[] = {"Question", "Q", "Longer text wraps within the "
+      "chosen note width without silently resizing it.", "One\nTwo\nThree"};
+  for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
+    dialog_label = labels[i];
+    g_timeout_add(50, type_label, a);
+    text_edit(a, doc_find(a->doc, "width-note"), 0, 0);
+    Shape *s = doc_find(a->doc, "width-note");
+    g_assert_cmpstr(s->label, ==, labels[i]);
+    g_assert_cmpfloat(s->w, ==, 173);
+    g_assert_cmpfloat(s->font_size, ==, 25);
+    g_assert_cmpfloat(s->line_height, ==, 1.3);
+    JsonNode *facts = shape_render_facts(a->doc, s);
+    g_assert_false(jbool(json_node_get_object(facts), "overflow", TRUE));
+    json_node_free(facts);
+  }
+  dialog_label = "Question";
+  char *deletion = g_strdup_printf(
+      "[{\"op\":\"delete\",\"id\":\"width-note\",\"expected_revision\":%" G_GUINT64_FORMAT "}]",
+      doc_find(a->doc, "width-note")->rev);
+  reply = agent(a, deletion, NULL);
+  g_free(deletion);
+  g_assert_nonnull(reply);
+  json_node_free(reply);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, rect_id);
 }
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
@@ -299,6 +333,7 @@ static gboolean run_scenario(gpointer unused) {
     g_timeout_add(50, type_label, a);
     text_edit(a, doc_find(a->doc, rect_id), 0, 0);
     g_assert_cmpstr(doc_find(a->doc, rect_id)->label, ==, "Question");
+    check_note_edits(a);
     double wx = (450 - a->pan_x) / a->zoom, wy = (350 - a->pan_y) / a->zoom;
     zoom_at(a, .5, 450, 350);
     g_assert_cmpfloat_with_epsilon((450 - a->pan_x) / a->zoom, wx, 1e-8);

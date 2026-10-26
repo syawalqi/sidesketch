@@ -66,7 +66,8 @@ static Point anchor(Shape *s, Point toward) {
 void shape_endpoints(Doc *d, Shape *s, Point *a, Point *b) {
   *a = (Point){s->x, s->y};
   *b = (Point){s->x + s->w, s->y + s->h};
-  Shape *from = doc_find(d, s->from), *to = doc_find(d, s->to);
+  Shape *from = d ? doc_find(d, s->from) : NULL,
+        *to = d ? doc_find(d, s->to) : NULL;
   if (from)
     *a = (Point){from->x + from->w / 2, from->y + from->h / 2};
   if (to)
@@ -143,6 +144,17 @@ gboolean shape_hit(Doc *d, Shape *s, double x, double y, double tolerance) {
   shape_path(c, d, s);
   cairo_set_line_width(c, MAX(s->width, tolerance * 2));
   gboolean hit = cairo_in_stroke(c, x, y);
+  if (*s->label && (!strcmp(s->type, "line") || !strcmp(s->type, "arrow"))) {
+    TextMetrics m;
+    PangoLayout *l = shape_layout(c, d, s, &m);
+    PangoRectangle ink, logical;
+    pango_layout_get_pixel_extents(l, &ink, &logical);
+    hit |= x >= m.x + MIN(logical.x, ink.x) &&
+           x <= m.x + MAX(logical.x + logical.width, ink.x + ink.width) &&
+           y >= m.y + MIN(logical.y, ink.y) &&
+           y <= m.y + MAX(logical.y + logical.height, ink.y + ink.height);
+    g_object_unref(l);
+  }
   if (strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
       strcmp(s->type, "pen")) {
     if (!strcmp(s->type, "text")) {
@@ -206,11 +218,63 @@ static gboolean measure_layout(PangoLayout *l, PangoFontDescription *f,
   return MAX(logical->width, ink->x + ink->width) - MIN(0, ink->x) <= w &&
          MAX(logical->height, ink->y + ink->height) - MIN(0, ink->y) <= h;
 }
-PangoLayout *shape_layout(cairo_t *c, Shape *s, TextMetrics *m) {
+PangoLayout *canvas_text_layout(cairo_t *c) {
+  /* Layout uses canvas units, independent of view/export scale. In particular,
+   * Pango's line-spacing metrics must not inherit the drawing transform. */
+  cairo_save(c);
+  cairo_identity_matrix(c);
+  PangoLayout *layout = pango_cairo_create_layout(c);
+  cairo_restore(c);
+  return layout;
+}
+static void connector_label_position(Doc *d, Shape *s, PangoLayout *layout,
+                                      TextMetrics *m) {
+  Point a, b;
+  shape_endpoints(d, s, &a, &b);
+  Point path[] = {a, {(a.x + b.x) / 2, a.y},
+                    {(a.x + b.x) / 2, b.y}, b};
+  int count = s->elbow ? 4 : 2;
+  if (!s->elbow)
+    path[1] = b;
+  double length = 0;
+  for (int i = 1; i < count; i++)
+    length += hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+  Point midpoint = a, normal = {0, -1};
+  double remaining = length / 2;
+  for (int i = 1; i < count; i++) {
+    double dx = path[i].x - path[i - 1].x,
+           dy = path[i].y - path[i - 1].y, segment = hypot(dx, dy);
+    if (segment < 1e-9)
+      continue;
+    if (remaining <= segment) {
+      midpoint = (Point){path[i - 1].x + dx * remaining / segment,
+                         path[i - 1].y + dy * remaining / segment};
+      normal = (Point){-dy / segment, dx / segment};
+      /* Keep captions above horizontal paths and right of vertical paths,
+       * including when the arrow direction is reversed. */
+      if (normal.y > 1e-9 || (fabs(normal.y) <= 1e-9 && normal.x < 0)) {
+        normal.x = -normal.x;
+        normal.y = -normal.y;
+      }
+      break;
+    }
+    remaining -= segment;
+  }
+  PangoRectangle ink, logical;
+  pango_layout_get_pixel_extents(layout, &ink, &logical);
+  double left = MIN(ink.x, logical.x), top = MIN(ink.y, logical.y),
+         right = MAX(ink.x + ink.width, logical.x + logical.width),
+         bottom = MAX(ink.y + ink.height, logical.y + logical.height);
+  double offset = 8 + fabs(normal.x) * (right - left) / 2 +
+                  fabs(normal.y) * (bottom - top) / 2;
+  m->x = midpoint.x + normal.x * offset - (left + right) / 2;
+  m->y = midpoint.y + normal.y * offset - (top + bottom) / 2;
+}
+PangoLayout *shape_layout(cairo_t *c, Doc *d, Shape *s, TextMetrics *m) {
   gboolean floating = !strcmp(s->type, "line") || !strcmp(s->type, "arrow") ||
                       !strcmp(s->type, "pen");
   double box_width = floating ? MAX(80, fabs(s->w)) : s->w;
-  PangoLayout *l = pango_cairo_create_layout(c);
+  PangoLayout *l = canvas_text_layout(c);
   PangoFontDescription *f = pango_font_description_new();
   pango_font_description_set_family(f, s->font);
   pango_font_description_set_weight(f, s->bold ? PANGO_WEIGHT_BOLD
@@ -262,6 +326,8 @@ PangoLayout *shape_layout(cairo_t *c, Shape *s, TextMetrics *m) {
       m->y += extra;
   }
   m->overflow = *s->label && !fits;
+  if (*s->label && (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")))
+    connector_label_position(d, s, l, m);
   return l;
 }
 void shape_text_autosize(Shape *s) {
@@ -271,21 +337,22 @@ void shape_text_autosize(Shape *s) {
       cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
   cairo_t *c = cairo_create(surface);
   TextMetrics m;
-  PangoLayout *l = shape_layout(c, s, &m);
+  Shape measure = *s;
+  measure.h = G_MAXDOUBLE;
+  PangoLayout *l = shape_layout(c, NULL, &measure, &m);
   s->h = MAX(28, ceil(m.height + 2 * s->padding));
-  s->w = MAX(s->w, ceil(m.width + 2 * s->padding));
   g_object_unref(l);
   cairo_destroy(c);
   cairo_surface_destroy(surface);
 }
-JsonNode *shape_render_facts(Shape *s) {
+JsonNode *shape_render_facts(Doc *d, Shape *s) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
   cairo_surface_t *surface =
       cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
   cairo_t *c = cairo_create(surface);
   TextMetrics m;
-  PangoLayout *l = shape_layout(c, s, &m);
+  PangoLayout *l = shape_layout(c, d, s, &m);
   json_object_set_double_member(o, "text_width", m.width);
   json_object_set_double_member(o, "text_height", m.height);
   json_object_set_double_member(o, "effective_font_size", m.font_size);
@@ -331,13 +398,15 @@ void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
         cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
     cairo_t *c = cairo_create(surface);
     TextMetrics m;
-    PangoLayout *l = shape_layout(c, s, &m);
+    PangoLayout *l = shape_layout(c, d, s, &m);
     PangoRectangle ink, logical;
     pango_layout_get_pixel_extents(l, &ink, &logical);
-    double right = MAX(*x + *w, m.x + MAX(logical.width, ink.x + ink.width));
-    double bottom = MAX(*y + *h, m.y + MAX(logical.height, ink.y + ink.height));
-    *x = MIN(*x, m.x + MIN(0, ink.x));
-    *y = MIN(*y, m.y + MIN(0, ink.y));
+    double right = MAX(*x + *w, m.x + MAX(logical.x + logical.width,
+                                          ink.x + ink.width));
+    double bottom = MAX(*y + *h, m.y + MAX(logical.y + logical.height,
+                                          ink.y + ink.height));
+    *x = MIN(*x, m.x + MIN(logical.x, ink.x));
+    *y = MIN(*y, m.y + MIN(logical.y, ink.y));
     *w = right - *x;
     *h = bottom - *y;
     g_object_unref(l);
@@ -379,7 +448,7 @@ void draw_shape(cairo_t *c, Doc *d, Shape *s) {
   }
   if (*s->label) {
     TextMetrics m;
-    PangoLayout *l = shape_layout(c, s, &m);
+    PangoLayout *l = shape_layout(c, d, s, &m);
     source(c, label_color(c, s), 1);
     cairo_save(c);
     gboolean box_label = strcmp(s->type, "text") && strcmp(s->type, "line") &&

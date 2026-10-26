@@ -30,7 +30,7 @@ static void paint_export(cairo_t *c, Doc *d, ExportOptions *o, double x,
   const char *labels[] = {o->title, o->legend};
   for (int i = 0; i < 2; i++)
     if (labels[i] && *labels[i]) {
-      PangoLayout *l = pango_cairo_create_layout(c);
+      PangoLayout *l = canvas_text_layout(c);
       pango_layout_set_text(l, labels[i], -1);
       pango_layout_set_width(l, MAX(1, w - 48) * PANGO_SCALE);
       pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_END);

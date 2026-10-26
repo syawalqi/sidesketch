@@ -414,7 +414,7 @@ static void text_layout_bounds(void) {
   Shape *box = shape_new("rectangle", 0, 0, 80, 30);
   g_free(box->label);
   box->label = g_strdup("Lihat Semua");
-  JsonNode *facts = shape_render_facts(box);
+  JsonNode *facts = shape_render_facts(NULL, box);
   g_assert_false(jbool(json_node_get_object(facts), "ellipsized", TRUE));
   g_assert_cmpfloat(jnum(json_node_get_object(facts), "effective_font_size", 0),
                     >=, 10);
@@ -427,14 +427,14 @@ static void text_layout_bounds(void) {
   box->label = g_strdup("X");
   box->w = 200;
   box->h = 100;
-  facts = shape_render_facts(box);
+  facts = shape_render_facts(NULL, box);
   g_assert_cmpfloat(jnum(json_node_get_object(facts), "text_width", 1000), <,
                     30);
   json_node_free(facts);
   g_free(box->label);
   box->label = g_strdup("");
   box->h = 1;
-  facts = shape_render_facts(box);
+  facts = shape_render_facts(NULL, box);
   g_assert_false(jbool(json_node_get_object(facts), "overflow", TRUE));
   g_assert_cmpfloat(jnum(json_node_get_object(facts), "text_height", 1000), ==,
                     0);
@@ -569,6 +569,265 @@ static void streamed_png_pixels(void) {
   g_free(dir);
   g_assert_no_error(e);
 }
+static void scaled_export_text(void) {
+  Doc *d = doc_new("Scaled export");
+  Shape *s = shape_new("text", 20, 30, 300, 240);
+  g_free(s->label);
+  s->label = g_strdup("One\nTwo\nThree\nFour\nFive");
+  s->font_size = 20;
+  s->line_height = 1.3;
+  g_free(s->text_color);
+  s->text_color = g_strdup("#808080");
+  g_ptr_array_add(d->shapes, s);
+  char *directory = g_dir_make_tmp("ss-scaled-export-XXXXXX", NULL),
+       *path = g_build_filename(directory, "text.png", NULL);
+  double x, y, w, h;
+  doc_bounds(d, &x, &y, &w, &h);
+  for (int mode = 0; mode < 3; mode++) {
+    ExportOptions o = {.format = "png", .background = "transparent",
+                        .scale = mode ? 2 : 1,
+                        .max_pixels = mode == 2 ? 6000 : 24000000};
+    GError *error = NULL;
+    g_assert_true(export_image_options(d, path, &o, &error));
+    g_assert_no_error(error);
+    double scale = MIN(o.scale, sqrt(o.max_pixels / ((w + 48) * (h + 48))));
+    cairo_surface_t *actual = cairo_image_surface_create_from_png(path);
+    int width = cairo_image_surface_get_width(actual),
+        height = cairo_image_surface_get_height(actual);
+    g_assert_cmpint(width, ==, (int)floor((w + 48) * scale));
+    g_assert_cmpint(height, ==, (int)floor((h + 48) * scale));
+    cairo_surface_t *reference =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    cairo_t *c = cairo_create(reference);
+    /* The reference lays out at unit scale before changing the output CTM.
+     * Before the fix, export itself laid out at its output scale instead. */
+    TextMetrics m;
+    PangoLayout *layout = shape_layout(c, d, s, &m);
+    cairo_scale(c, scale, scale);
+    cairo_translate(c, 24 - x, 24 - y);
+    cairo_set_source_rgb(c, 128 / 255., 128 / 255., 128 / 255.);
+    cairo_move_to(c, m.x, m.y);
+    pango_cairo_show_layout(c, layout);
+    g_object_unref(layout);
+    cairo_destroy(c);
+    cairo_surface_flush(actual);
+    cairo_surface_flush(reference);
+    guint8 *a = cairo_image_surface_get_data(actual),
+           *b = cairo_image_surface_get_data(reference);
+    int as = cairo_image_surface_get_stride(actual),
+        bs = cairo_image_surface_get_stride(reference);
+    guint64 difference = 0, coverage = 0;
+    for (int row = 0; row < height; row++)
+      for (int column = 0; column < width * 4; column++) {
+        difference += abs(a[row * as + column] - b[row * bs + column]);
+        coverage += b[row * bs + column];
+      }
+    /* Strip boundaries and fractional rasterization can change antialiasing;
+     * compare against text coverage, not the mostly empty image area. */
+    g_test_message("export scale=%g relative pixel error=%g", scale,
+                    (double)difference / MAX(1, coverage));
+    g_assert_cmpfloat((double)difference / MAX(1, coverage), <, .05);
+    cairo_surface_destroy(actual);
+    cairo_surface_destroy(reference);
+  }
+  doc_free(d);
+  g_unlink(path);
+  g_rmdir(directory);
+  g_free(path);
+  g_free(directory);
+}
+static void zoom_text_layout(void) {
+  const double zooms[] = {.1, .25, .5, .6333333333, 1, 1.25, 2, 4, 8};
+  const char *types[] = {"rounded", "text", "arrow"};
+  for (guint type = 0; type < G_N_ELEMENTS(types); type++) {
+    Shape *s = shape_new(types[type], 40, 60, 320, 240);
+    g_free(s->label);
+    s->label = g_strdup("Pengolahan data\nBuang nama kosong dan duplikat\n"
+                        "Saring kategori jarang\nPython / PySpark");
+    s->font_size = 17;
+    s->line_height = 1.25;
+    for (int shrink = 0; shrink < 2; shrink++) {
+      g_free(s->fit);
+      s->fit = g_strdup(shrink ? "shrink" : "wrap");
+      s->h = shrink ? 70 : 240;
+      cairo_surface_t *base =
+          cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+      cairo_t *bc = cairo_create(base);
+      TextMetrics expected;
+      PangoLayout *reference = shape_layout(bc, NULL, s, &expected);
+      cairo_move_to(bc, 0, 0);
+      pango_cairo_show_layout(bc, reference);
+      double bx, by, bw, bh;
+      cairo_recording_surface_ink_extents(base, &bx, &by, &bw, &bh);
+      for (int device = 1; device <= 2; device++) {
+        for (guint z = 0; z < G_N_ELEMENTS(zooms); z++) {
+          cairo_surface_t *surface =
+              cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+          cairo_surface_set_device_scale(surface, device, device);
+          cairo_t *c = cairo_create(surface);
+          cairo_translate(c, 37.25, -19.5);
+          cairo_scale(c, zooms[z], zooms[z]);
+          TextMetrics actual;
+          PangoLayout *layout = shape_layout(c, NULL, s, &actual);
+          g_test_message("type=%s fit=%s zoom=%g device=%d", s->type, s->fit,
+                         zooms[z], device);
+          g_assert_cmpfloat(actual.width, ==, expected.width);
+          g_assert_cmpfloat(actual.height, ==, expected.height);
+          g_assert_cmpfloat(actual.font_size, ==, expected.font_size);
+          g_assert_cmpint(actual.overflow, ==, expected.overflow);
+          g_assert_cmpint(pango_layout_get_line_count(layout), ==,
+                          pango_layout_get_line_count(reference));
+          PangoLayoutIter *a = pango_layout_get_iter(layout),
+                          *b = pango_layout_get_iter(reference);
+          do {
+            g_assert_cmpint(pango_layout_iter_get_baseline(a), ==,
+                            pango_layout_iter_get_baseline(b));
+            PangoLayoutLine *al = pango_layout_iter_get_line_readonly(a),
+                            *bl = pango_layout_iter_get_line_readonly(b);
+            g_assert_cmpint(al->start_index, ==, bl->start_index);
+            g_assert_cmpint(al->length, ==, bl->length);
+            pango_layout_iter_next_line(b);
+          } while (pango_layout_iter_next_line(a));
+          pango_layout_iter_free(a);
+          pango_layout_iter_free(b);
+          cairo_move_to(c, 0, 0);
+          pango_cairo_show_layout(c, layout);
+          double x, y, w, h, scale = zooms[z] * device;
+          cairo_recording_surface_ink_extents(surface, &x, &y, &w, &h);
+          /* Raster hinting may move an edge by a few device pixels; it must
+           * not change the layout or scale line spacing a second time. */
+          g_assert_cmpfloat(fabs(w - bw * scale), <=, 4 + 2 * scale);
+          g_assert_cmpfloat(fabs(h - bh * scale), <=, 4 + 2 * scale);
+          g_object_unref(layout);
+          cairo_destroy(c);
+          cairo_surface_destroy(surface);
+        }
+      }
+      g_object_unref(reference);
+      cairo_destroy(bc);
+      cairo_surface_destroy(base);
+    }
+    shape_free(s);
+  }
+}
+static TextMetrics label_metrics(Doc *d, Shape *s) {
+  cairo_surface_t *surface =
+      cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+  cairo_t *c = cairo_create(surface);
+  TextMetrics m;
+  PangoLayout *l = shape_layout(c, d, s, &m);
+  PangoRectangle ink, logical;
+  pango_layout_get_pixel_extents(l, &ink, &logical);
+  double left = MIN(ink.x, logical.x), top = MIN(ink.y, logical.y);
+  m.x += left;
+  m.y += top;
+  m.width = MAX(ink.x + ink.width, logical.x + logical.width) - left;
+  m.height = MAX(ink.y + ink.height, logical.y + logical.height) - top;
+  g_object_unref(l);
+  cairo_destroy(c);
+  cairo_surface_destroy(surface);
+  return m;
+}
+static void attached_connector_labels(void) {
+  Doc *d = fixture();
+  apply(d, "[{\"op\":\"update\",\"id\":\"edge\",\"changes\":{\"label\":\"next\"}}]");
+  Shape *edge = doc_find(d, "edge");
+  TextMetrics initial = label_metrics(d, edge);
+  Point a, b;
+  shape_endpoints(d, edge, &a, &b);
+  g_assert_cmpfloat_with_epsilon(initial.x + initial.width / 2,
+                                (a.x + b.x) / 2, 1);
+  g_assert_cmpfloat(initial.y + initial.height, <=, a.y - 8);
+  g_assert_true(shape_hit(d, edge, initial.x + initial.width / 2,
+                         initial.y + initial.height / 2, 1));
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":40,\"dy\":70},"
+            "{\"op\":\"move\",\"id\":\"circle\",\"dx\":40,\"dy\":70}]");
+  TextMetrics moved = label_metrics(d, doc_find(d, "edge"));
+  g_assert_cmpfloat_with_epsilon(moved.x - initial.x, 40, 1e-6);
+  g_assert_cmpfloat_with_epsilon(moved.y - initial.y, 70, 1e-6);
+  GError *error = NULL;
+  g_assert_true(doc_undo(d, FALSE, &error));
+  g_assert_no_error(error);
+  TextMetrics undone = label_metrics(d, doc_find(d, "edge"));
+  g_assert_cmpfloat_with_epsilon(undone.x, initial.x, 1e-6);
+  g_assert_cmpfloat_with_epsilon(undone.y, initial.y, 1e-6);
+  apply(d, "[{\"op\":\"move\",\"id\":\"circle\",\"dy\":250},"
+            "{\"op\":\"update\",\"id\":\"edge\",\"changes\":{\"elbow\":true}}]");
+  edge = doc_find(d, "edge");
+  shape_endpoints(d, edge, &a, &b);
+  TextMetrics elbow = label_metrics(d, edge);
+  g_assert_cmpfloat_with_epsilon(elbow.x, (a.x + b.x) / 2 + 8, 1);
+  g_assert_cmpfloat_with_epsilon(elbow.y + elbow.height / 2,
+                                (a.y + b.y) / 2, 1);
+  double x, y, w, h;
+  shape_bounds(d, edge, &x, &y, &w, &h);
+  g_assert_cmpfloat(x + w, >=, elbow.x + elbow.width);
+  g_assert_cmpfloat(y + h, >=, elbow.y + elbow.height);
+  apply(d, "[{\"op\":\"delete\",\"id\":\"circle\"}]");
+  TextMetrics detached = label_metrics(d, doc_find(d, "edge"));
+  g_assert_cmpfloat_with_epsilon(detached.x, elbow.x, 1);
+  g_assert_cmpfloat_with_epsilon(detached.y, elbow.y, 1);
+  g_assert_true(doc_undo(d, FALSE, &error));
+  g_assert_no_error(error);
+  TextMetrics restored = label_metrics(d, doc_find(d, "edge"));
+  g_assert_cmpfloat_with_epsilon(restored.x, elbow.x, 1e-6);
+  g_assert_cmpfloat_with_epsilon(restored.y, elbow.y, 1e-6);
+  /* Reversing direction must keep a vertical caption on the same side. */
+  apply(d, "[{\"op\":\"update\",\"id\":\"edge\",\"changes\":{"
+            "\"from\":\"circle\",\"to\":\"box\"}}]");
+  TextMetrics reversed = label_metrics(d, doc_find(d, "edge"));
+  g_assert_cmpfloat_with_epsilon(reversed.x, elbow.x, 1e-6);
+  g_assert_cmpfloat_with_epsilon(reversed.y, elbow.y, 1e-6);
+  doc_free(d);
+}
+static void note_width_and_height(void) {
+  Shape *s = shape_new("text", 0, 0, 173, 28);
+  s->font_size = 25;
+  s->line_height = 1.3;
+  const char *labels[] = {"One", "One", "A longer note that wraps over several "
+                          "lines while keeping its custom width.", "One\nTwo\nThree",
+                          "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"};
+  for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
+    g_free(s->label);
+    s->label = g_strdup(labels[i]);
+    shape_text_autosize(s);
+    g_assert_cmpfloat(s->w, ==, 173);
+    TextMetrics m = label_metrics(NULL, s);
+    g_assert_cmpfloat(s->h, >=, m.height);
+    g_assert_cmpfloat(m.font_size, ==, 25);
+    g_assert_cmpint(m.overflow, ==, i == G_N_ELEMENTS(labels) - 1);
+  }
+  g_free(s->label);
+  s->label = g_strdup("One\nTwo\nThree\nFour");
+  g_free(s->fit);
+  s->fit = g_strdup("shrink");
+  s->h = 28;
+  shape_text_autosize(s);
+  g_assert_cmpfloat(label_metrics(NULL, s).font_size, ==, 25);
+  char *directory = g_dir_make_tmp("sidesketch-note-XXXXXX", NULL);
+  char *path = g_build_filename(directory, "note.ldv.json", NULL);
+  Doc *d = doc_new("Note");
+  g_ptr_array_add(d->shapes, s);
+  GError *error = NULL;
+  g_assert_true(doc_save_as(d, path, &error));
+  g_assert_no_error(error);
+  double height = s->h;
+  doc_free(d);
+  d = doc_new("Reloaded");
+  g_assert_true(doc_load(d, path, &error));
+  g_assert_no_error(error);
+  s = g_ptr_array_index(d->shapes, 0);
+  g_assert_cmpfloat(s->w, ==, 173);
+  g_assert_cmpfloat(s->h, ==, height);
+  doc_free(d);
+  g_unlink(path);
+  char *lock = g_strconcat(path, ".lock", NULL);
+  g_unlink(lock);
+  g_rmdir(directory);
+  g_free(lock);
+  g_free(path);
+  g_free(directory);
+}
 static void connector_label_bounds(void) {
   Doc *d = doc_new("Edge label");
   Shape *s = shape_new("arrow", 0, 20, 200, 0);
@@ -585,8 +844,10 @@ static void connector_label_bounds(void) {
   g_assert_cmpfloat(h, >, 20);
   double bx, by, bw, bh;
   doc_bounds(d, &bx, &by, &bw, &bh);
-  g_assert_cmpfloat(by + bh, >=, y + h - 1);
-  JsonNode *facts = shape_render_facts(s);
+  /* Connector bounds describe the path and caption; drawing/export add a
+   * stroke/arrowhead margin around them. */
+  g_assert_cmpfloat(by + bh + s->width + 12, >=, y + h - 1);
+  JsonNode *facts = shape_render_facts(d, s);
   g_assert_false(jbool(json_node_get_object(facts), "overflow", TRUE));
   g_assert_cmpfloat(jnum(json_node_get_object(facts), "effective_font_size", 0),
                     ==, 14);
@@ -616,6 +877,10 @@ int main(int argc, char **argv) {
   g_test_add_func("/render/style-defaults-contrast",
                   style_defaults_and_contrast);
   g_test_add_func("/export/streamed-png-pixels", streamed_png_pixels);
+  g_test_add_func("/export/scaled-text", scaled_export_text);
   g_test_add_func("/render/connector-label-bounds", connector_label_bounds);
+  g_test_add_func("/render/zoom-text-layout", zoom_text_layout);
+  g_test_add_func("/render/attached-connector-labels", attached_connector_labels);
+  g_test_add_func("/render/note-width-height", note_width_and_height);
   return g_test_run();
 }

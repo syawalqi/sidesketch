@@ -451,16 +451,8 @@ static void text_edit(App *a, Shape *target, double x, double y) {
     gtk_text_buffer_get_bounds(buffer, &start, &end);
     g_free(s->label);
     s->label = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
-    if (!strcmp(s->type, "text")) {
-      char **ls = g_strsplit(s->label, "\n", -1);
-      int count = g_strv_length(ls), longest = 0;
-      for (int i = 0; ls[i]; i++)
-        longest = MAX(longest, g_utf8_strlen(ls[i], -1));
-      s->w = MAX(80, longest * 11);
-      s->h = MAX(28, count * 26);
+    if (!strcmp(s->type, "text"))
       shape_text_autosize(s);
-      g_strfreev(ls);
-    }
     if (*s->label || existing) {
       JsonArray *cmds = commands_new();
       commands_add(cmds, existing ? command_update(s) : command_create(s));

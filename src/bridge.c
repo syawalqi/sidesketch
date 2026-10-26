@@ -110,7 +110,7 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
     }
     if (facts)
       json_object_set_member(json_node_get_object(sn), "render",
-                             shape_render_facts(s));
+                             shape_render_facts(a->doc, s));
     json_array_add_element(objects, sn);
   }
   JsonObject *o = json_node_get_object(n);
@@ -404,7 +404,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
         JsonNode *sn = shape_json(s);
         if (jbool(o, "facts", FALSE))
           json_object_set_member(json_node_get_object(sn), "render",
-                                 shape_render_facts(s));
+                                 shape_render_facts(a->doc, s));
         json_array_add_element(json_node_get_array(n), sn);
       }
     }
