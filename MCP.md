@@ -46,6 +46,11 @@ window requires desktop access. Older running SideSketch windows report
 
 ## Agent workflow
 
+For design guidance and visible-window startup, use the portable
+[SideSketch skill](skills/sidesketch/SKILL.md). It includes diagram and UI-wireframe
+guides and a native CLI fallback. Codex can use it explicitly as `$sidesketch` or
+select it for matching requests when installed with implicit invocation enabled.
+
 1. Call `list_canvases`, or `create_canvas` to open a separate empty drawing.
 2. Copy the returned `canvas` object into subsequent tool calls. It contains
    `session`, `document`, `generation`, and `revision`.

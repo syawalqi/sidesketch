@@ -454,3 +454,40 @@ Logs and raw measurements: `build/zoom-unit.log`, `build/zoom-ui*.log`,
 `build/zoom-integration.log`, `build/zoom-mcp.log`, `build/zoom-sanitize-*.log`,
 `build/zoom-usage-after.json`, and `build/zoom-font-before.log` /
 `build/zoom-font-after.log`. Visual checks used temporary copies of the drawing.
+
+## SideSketch skill — 2026-10-27
+
+Added the portable `skills/sidesketch` entry skill with diagram, wireframe, and
+native-connection guides plus Codex metadata enabling implicit invocation. The
+source is linked into `~/.codex/skills/sidesketch`; no other agent installation
+or MCP configuration was changed. Figma composition principles are adapted into
+self-contained SideSketch guidance, without Figma tool dependencies.
+
+The skill creator's `quick_validate.py` passed with the system Python (the default
+Python environment lacks PyYAML). Relative reference links and JSON examples
+were checked. Codex app-server `skills/list` with `forceReload:true` discovered
+one enabled user-scoped `sidesketch` skill from both the home directory and this
+checkout, with no discovery errors. Trigger wording was reviewed for requests
+to use SideSketch, draw there, and tidy a canvas, and for the source/build/setup
+exclusions; automatic selection by a future model is not guaranteed by this
+structural check. Explicit `$sidesketch` invocation is also supported.
+
+Functional checks followed the guides using the installed native CLI in isolated
+temporary data/settings directories. A seven-object pipeline and fourteen-object
+project form opened in separate, mapped native windows, remained editable, and
+saved without errors. Their overview images were reviewed; inspection found no
+overflow warnings or unintended font shrinking. An existing pipeline label was
+edited without changing its other objects or viewport. Moving the email recipe
+as a flat group moved all three members together, then restored their positions.
+
+The initial test exposed command-runner cleanup of child processes. The CLI
+startup example now uses `subprocess.run(..., start_new_session=True)` for
+`create_canvas`; subsequent discovery and desktop window inspection confirmed
+both editors remained mapped after the launching command returned. In this host,
+MCP discovery still returned no canvases while native CLI discovery found both;
+the documented CLI fallback worked without changing persistent configuration.
+
+Validation artifacts are under `/tmp/sidesketch-skill-check-6fsm6v5l`, with the
+persistent-window run under `persistent-check`. Test drawings/settings are
+isolated there; existing user drawing files and settings were not changed. No
+application source, binary, dependencies, or drawing format changed in this task.

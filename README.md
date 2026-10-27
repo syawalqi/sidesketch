@@ -33,6 +33,20 @@ The adapter runs only while a host is connected; it initializes no GTK window an
 adds no runtime libraries or network listener. `sidesketch --new NAME` opens a
 separate empty drawing without reopening the last document.
 
+The portable [SideSketch skill](skills/sidesketch/SKILL.md) teaches agents to open
+a visible canvas, compose editable diagrams and wireframes, and review spacing,
+text, and connectors before saving. To install it for Codex from this checkout:
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+ln -s "$PWD/skills/sidesketch" "${CODEX_HOME:-$HOME/.codex}/skills/sidesketch"
+```
+
+Run those commands from the repository root. Keep the checkout at that path;
+the symlink follows its updates. If the destination already exists, inspect it
+instead of replacing it. Invoke `$sidesketch` or ask to use SideSketch. Matching
+requests can select it automatically; if it does not appear, restart Codex.
+
 ## Drawing
 
 The floating toolbar keeps the canvas open. Select **Shapes** for rectangle,

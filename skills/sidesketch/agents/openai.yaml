@@ -1,0 +1,6 @@
+interface:
+  display_name: "SideSketch"
+  short_description: "Create and refine visible SideSketch designs"
+  default_prompt: "Use $sidesketch to create or refine an editable design in a visible canvas."
+policy:
+  allow_implicit_invocation: true

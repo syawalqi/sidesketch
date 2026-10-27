@@ -11,6 +11,10 @@ preserve the human viewport by default, and respect BUSY/CONFLICT responses.
 Do not clear or replace the user's document without an instruction to do so.
 Watching receives live structured data; it does not run an AI model in the app.
 
+For visual SideSketch tasks, load `skills/sidesketch/SKILL.md` first. It covers
+visible-window startup, diagrams, UI wireframes, CLI fallback, and visual review.
+Source/build-only work does not require opening a canvas.
+
 The public app/CLI name is SideSketch/`sidesketch`. `LD_STORAGE_ID` deliberately
 keeps the previous data/config directory names so existing drawings and settings
 remain accessible without migration. Keep `.ldv.json` and legacy clipboard reads
