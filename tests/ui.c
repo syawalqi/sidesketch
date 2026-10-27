@@ -1,7 +1,20 @@
 /* Exercise the actual native widgets and event handlers in an isolated
  * document. */
+#include "../src/ld.h"
+static gint hold_save, save_started;
+static gboolean delayed_snapshot(const char *path, const char *data,
+                                 GError **error);
+#define doc_write_snapshot delayed_snapshot
 #include "../src/ui.c"
+#undef doc_write_snapshot
 #include "../src/bridge.c"
+static gboolean delayed_snapshot(const char *path, const char *data,
+                                 GError **error) {
+  g_atomic_int_set(&save_started, 1);
+  while (g_atomic_int_get(&hold_save))
+    g_usleep(1000);
+  return doc_write_snapshot(path, data, error);
+}
 static int scenario;
 static char *rect_id, *ellipse_id;
 static const char *dialog_label = "Question";
@@ -83,7 +96,8 @@ static gboolean close_export(gpointer data) {
       g_assert_nonnull(view);
       if (gtk_combo_box_get_active(GTK_COMBO_BOX(combo)) != 2)
         g_assert_cmpint(gtk_text_buffer_get_char_count(
-                            gtk_text_view_get_buffer(GTK_TEXT_VIEW(view))), ==, 0);
+                            gtk_text_view_get_buffer(GTK_TEXT_VIEW(view))),
+                        ==, 0);
       if (step == 0)
         g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(advanced)));
       GdkMonitor *monitor = gdk_display_get_monitor_at_window(
@@ -100,13 +114,13 @@ static gboolean close_export(gpointer data) {
       }
       const char *snapshot = g_getenv("SIDESKETCH_EXPORT_SNAPSHOT");
       if (snapshot && (step == 0 || step == 8)) {
-        cairo_surface_t *surface = cairo_image_surface_create(
-            CAIRO_FORMAT_ARGB32, width, height);
+        cairo_surface_t *surface =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
         cairo_t *c = cairo_create(surface);
         gtk_widget_draw(l->data, c);
         cairo_destroy(c);
-        char *path = g_strdup_printf("%s-%s.png", snapshot,
-                                     step ? "small" : "normal");
+        char *path =
+            g_strdup_printf("%s-%s.png", snapshot, step ? "small" : "normal");
         g_assert_cmpint(cairo_surface_write_to_png(surface, path), ==,
                         CAIRO_STATUS_SUCCESS);
         cairo_surface_destroy(surface);
@@ -114,25 +128,30 @@ static gboolean close_export(gpointer data) {
       }
       const int responses[] = {GTK_RESPONSE_CANCEL, 10, GTK_RESPONSE_ACCEPT};
       for (guint i = 0; i < G_N_ELEMENTS(responses); i++) {
-        GtkWidget *button = gtk_dialog_get_widget_for_response(l->data, responses[i]);
+        GtkWidget *button =
+            gtk_dialog_get_widget_for_response(l->data, responses[i]);
         int x, y;
-        g_assert_true(gtk_widget_translate_coordinates(button, l->data, 0, 0, &x, &y));
+        g_assert_true(
+            gtk_widget_translate_coordinates(button, l->data, 0, 0, &x, &y));
         g_assert_cmpint(x, >=, 0);
         g_assert_cmpint(y, >=, 0);
         g_assert_cmpint(x + gtk_widget_get_allocated_width(button), <=, width);
-        g_assert_cmpint(y + gtk_widget_get_allocated_height(button), <=, height);
+        g_assert_cmpint(y + gtk_widget_get_allocated_height(button), <=,
+                        height);
         gtk_widget_grab_focus(button);
-        /* Check dialog focus even when the user is working in another window. */
+        /* Check dialog focus even when the user is working in another window.
+         */
         g_assert_true(gtk_window_get_focus(GTK_WINDOW(l->data)) == button);
       }
       if (step < 12) {
         const char *formats[] = {"svg", "png", "text"};
-        gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), formats[(step / 2) % 3]);
+        gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo),
+                                    formats[(step / 2) % 3]);
         gtk_expander_set_expanded(GTK_EXPANDER(advanced), step % 2);
         if (step == 6) {
           GdkGeometry small = {.max_width = 420, .max_height = 300};
           gtk_window_set_geometry_hints(GTK_WINDOW(l->data), NULL, &small,
-                                         GDK_HINT_MAX_SIZE);
+                                        GDK_HINT_MAX_SIZE);
           gtk_window_set_default_size(GTK_WINDOW(l->data), 420, 300);
           gtk_window_resize(GTK_WINDOW(l->data), 420, 300);
         }
@@ -185,14 +204,18 @@ static gboolean set_typography(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 static void check_note_edits(App *a) {
-  JsonNode *reply = agent(a,
+  JsonNode *reply = agent(
+      a,
       "[{\"op\":\"create\",\"shape\":{\"id\":\"width-note\",\"type\":\"text\","
       "\"x\":20,\"y\":20,\"w\":173,\"h\":60,\"font_size\":25,"
-      "\"line_height\":1.3,\"label\":\"Question\"}}]", NULL);
+      "\"line_height\":1.3,\"label\":\"Question\"}}]",
+      NULL);
   g_assert_nonnull(reply);
   json_node_free(reply);
-  const char *labels[] = {"Question", "Q", "Longer text wraps within the "
-      "chosen note width without silently resizing it.", "One\nTwo\nThree"};
+  const char *labels[] = {"Question", "Q",
+                          "Longer text wraps within the "
+                          "chosen note width without silently resizing it.",
+                          "One\nTwo\nThree"};
   for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
     dialog_label = labels[i];
     g_timeout_add(50, type_label, a);
@@ -207,15 +230,87 @@ static void check_note_edits(App *a) {
     json_node_free(facts);
   }
   dialog_label = "Question";
-  char *deletion = g_strdup_printf(
-      "[{\"op\":\"delete\",\"id\":\"width-note\",\"expected_revision\":%" G_GUINT64_FORMAT "}]",
-      doc_find(a->doc, "width-note")->rev);
+  char *deletion =
+      g_strdup_printf("[{\"op\":\"delete\",\"id\":\"width-note\",\"expected_"
+                      "revision\":%" G_GUINT64_FORMAT "}]",
+                      doc_find(a->doc, "width-note")->rev);
   reply = agent(a, deletion, NULL);
   g_free(deletion);
   g_assert_nonnull(reply);
   json_node_free(reply);
   g_hash_table_remove_all(a->selection);
   selection_add(a, rect_id);
+}
+static void check_background_save(App *a) {
+  g_assert_true(app_save(a));
+  g_atomic_int_set(&hold_save, 1);
+  g_atomic_int_set(&save_started, 0);
+  JsonNode *commands = json_parse(
+      "[{\"op\":\"move\",\"id\":\"width-save-probe\",\"dx\":1}]", NULL);
+  /* Use the existing rectangle's ID rather than changing the fixture inventory.
+   */
+  JsonObject *command =
+      json_array_get_object_element(json_node_get_array(commands), 0);
+  json_object_set_string_member(command, "id", rect_id);
+  g_assert_true(app_apply(a, json_node_get_array(commands), "save-test", NULL));
+  if (a->save_timer) {
+    g_source_remove(a->save_timer);
+    a->save_timer = 0;
+  }
+  autosave(a);
+  g_assert_nonnull(a->saving);
+  for (int i = 0; i < 1000 && !g_atomic_int_get(&save_started); i++)
+    g_usleep(1000);
+  g_assert_true(g_atomic_int_get(&save_started));
+  guint64 first_revision = a->saving->revision;
+  gint64 started = g_get_monotonic_time();
+  g_assert_true(app_apply(a, json_node_get_array(commands), "save-test", NULL));
+  g_assert_cmpint(g_get_monotonic_time() - started, <, 100000);
+  if (a->save_timer) {
+    g_source_remove(a->save_timer);
+    a->save_timer = 0;
+  }
+  autosave(a);
+  g_assert_true(a->save_pending);
+  g_atomic_int_set(&hold_save, 0);
+  g_source_remove(a->saving->timer);
+  a->saving->timer = 0;
+  finish_save(a, FALSE);
+  g_assert_true(a->doc->dirty);
+  g_assert_cmpuint(a->doc->rev, >, first_revision);
+  char *bytes = NULL;
+  g_assert_true(g_file_get_contents(a->doc->path, &bytes, NULL, NULL));
+  JsonNode *saved = json_parse(bytes, NULL);
+  g_free(bytes);
+  g_assert_cmpuint(jnum(json_node_get_object(saved), "revision", 0), ==,
+                   first_revision);
+  json_node_free(saved);
+  g_assert_true(app_save(a));
+  g_assert_false(a->doc->dirty);
+  /* A failed background save retains dirty state and can be recovered. */
+  g_assert_true(app_apply(a, json_node_get_array(commands), "save-test", NULL));
+  char *path = a->doc->path;
+  a->doc->path = g_strdup("/proc/sidesketch-save-test-denied");
+  if (a->save_timer) {
+    g_source_remove(a->save_timer);
+    a->save_timer = 0;
+  }
+  autosave(a);
+  g_assert_nonnull(a->saving);
+  g_source_remove(a->saving->timer);
+  a->saving->timer = 0;
+  g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*Save:*");
+  finish_save(a, TRUE);
+  g_test_assert_expected_messages();
+  g_assert_true(a->doc->dirty);
+  g_assert_true(a->save_failed);
+  g_free(a->doc->path);
+  a->doc->path = path;
+  json_object_set_int_member(command, "dx", -3);
+  g_assert_true(app_apply(a, json_node_get_array(commands), "save-test", NULL));
+  g_assert_true(app_save(a));
+  g_assert_false(a->save_failed);
+  json_node_free(commands);
 }
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
@@ -334,6 +429,7 @@ static gboolean run_scenario(gpointer unused) {
     text_edit(a, doc_find(a->doc, rect_id), 0, 0);
     g_assert_cmpstr(doc_find(a->doc, rect_id)->label, ==, "Question");
     check_note_edits(a);
+    check_background_save(a);
     double wx = (450 - a->pan_x) / a->zoom, wy = (350 - a->pan_y) / a->zoom;
     zoom_at(a, .5, 450, 350);
     g_assert_cmpfloat_with_epsilon((450 - a->pan_x) / a->zoom, wx, 1e-8);
@@ -382,6 +478,21 @@ static gboolean run_scenario(gpointer unused) {
     shape_endpoints(a->doc, connector, &ca, &cb);
     g_hash_table_remove_all(a->selection);
     selection_add(a, connector->id);
+    /* A connector with fixed endpoints cannot share the translated overlay. */
+    a->drag_shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+    Shape *moving_edge = shape_clone(connector);
+    moving_edge->x += 20;
+    g_ptr_array_add(a->drag_shapes, moving_edge);
+    a->drag_kind = 1;
+    a->dragging = TRUE;
+    cairo_surface_t *drag_surface =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 900, 700);
+    cairo_t *drag_context = cairo_create(drag_surface);
+    draw(a->area, drag_context, a);
+    g_assert_null(a->drag_record);
+    cairo_destroy(drag_context);
+    cairo_surface_destroy(drag_surface);
+    end_gesture(a);
     copy_selection(a, FALSE);
     char *edge_clip =
         gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));

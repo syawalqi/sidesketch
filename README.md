@@ -178,6 +178,12 @@ and `--facts` for actual text dimensions, effective font size, and overflow.
 Pretty-printed JSON and JSONL are both accepted. See `BRIDGE.md` for pinned
 pagination, conflicts, subscription ordering, and examples.
 
+Large canvases reuse vector drawing batches and skip batches outside the visible
+area. A spatial index speeds up picking; edits and undo retain only changed object
+copies. Autosave writes revision snapshots in the background, while explicit save
+and close wait for the latest drawing to reach disk. The first view of uncached
+content can take longer. See [validation measurements](VALIDATION.md).
+
 ## Checks
 
 ```sh
@@ -188,6 +194,9 @@ make test-ui                    # actual native interactions; existing display
 python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
 python3 tests/resources.py       # process memory and 1000-object workload
 python3 tests/usage_resources.py DRAWING --output build/usage.json
+make build/test-large-scene
+build/test-large-scene DRAWING   # warm rendering, picking, and edit benchmark
+python3 tests/large_scene_ui.py DRAWING --binary build/sidesketch --output build/large-ui.json
 make build/test-dialog-resources build/test-font-resources
 python3 tests/dialog_resources.py DRAWING --output build/dialogs.json
 build/test-font-resources DRAWING # test-only font-cache allocation diagnostic

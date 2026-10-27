@@ -157,8 +157,9 @@ and revisions for stream clients.
 `state` and `find` accept `--facts`. Each returned object gains a `render` object
 with `text_width`, `text_height`, `effective_font_size`, `overflow`,
 `ellipsized: false`, effective `text_color`, `line_height`, and `fill_opacity`.
-Facts are calculated on request with the same Pango layout as the renderer; no
-whole-document metric cache or screenshot loop is retained. Colors refer to the
+Facts are calculated on request with the same Pango layout as the renderer.
+The native editor retains runtime bounds and vector drawing batches; fact requests
+do not retain a separate whole-document metric cache or screenshot loop. Colors refer to the
 default dark canvas; export themes can change automatic contrast.
 
 ### Styling and search

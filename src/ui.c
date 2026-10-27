@@ -86,21 +86,30 @@ static Shape *selected_one(App *a) {
   return doc_find(a->doc, id);
 }
 static Shape *hit(App *a, double x, double y) {
-  for (gint i = a->doc->shapes->len - 1; i >= 0; i--) {
-    Shape *s = g_ptr_array_index(a->doc->shapes, i);
-    if (shape_hit(a->doc, s, x, y, 6 / a->zoom))
-      return s;
+  if (!a->scene)
+    a->scene = scene_cache_new();
+  double tolerance = 6 / a->zoom;
+  GPtrArray *near =
+      scene_cache_query(a->scene, a->doc, x - tolerance, y - tolerance,
+                        2 * tolerance, 2 * tolerance);
+  Shape *found = NULL;
+  for (gint i = near->len - 1; i >= 0; i--) {
+    Shape *s = g_ptr_array_index(near, i);
+    if (shape_hit(a->doc, s, x, y, tolerance)) {
+      found = s;
+      break;
+    }
   }
-  return NULL;
+  g_ptr_array_unref(near);
+  return found;
 }
 static void select_group(App *a, Shape *s) {
   selection_add(a, s->id);
-  if (*s->parent)
-    for (guint i = 0; i < a->doc->shapes->len; i++) {
-      Shape *k = g_ptr_array_index(a->doc->shapes, i);
-      if (!strcmp(s->parent, k->parent))
-        selection_add(a, k->id);
-    }
+  if (*s->parent) {
+    GPtrArray *members = doc_group(a->doc, s->parent);
+    for (guint i = 0; members && i < members->len; i++)
+      selection_add(a, ((Shape *)g_ptr_array_index(members, i))->id);
+  }
 }
 static void set_tool(App *a, const char *tool) {
   if (a->dragging)
@@ -128,19 +137,75 @@ static void save_settings(App *a) {
   g_free(s);
   json_node_free(n);
 }
+struct SaveJob {
+  GThread *thread;
+  char *path, *data, *document;
+  guint64 generation, revision;
+  gint done;
+  gboolean ok;
+  GError *error;
+  guint timer;
+};
+static gboolean autosave(gpointer data);
+static gpointer save_worker(gpointer data) {
+  SaveJob *job = data;
+  job->ok = doc_write_snapshot(job->path, job->data, &job->error);
+  g_atomic_int_set(&job->done, 1);
+  return NULL;
+}
+static void finish_save(App *a, gboolean flushing) {
+  SaveJob *job = a->saving;
+  g_thread_join(job->thread);
+  a->saving = NULL;
+  if (!g_strcmp0(a->doc->id, job->document) &&
+      a->doc->generation == job->generation &&
+      !g_strcmp0(a->doc->path, job->path)) {
+    a->save_failed = !job->ok;
+    if (job->ok && a->doc->rev == job->revision)
+      a->doc->dirty = FALSE;
+    if (!job->ok || a->doc->rev == job->revision)
+      bridge_changed(a->bridge, job->ok ? "saved" : "save_failed", "human");
+  }
+  if (job->error) {
+    g_warning("Save: %s", job->error->message);
+    g_error_free(job->error);
+  }
+  g_free(job->path);
+  g_free(job->data);
+  g_free(job->document);
+  g_free(job);
+  if (!flushing && a->save_pending && a->doc->dirty && !a->save_timer)
+    a->save_timer = g_timeout_add(1, autosave, a);
+  a->save_pending = FALSE;
+  app_refresh(a);
+}
+static gboolean save_ready(gpointer data) {
+  App *a = data;
+  if (!g_atomic_int_get(&a->saving->done))
+    return G_SOURCE_CONTINUE;
+  a->saving->timer = 0;
+  finish_save(a, FALSE);
+  return G_SOURCE_REMOVE;
+}
 gboolean app_save(App *a) {
   if (a->save_timer) {
     g_source_remove(a->save_timer);
     a->save_timer = 0;
   }
+  if (a->saving) {
+    if (a->saving->timer)
+      g_source_remove(a->saving->timer);
+    finish_save(a, TRUE);
+  }
+  a->save_pending = FALSE;
   if (!a->doc->dirty)
     return TRUE;
-  GError *e = NULL;
-  gboolean ok = doc_save(a->doc, &e);
+  GError *error = NULL;
+  gboolean ok = doc_save(a->doc, &error);
   a->save_failed = !ok;
-  if (e) {
-    g_warning("Save: %s", e->message);
-    g_clear_error(&e);
+  if (error) {
+    g_warning("Save: %s", error->message);
+    g_error_free(error);
   }
   bridge_changed(a->bridge, ok ? "saved" : "save_failed", "human");
   app_refresh(a);
@@ -149,7 +214,30 @@ gboolean app_save(App *a) {
 static gboolean autosave(gpointer data) {
   App *a = data;
   a->save_timer = 0;
-  app_save(a);
+  if (!a->doc->dirty)
+    return G_SOURCE_REMOVE;
+  if (a->saving) {
+    a->save_pending = TRUE;
+    return G_SOURCE_REMOVE;
+  }
+  GError *error = NULL;
+  char *snapshot = doc_serialize(a->doc, &error);
+  if (!snapshot || !a->doc->path) {
+    g_free(snapshot);
+    g_clear_error(&error);
+    a->save_failed = TRUE;
+    app_refresh(a);
+    return G_SOURCE_REMOVE;
+  }
+  SaveJob *job = g_new0(SaveJob, 1);
+  job->path = g_strdup(a->doc->path);
+  job->document = g_strdup(a->doc->id);
+  job->generation = a->doc->generation;
+  job->revision = a->doc->rev;
+  job->data = snapshot;
+  a->saving = job;
+  job->thread = g_thread_new("sidesketch-save", save_worker, job);
+  job->timer = g_timeout_add(20, save_ready, a);
   return G_SOURCE_REMOVE;
 }
 void app_changed(App *a, const char *actor) {
@@ -264,44 +352,88 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   if (a->grid)
     draw_grid(c, a->width, a->height, a->zoom, a->pan_x, a->pan_y);
   Doc view = *a->doc;
+  gboolean translate_drag = a->drag_kind == 1;
   if (a->drag_shapes) {
+    view.runtime_owner = &view;
+    view.by_id = g_hash_table_new(g_str_hash, g_str_equal);
+    view.positions = NULL;
+    view.groups = NULL;
     view.shapes = g_ptr_array_new();
+    GHashTable *overrides = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < a->drag_shapes->len; i++) {
+      Shape *s = g_ptr_array_index(a->drag_shapes, i);
+      g_hash_table_insert(overrides, s->id, s);
+      if ((*s->from && !g_hash_table_contains(a->selection, s->from)) ||
+          (*s->to && !g_hash_table_contains(a->selection, s->to)))
+        translate_drag = FALSE;
+    }
     for (guint i = 0; i < a->doc->shapes->len; i++) {
       Shape *s = g_ptr_array_index(a->doc->shapes, i);
-      for (guint k = 0; k < a->drag_shapes->len; k++) {
-        Shape *moving = g_ptr_array_index(a->drag_shapes, k);
-        if (!strcmp(s->id, moving->id)) {
-          s = moving;
-          break;
-        }
-      }
+      Shape *moving = g_hash_table_lookup(overrides, s->id);
+      if (moving)
+        s = moving;
       g_ptr_array_add(view.shapes, s);
+      g_hash_table_insert(view.by_id, s->id, s);
     }
+    view.indexed_shapes = view.shapes;
+    view.indexed_count = view.shapes->len;
+    g_hash_table_unref(overrides);
   }
   cairo_save(c);
   cairo_translate(c, a->pan_x, a->pan_y);
   cairo_scale(c, a->zoom, a->zoom);
-  double vx = (-a->pan_x) / a->zoom, vy = (-a->pan_y) / a->zoom,
-         vw = a->width / a->zoom, vh = a->height / a->zoom;
-  for (guint i = 0; i < a->doc->shapes->len; i++) {
-    Shape *s = g_ptr_array_index(a->doc->shapes, i);
-    if (a->drag_shapes && g_hash_table_contains(a->selection, s->id))
-      continue;
-    if (a->drag_kind == 4 && a->dragging &&
-        g_hash_table_contains(a->selection, s->id))
-      continue;
-    if (!*s->from && !*s->to && strcmp(s->type, "pen") &&
-        strcmp(s->type, "text") &&
-        (MAX(s->x, s->x + s->w) < vx - 40 ||
-         MIN(s->x, s->x + s->w) > vx + vw + 40 ||
-         MAX(s->y, s->y + s->h) < vy - 40 ||
-         MIN(s->y, s->y + s->h) > vy + vh + 40))
-      continue;
-    draw_shape(c, &view, s);
+  if (!a->scene)
+    a->scene = scene_cache_new();
+  GHashTable *hidden = NULL;
+  GPtrArray *dependent = g_ptr_array_new();
+  if (a->drag_shapes || (a->drag_kind == 4 && a->dragging)) {
+    hidden = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTableIter selected;
+    gpointer id;
+    g_hash_table_iter_init(&selected, a->selection);
+    while (g_hash_table_iter_next(&selected, &id, NULL))
+      g_hash_table_add(hidden, id);
+    if (a->drag_shapes)
+      for (guint i = 0; i < a->doc->shapes->len; i++) {
+        Shape *shape = g_ptr_array_index(a->doc->shapes, i);
+        if (!g_hash_table_contains(hidden, shape->id) &&
+            (g_hash_table_contains(a->selection, shape->from) ||
+             g_hash_table_contains(a->selection, shape->to))) {
+          g_hash_table_add(hidden, shape->id);
+          g_ptr_array_add(dependent, shape);
+        }
+      }
   }
-  if (a->drag_shapes)
+  scene_cache_draw(a->scene, c, a->doc, hidden);
+  for (guint i = 0; i < dependent->len; i++)
+    draw_shape(c, &view, g_ptr_array_index(dependent, i));
+  g_ptr_array_unref(dependent);
+  if (hidden)
+    g_hash_table_unref(hidden);
+  if (a->drag_shapes && a->drag_shapes->len && translate_drag) {
+    Shape *first = g_ptr_array_index(a->drag_shapes, 0),
+          *original = doc_find(a->doc, first->id);
+    double dx = first->x - original->x, dy = first->y - original->y;
+    if (!a->drag_record) {
+      a->drag_record =
+          cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+      cairo_t *record = cairo_create(a->drag_record);
+      render_background(record, "#191e26");
+      for (guint i = 0; i < a->drag_shapes->len; i++)
+        draw_shape(record, &view, g_ptr_array_index(a->drag_shapes, i));
+      cairo_destroy(record);
+      a->recorded_dx = dx;
+      a->recorded_dy = dy;
+    }
+    cairo_save(c);
+    cairo_translate(c, dx - a->recorded_dx, dy - a->recorded_dy);
+    cairo_set_source_surface(c, a->drag_record, 0, 0);
+    cairo_paint(c);
+    cairo_restore(c);
+  } else if (a->drag_shapes) {
     for (guint i = 0; i < a->drag_shapes->len; i++)
       draw_shape(c, &view, g_ptr_array_index(a->drag_shapes, i));
+  }
   if (a->preview)
     draw_shape(c, &view, a->preview);
   GHashTableIter it;
@@ -382,8 +514,10 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     pango_cairo_show_layout(c, l);
     g_object_unref(l);
   }
-  if (a->drag_shapes)
+  if (a->drag_shapes) {
+    g_hash_table_unref(view.by_id);
     g_ptr_array_unref(view.shapes);
+  }
   return FALSE;
 }
 static double snap(App *a, double x) {
@@ -401,6 +535,10 @@ static void preview_schedule(App *a) {
   gtk_widget_queue_draw(a->area);
 }
 static void end_gesture(App *a) {
+  if (a->drag_record) {
+    cairo_surface_destroy(a->drag_record);
+    a->drag_record = NULL;
+  }
   a->dragging = FALSE;
   a->panning = FALSE;
   a->drag_kind = 0;
@@ -1187,13 +1325,14 @@ static void export_dialog(App *a) {
    * the action area is outside it and always remains reachable. */
   GdkGeometry limits = {.max_width = MAX(1, work.width - 32),
                         .max_height = MAX(1, work.height - 64)};
-  gtk_window_set_geometry_hints(GTK_WINDOW(d), NULL, &limits, GDK_HINT_MAX_SIZE);
+  gtk_window_set_geometry_hints(GTK_WINDOW(d), NULL, &limits,
+                                GDK_HINT_MAX_SIZE);
   gtk_window_set_default_size(GTK_WINDOW(d), MIN(560, limits.max_width),
-                             MIN(420, limits.max_height));
+                              MIN(420, limits.max_height));
   GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(d));
   GtkWidget *body = gtk_scrolled_window_new(NULL, NULL);
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(body), GTK_POLICY_AUTOMATIC,
-                                 GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(body),
+                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
   box_add(content, body, TRUE);
   GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
   gtk_container_add(GTK_CONTAINER(body), box);
@@ -1385,7 +1524,8 @@ static void export_dialog(App *a) {
   gtk_widget_destroy(d);
 #ifdef __GLIBC__
   /* Reopening the popup leaves freed pixel buffers in malloc arenas. Return
-   * those free pages once on close, without evicting live font/layout caches. */
+   * those free pages once on close, without evicting live font/layout caches.
+   */
   malloc_trim(0);
 #endif
 }
@@ -1410,6 +1550,8 @@ static gboolean switch_doc(App *a, Doc *next) {
     return FALSE;
   }
   end_gesture(a);
+  scene_cache_free(a->scene);
+  a->scene = NULL;
   doc_free(a->doc);
   a->doc = next;
   next->generation = ++a->next_generation;
@@ -1681,6 +1823,13 @@ static void action(App *a, const char *name) {
       app_save(a);
       g_free(p);
       return;
+    }
+    /* Finish the old-path writer before save-as releases its document lock.
+     * A failed old-path write must still allow recovery at the new location. */
+    if (a->saving) {
+      if (a->saving->timer)
+        g_source_remove(a->saving->timer);
+      finish_save(a, TRUE);
     }
     if (doc_save_as(a->doc, p, &e)) {
       a->doc->generation = ++a->next_generation;
@@ -2175,7 +2324,8 @@ static void responsive(GtkWidget *widget, GtkAllocation *allocation,
   g_list_free(children);
 }
 
-static int app_run_full(int argc, char **argv, const char *path, const char *new_name) {
+static int app_run_full(int argc, char **argv, const char *path,
+                        const char *new_name) {
   gtk_init(&argc, &argv);
   g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
                TRUE, "gtk-enable-animations", FALSE, NULL);
@@ -2405,6 +2555,9 @@ static int app_run_full(int argc, char **argv, const char *path, const char *new
     g_source_remove(a.presence_timer);
   g_source_remove(sigterm);
   g_source_remove(sigint);
+  if (a.saving)
+    app_save(&a);
+  scene_cache_free(a.scene);
   bridge_stop(a.bridge);
   a.bridge = NULL;
   gtk_widget_destroy(a.window);

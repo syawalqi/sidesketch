@@ -14,7 +14,7 @@
 typedef struct {
   double x, y;
 } Point;
-typedef struct {
+typedef struct Shape {
   char *id, *type, *label, *stroke, *fill, *parent, *from, *to;
   double x, y, w, h, width;
   gboolean dashed, elbow;
@@ -23,6 +23,8 @@ typedef struct {
   char *font, *text_color, *align, *valign, *fit;
   double font_size, padding, fill_opacity, line_height;
   gboolean bold;
+  char *encoded;
+  struct Shape *encoded_source;
 } Shape;
 typedef struct {
   char *before, *after;
@@ -31,7 +33,7 @@ typedef struct {
   gint64 timestamp;
   guint64 revision_before, revision_after;
 } History;
-typedef struct {
+typedef struct Doc {
   char *id, *name, *path, *created;
   GPtrArray *shapes;
   GQueue undo, redo;
@@ -43,6 +45,11 @@ typedef struct {
   guint64 change_revision;
   gboolean last_reverse;
   int format;
+  struct Doc *runtime_owner;
+  GHashTable *by_id, *positions, *groups;
+  GPtrArray *indexed_shapes;
+  guint indexed_count;
+  GHashTable *staged, *reordered;
 } Doc;
 typedef struct {
   double width, height, font_size, x, y;
@@ -55,6 +62,8 @@ typedef struct {
   int scale, max_pixels;
 } ExportOptions;
 typedef struct Bridge Bridge;
+typedef struct SceneCache SceneCache;
+typedef struct SaveJob SaveJob;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
       *popover;
@@ -78,6 +87,11 @@ typedef struct {
   char *agent_actor;
   char *highlight;
   int width, height;
+  SceneCache *scene;
+  SaveJob *saving;
+  gboolean save_pending;
+  cairo_surface_t *drag_record;
+  double recorded_dx, recorded_dy;
 } App;
 
 GQuark ld_error_quark(void);
@@ -99,6 +113,10 @@ Shape *shape_parse(JsonObject *o, GError **error);
 Doc *doc_new(const char *name);
 void doc_free(Doc *d);
 Shape *doc_find(Doc *d, const char *id);
+void doc_reindex(Doc *d);
+GPtrArray *doc_group(Doc *d, const char *id);
+char *doc_serialize(Doc *d, GError **error);
+gboolean doc_write_snapshot(const char *path, const char *data, GError **error);
 JsonNode *doc_json(Doc *d);
 gboolean doc_load(Doc *d, const char *path, GError **error);
 gboolean doc_save(Doc *d, GError **error);
@@ -121,11 +139,20 @@ void draw_document(cairo_t *cr, Doc *d);
 void draw_grid(cairo_t *cr, int width, int height, double zoom, double px,
                double py);
 PangoLayout *canvas_text_layout(cairo_t *cr);
-PangoLayout *shape_layout(cairo_t *cr, Doc *doc, Shape *s, TextMetrics *metrics);
+PangoLayout *shape_layout(cairo_t *cr, Doc *doc, Shape *s,
+                          TextMetrics *metrics);
 void shape_text_autosize(Shape *s);
 void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w, double *h);
 JsonNode *shape_render_facts(Doc *doc, Shape *s);
 void render_background(cairo_t *cr, const char *background);
+void render_layout_cache_begin(void);
+void render_layout_cache_end(void);
+SceneCache *scene_cache_new(void);
+void scene_cache_free(SceneCache *cache);
+void scene_cache_draw(SceneCache *cache, cairo_t *cr, Doc *doc,
+                      GHashTable *hidden);
+GPtrArray *scene_cache_query(SceneCache *cache, Doc *doc, double x, double y,
+                             double w, double h);
 gboolean export_image(Doc *d, const char *path, const char *format, int scale,
                       gboolean background, GError **error);
 gboolean export_image_options(Doc *d, const char *path, ExportOptions *options,

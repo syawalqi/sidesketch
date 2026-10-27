@@ -228,11 +228,10 @@ PangoLayout *canvas_text_layout(cairo_t *c) {
   return layout;
 }
 static void connector_label_position(Doc *d, Shape *s, PangoLayout *layout,
-                                      TextMetrics *m) {
+                                     TextMetrics *m) {
   Point a, b;
   shape_endpoints(d, s, &a, &b);
-  Point path[] = {a, {(a.x + b.x) / 2, a.y},
-                    {(a.x + b.x) / 2, b.y}, b};
+  Point path[] = {a, {(a.x + b.x) / 2, a.y}, {(a.x + b.x) / 2, b.y}, b};
   int count = s->elbow ? 4 : 2;
   if (!s->elbow)
     path[1] = b;
@@ -242,8 +241,8 @@ static void connector_label_position(Doc *d, Shape *s, PangoLayout *layout,
   Point midpoint = a, normal = {0, -1};
   double remaining = length / 2;
   for (int i = 1; i < count; i++) {
-    double dx = path[i].x - path[i - 1].x,
-           dy = path[i].y - path[i - 1].y, segment = hypot(dx, dy);
+    double dx = path[i].x - path[i - 1].x, dy = path[i].y - path[i - 1].y,
+           segment = hypot(dx, dy);
     if (segment < 1e-9)
       continue;
     if (remaining <= segment) {
@@ -270,7 +269,49 @@ static void connector_label_position(Doc *d, Shape *s, PangoLayout *layout,
   m->x = midpoint.x + normal.x * offset - (left + right) / 2;
   m->y = midpoint.y + normal.y * offset - (top + bottom) / 2;
 }
+typedef struct {
+  PangoLayout *layout;
+  TextMetrics metrics;
+} LayoutEntry;
+typedef struct LayoutScope {
+  GHashTable *variants[2];
+  struct LayoutScope *previous;
+} LayoutScope;
+static GPrivate layout_scope = G_PRIVATE_INIT(NULL);
+static void layout_entry_free(LayoutEntry *entry) {
+  g_object_unref(entry->layout);
+  g_free(entry);
+}
+void render_layout_cache_begin(void) {
+  LayoutScope *scope = g_new0(LayoutScope, 1);
+  scope->previous = g_private_get(&layout_scope);
+  for (int i = 0; i < 2; i++)
+    scope->variants[i] = g_hash_table_new_full(
+        g_direct_hash, g_direct_equal, NULL, (GDestroyNotify)layout_entry_free);
+  g_private_set(&layout_scope, scope);
+}
+void render_layout_cache_end(void) {
+  LayoutScope *scope = g_private_get(&layout_scope);
+  if (!scope)
+    return;
+  g_private_set(&layout_scope, scope->previous);
+  for (int i = 0; i < 2; i++)
+    g_hash_table_unref(scope->variants[i]);
+  g_free(scope);
+}
 PangoLayout *shape_layout(cairo_t *c, Doc *d, Shape *s, TextMetrics *m) {
+  LayoutScope *scope = g_private_get(&layout_scope);
+  GHashTable *variant =
+      scope ? scope->variants[cairo_surface_get_type(cairo_get_target(c)) ==
+                                      CAIRO_SURFACE_TYPE_IMAGE
+                                  ? 0
+                                  : 1]
+            : NULL;
+  LayoutEntry *cached = variant ? g_hash_table_lookup(variant, s) : NULL;
+  if (cached) {
+    *m = cached->metrics;
+    return g_object_ref(cached->layout);
+  }
   gboolean floating = !strcmp(s->type, "line") || !strcmp(s->type, "arrow") ||
                       !strcmp(s->type, "pen");
   double box_width = floating ? MAX(80, fabs(s->w)) : s->w;
@@ -328,6 +369,12 @@ PangoLayout *shape_layout(cairo_t *c, Doc *d, Shape *s, TextMetrics *m) {
   m->overflow = *s->label && !fits;
   if (*s->label && (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")))
     connector_label_position(d, s, l, m);
+  if (variant) {
+    LayoutEntry *entry = g_new(LayoutEntry, 1);
+    entry->layout = g_object_ref(l);
+    entry->metrics = *m;
+    g_hash_table_insert(variant, s, entry);
+  }
   return l;
 }
 void shape_text_autosize(Shape *s) {
@@ -401,10 +448,10 @@ void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
     PangoLayout *l = shape_layout(c, d, s, &m);
     PangoRectangle ink, logical;
     pango_layout_get_pixel_extents(l, &ink, &logical);
-    double right = MAX(*x + *w, m.x + MAX(logical.x + logical.width,
-                                          ink.x + ink.width));
-    double bottom = MAX(*y + *h, m.y + MAX(logical.y + logical.height,
-                                          ink.y + ink.height));
+    double right =
+        MAX(*x + *w, m.x + MAX(logical.x + logical.width, ink.x + ink.width));
+    double bottom =
+        MAX(*y + *h, m.y + MAX(logical.y + logical.height, ink.y + ink.height));
     *x = MIN(*x, m.x + MIN(logical.x, ink.x));
     *y = MIN(*y, m.y + MIN(logical.y, ink.y));
     *w = right - *x;

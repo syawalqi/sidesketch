@@ -1,4 +1,74 @@
-# Validation — 2026-10-24: SideSketch 0.3.0 local MCP
+# Validation — 2026-10-27: large-canvas rendering and editing
+
+The editor now keeps runtime visual bounds, object/group indexes, a spatial grid,
+and ordered Cairo vector recordings in batches of at most 256 objects. It skips
+batches outside the viewport and reuses unchanged batches across edits, insertion,
+and deletion. Hit testing retains the existing precise geometry checks. Moving
+selections reuse a translated vector overlay when attached endpoints allow it.
+All objects and text remain editable at every zoom; no detail is suppressed.
+
+Atomic transactions clone changed objects, preserve untouched objects, and record
+only affected objects in undo history. Cached JSON is checked against exact shape
+values. Autosave writes one immutable revision snapshot on a worker; further
+requests coalesce. Only saving the current revision clears dirty state. Explicit
+save, close, and document switching drain the writer and save the latest revision.
+Failures retain dirty state and the existing backup/recovery behavior. File format,
+bridge/MCP schemas, limits, and shared-library dependencies are unchanged.
+
+## Measured workload
+
+Measurements used an isolated copy of the user's actual 7,403-object drawing.
+No private drawing is committed. Values below describe this machine and workload,
+including a 764 × 751 viewport at 10% zoom; they are not universal guarantees.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Warm redraw | 136–139 ms | 19–24 ms p95 |
+| Headless transaction | about 1,323 ms | 20–23 ms p95 |
+| Native edit acknowledgment, p95 | 1,456 ms | 82 ms |
+| Main-loop request, p95 across autosave | 69 ms | 10 ms |
+| Warm snapshot serialization | — | 3–5 ms |
+| Precise hit query, p95 | — | 0.15 ms |
+| Settled native RSS | 121.32 MiB | 148.16 MiB |
+| Settled native PSS | 94.33 MiB | 115.20 MiB |
+
+The added RSS is 26.84 MiB and PSS 20.87 MiB, within the agreed +32 MiB budget.
+Across three edit/pan/zoom/autosave cycles, RSS settled between cycles two and three;
+total first-to-last growth was 7.06 MiB RSS and 3.27 MiB PSS. Initial cache fill and
+first visits to uncached areas still require layout/recording work. Vector replay
+can produce small antialias differences at fractional zoom; PNG export retains
+its exact existing pixel comparisons and bounded strip renderer.
+
+## Verification and reproduction
+
+- 27 core checks, native UI at normal and 2× scale, 19 integration checks, and
+  13 MCP checks pass.
+- Address/undefined-behavior suites pass, including leak checks on 11 model tests.
+- Coverage includes spatial spill entries, cached versus direct pixels across
+  zoom/device scales, changed/deleted/reordered objects, rollback/undo, dependent
+  connectors, direct serialization-cache mutations, non-owning document views,
+  concurrent edits during a delayed save, pending writes, explicit drain, and
+  failed-save recovery. A synthetic 9,999-object copy measured 24 ms redraw,
+  28 ms transaction, and 0.15 ms picking p95.
+
+```sh
+make check
+GDK_SCALE=2 make test-ui
+make check-sanitize
+make build/test-large-scene
+build/test-large-scene DRAWING
+python3 tests/large_scene_ui.py DRAWING --binary build/sidesketch --output build/large-ui.json
+```
+
+Both benchmarks copy their input before editing. The headless benchmark reports
+warm p95 over 40 frames/queries and 20 transactions; the native benchmark exercises
+three cycles and reports process memory. Local raw records are `build/perf-*.log`
+and `build/perf-*.json`. Earlier validation below describes earlier releases and
+resource budgets, rather than this new large-document cache budget.
+
+---
+
+# Historical validation — 2026-10-24: SideSketch 0.3.0 local MCP
 
 ## Delivered and installed
 

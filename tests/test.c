@@ -584,9 +584,10 @@ static void scaled_export_text(void) {
   double x, y, w, h;
   doc_bounds(d, &x, &y, &w, &h);
   for (int mode = 0; mode < 3; mode++) {
-    ExportOptions o = {.format = "png", .background = "transparent",
-                        .scale = mode ? 2 : 1,
-                        .max_pixels = mode == 2 ? 6000 : 24000000};
+    ExportOptions o = {.format = "png",
+                       .background = "transparent",
+                       .scale = mode ? 2 : 1,
+                       .max_pixels = mode == 2 ? 6000 : 24000000};
     GError *error = NULL;
     g_assert_true(export_image_options(d, path, &o, &error));
     g_assert_no_error(error);
@@ -625,7 +626,7 @@ static void scaled_export_text(void) {
     /* Strip boundaries and fractional rasterization can change antialiasing;
      * compare against text coverage, not the mostly empty image area. */
     g_test_message("export scale=%g relative pixel error=%g", scale,
-                    (double)difference / MAX(1, coverage));
+                   (double)difference / MAX(1, coverage));
     g_assert_cmpfloat((double)difference / MAX(1, coverage), <, .05);
     cairo_surface_destroy(actual);
     cairo_surface_destroy(reference);
@@ -730,18 +731,20 @@ static TextMetrics label_metrics(Doc *d, Shape *s) {
 }
 static void attached_connector_labels(void) {
   Doc *d = fixture();
-  apply(d, "[{\"op\":\"update\",\"id\":\"edge\",\"changes\":{\"label\":\"next\"}}]");
+  apply(
+      d,
+      "[{\"op\":\"update\",\"id\":\"edge\",\"changes\":{\"label\":\"next\"}}]");
   Shape *edge = doc_find(d, "edge");
   TextMetrics initial = label_metrics(d, edge);
   Point a, b;
   shape_endpoints(d, edge, &a, &b);
-  g_assert_cmpfloat_with_epsilon(initial.x + initial.width / 2,
-                                (a.x + b.x) / 2, 1);
+  g_assert_cmpfloat_with_epsilon(initial.x + initial.width / 2, (a.x + b.x) / 2,
+                                 1);
   g_assert_cmpfloat(initial.y + initial.height, <=, a.y - 8);
   g_assert_true(shape_hit(d, edge, initial.x + initial.width / 2,
-                         initial.y + initial.height / 2, 1));
+                          initial.y + initial.height / 2, 1));
   apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":40,\"dy\":70},"
-            "{\"op\":\"move\",\"id\":\"circle\",\"dx\":40,\"dy\":70}]");
+           "{\"op\":\"move\",\"id\":\"circle\",\"dx\":40,\"dy\":70}]");
   TextMetrics moved = label_metrics(d, doc_find(d, "edge"));
   g_assert_cmpfloat_with_epsilon(moved.x - initial.x, 40, 1e-6);
   g_assert_cmpfloat_with_epsilon(moved.y - initial.y, 70, 1e-6);
@@ -752,13 +755,13 @@ static void attached_connector_labels(void) {
   g_assert_cmpfloat_with_epsilon(undone.x, initial.x, 1e-6);
   g_assert_cmpfloat_with_epsilon(undone.y, initial.y, 1e-6);
   apply(d, "[{\"op\":\"move\",\"id\":\"circle\",\"dy\":250},"
-            "{\"op\":\"update\",\"id\":\"edge\",\"changes\":{\"elbow\":true}}]");
+           "{\"op\":\"update\",\"id\":\"edge\",\"changes\":{\"elbow\":true}}]");
   edge = doc_find(d, "edge");
   shape_endpoints(d, edge, &a, &b);
   TextMetrics elbow = label_metrics(d, edge);
   g_assert_cmpfloat_with_epsilon(elbow.x, (a.x + b.x) / 2 + 8, 1);
-  g_assert_cmpfloat_with_epsilon(elbow.y + elbow.height / 2,
-                                (a.y + b.y) / 2, 1);
+  g_assert_cmpfloat_with_epsilon(elbow.y + elbow.height / 2, (a.y + b.y) / 2,
+                                 1);
   double x, y, w, h;
   shape_bounds(d, edge, &x, &y, &w, &h);
   g_assert_cmpfloat(x + w, >=, elbow.x + elbow.width);
@@ -774,7 +777,7 @@ static void attached_connector_labels(void) {
   g_assert_cmpfloat_with_epsilon(restored.y, elbow.y, 1e-6);
   /* Reversing direction must keep a vertical caption on the same side. */
   apply(d, "[{\"op\":\"update\",\"id\":\"edge\",\"changes\":{"
-            "\"from\":\"circle\",\"to\":\"box\"}}]");
+           "\"from\":\"circle\",\"to\":\"box\"}}]");
   TextMetrics reversed = label_metrics(d, doc_find(d, "edge"));
   g_assert_cmpfloat_with_epsilon(reversed.x, elbow.x, 1e-6);
   g_assert_cmpfloat_with_epsilon(reversed.y, elbow.y, 1e-6);
@@ -784,9 +787,12 @@ static void note_width_and_height(void) {
   Shape *s = shape_new("text", 0, 0, 173, 28);
   s->font_size = 25;
   s->line_height = 1.3;
-  const char *labels[] = {"One", "One", "A longer note that wraps over several "
-                          "lines while keeping its custom width.", "One\nTwo\nThree",
-                          "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"};
+  const char *labels[] = {
+      "One", "One",
+      "A longer note that wraps over several "
+      "lines while keeping its custom width.",
+      "One\nTwo\nThree",
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"};
   for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
     g_free(s->label);
     s->label = g_strdup(labels[i]);
@@ -855,6 +861,186 @@ static void connector_label_bounds(void) {
   cairo_surface_destroy(surface);
   doc_free(d);
 }
+
+static void indexed_atomic_edits(void) {
+  Doc *d = fixture();
+  Shape *unchanged = doc_find(d, "circle"), *original = doc_find(d, "box");
+  char *warm = doc_serialize(d, NULL);
+  g_free(warm);
+  JsonNode *bad = json_parse("[{\"op\":\"move\",\"id\":\"box\",\"dx\":7},{"
+                             "\"op\":\"delete\",\"id\":\"missing\"}]",
+                             NULL);
+  GError *error = NULL;
+  g_assert_false(doc_apply(d, json_node_get_array(bad), "failed", &error));
+  g_clear_error(&error);
+  json_node_free(bad);
+  g_assert_true(doc_find(d, "box") == original);
+  g_assert_cmpfloat(original->x, ==, 0);
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":7}]");
+  g_assert_true(doc_find(d, "circle") == unchanged);
+  g_assert_true(doc_find(d, "box") != original);
+  /* Cached serialization also detects direct property changes in callers. */
+  g_free(unchanged->label);
+  unchanged->label = g_strdup("Updated outside transaction");
+  char *serialized = doc_serialize(d, NULL);
+  g_assert_nonnull(strstr(serialized, "Updated outside transaction"));
+  g_free(serialized);
+  Doc view = *d;
+  view.shapes = g_ptr_array_new();
+  Shape *clone = shape_clone(unchanged);
+  clone->x = 999;
+  g_ptr_array_add(view.shapes, clone);
+  g_assert_true(doc_find(&view, "circle") == clone);
+  g_assert_true(doc_find(d, "circle") == unchanged);
+  shape_free(clone);
+  g_ptr_array_unref(view.shapes);
+  apply(d, "[{\"op\":\"group\",\"id\":\"circle\",\"changes\":{\"parent\":"
+           "\"group\"}}]");
+  g_assert_cmpuint(doc_group(d, "group")->len, ==, 1);
+  apply(d, "[{\"op\":\"reorder\",\"id\":\"box\",\"index\":2}]");
+  g_assert_cmpstr(((Shape *)g_ptr_array_index(d->shapes, 2))->id, ==, "box");
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpstr(((Shape *)g_ptr_array_index(d->shapes, 0))->id, ==, "box");
+  apply(d, "[{\"op\":\"delete\",\"id\":\"box\"}]");
+  g_assert_null(doc_find(d, "box"));
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_nonnull(doc_find(d, "box"));
+  doc_free(d);
+}
+static void spatial_visibility(void) {
+  Doc *d = fixture();
+  SceneCache *cache = scene_cache_new();
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"outside\",\"type\":\"text\","
+        "\"x\":5000,\"y\":5000,\"label\":\"Offscreen\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"giant\",\"type\":\"rectangle\","
+        "\"x\":-10000,\"y\":-10000,\"w\":20000,\"h\":20000}}]");
+  GPtrArray *near = scene_cache_query(cache, d, 0, 0, 160, 100);
+  gboolean giant = FALSE;
+  for (guint i = 0; i < near->len; i++) {
+    Shape *shape = g_ptr_array_index(near, i);
+    g_assert_cmpstr(shape->id, !=, "outside");
+    if (!strcmp(shape->id, "giant"))
+      giant = TRUE;
+  }
+  g_assert_true(giant);
+  g_ptr_array_unref(near);
+  apply(d, "[{\"op\":\"move\",\"id\":\"outside\",\"dx\":-5000,\"dy\":-5000}]");
+  near = scene_cache_query(cache, d, 0, 0, 160, 100);
+  gboolean moved = FALSE;
+  for (guint i = 0; i < near->len; i++)
+    if (!strcmp(((Shape *)g_ptr_array_index(near, i))->id, "outside"))
+      moved = TRUE;
+  g_assert_true(moved);
+  g_ptr_array_unref(near);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  near = scene_cache_query(cache, d, 0, 0, 160, 100);
+  for (guint i = 0; i < near->len; i++)
+    g_assert_cmpstr(((Shape *)g_ptr_array_index(near, i))->id, !=, "outside");
+  g_ptr_array_unref(near);
+  scene_cache_free(cache);
+  doc_free(d);
+}
+static void cached_scene_pixels(void) {
+  Doc *d = fixture();
+  SceneCache *cache = scene_cache_new();
+  for (int i = 0; i < 270; i++) {
+    Shape *shape = shape_new(i % 3 ? "rounded" : "text", (i % 15) * 60,
+                             (i / 15) * 30, 100, 50);
+    if (i % 3) {
+      g_free(shape->fill);
+      shape->fill = g_strdup("#79e3bd");
+      shape->fill_opacity = .4;
+    } else {
+      g_free(shape->label);
+      shape->label = g_strdup("Two\nlines");
+      shape->h = 70;
+      shape->line_height = 1.3;
+    }
+    g_ptr_array_add(d->shapes, shape);
+  }
+  const double zooms[] = {.1, .6333333333, 1, 2};
+  for (int mutation = 0; mutation < 4; mutation++) {
+    if (mutation == 1)
+      apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":50,\"dy\":40}]");
+    if (mutation == 2)
+      apply(d, "[{\"op\":\"delete\",\"id\":\"circle\"}]");
+    if (mutation == 3)
+      g_assert_true(doc_undo(d, FALSE, NULL));
+    for (guint z = 0; z < G_N_ELEMENTS(zooms); z++)
+      for (int device = 1; device <= 2; device++) {
+        cairo_surface_t *surfaces[2];
+        for (int mode = 0; mode < 2; mode++) {
+          surfaces[mode] = cairo_image_surface_create(
+              CAIRO_FORMAT_ARGB32, 640 * device, 480 * device);
+          cairo_surface_set_device_scale(surfaces[mode], device, device);
+          cairo_t *c = cairo_create(surfaces[mode]);
+          cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
+          cairo_paint(c);
+          cairo_scale(c, zooms[z], zooms[z]);
+          cairo_translate(c, -10, -5);
+          if (mode)
+            scene_cache_draw(cache, c, d, NULL);
+          else
+            draw_document(c, d);
+          cairo_destroy(c);
+          cairo_surface_flush(surfaces[mode]);
+        }
+        guint8 *a = cairo_image_surface_get_data(surfaces[0]),
+               *b = cairo_image_surface_get_data(surfaces[1]);
+        int stride = cairo_image_surface_get_stride(surfaces[0]);
+        guint64 difference = 0, contrast = 0;
+        const int bg[] = {38, 30, 25, 255};
+        for (int y = 0; y < 480 * device; y++)
+          for (int x = 0; x < 640 * device * 4; x++) {
+            difference += abs(a[y * stride + x] - b[y * stride + x]);
+            contrast += abs(a[y * stride + x] - bg[x % 4]);
+          }
+        g_test_message("cached render mutation=%d zoom=%g scale=%d error=%g",
+                       mutation, zooms[z], device,
+                       (double)difference / MAX(1, contrast));
+        /* Recording surfaces may rasterize fractional edges differently.
+         * Require agreement within one device pixel, while still rejecting
+         * stale/missing geometry and visible changes away from antialiased
+         * edges. Subpixel strokes at overview scale have proportionally larger
+         * coverage error. */
+        guint64 edge_error = 0;
+        for (int y = 0; y < 480 * device; y++)
+          for (int x = 0; x < 640 * device; x++) {
+            int direct = 0;
+            for (int k = 0; k < 3; k++)
+              direct +=
+                  abs(a[y * stride + x * 4 + k] - b[y * stride + x * 4 + k]);
+            if (direct <= 12)
+              continue;
+            int forward = direct, reverse = direct;
+            for (int yy = MAX(0, y - 1); yy <= MIN(480 * device - 1, y + 1);
+                 yy++)
+              for (int xx = MAX(0, x - 1); xx <= MIN(640 * device - 1, x + 1);
+                   xx++) {
+                int f = 0, r = 0;
+                for (int k = 0; k < 3; k++) {
+                  f += abs(a[y * stride + x * 4 + k] -
+                           b[yy * stride + xx * 4 + k]);
+                  r += abs(b[y * stride + x * 4 + k] -
+                           a[yy * stride + xx * 4 + k]);
+                }
+                forward = MIN(forward, f);
+                reverse = MIN(reverse, r);
+              }
+            edge_error += MAX(forward, reverse);
+          }
+        g_test_message("edge-aware error=%g",
+                       (double)edge_error / MAX(1, contrast));
+        g_assert_cmpfloat((double)edge_error / MAX(1, contrast), <,
+                          MAX(.05, .01 / zooms[z]));
+        cairo_surface_destroy(surfaces[0]);
+        cairo_surface_destroy(surfaces[1]);
+      }
+  }
+  scene_cache_free(cache);
+  doc_free(d);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/model/atomic", atomic);
@@ -880,7 +1066,11 @@ int main(int argc, char **argv) {
   g_test_add_func("/export/scaled-text", scaled_export_text);
   g_test_add_func("/render/connector-label-bounds", connector_label_bounds);
   g_test_add_func("/render/zoom-text-layout", zoom_text_layout);
-  g_test_add_func("/render/attached-connector-labels", attached_connector_labels);
+  g_test_add_func("/render/attached-connector-labels",
+                  attached_connector_labels);
   g_test_add_func("/render/note-width-height", note_width_and_height);
+  g_test_add_func("/model/indexed-atomic-edits", indexed_atomic_edits);
+  g_test_add_func("/render/spatial-visibility", spatial_visibility);
+  g_test_add_func("/render/cached-scene-pixels", cached_scene_pixels);
   return g_test_run();
 }

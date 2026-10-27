@@ -143,6 +143,7 @@ static gboolean png_stream(Doc *d, const char *path, ExportOptions *o, double x,
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, MIN(64, ph));
   if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS)
     ok = FALSE;
+  render_layout_cache_begin();
   for (int top = 0; ok && top < ph; top += 64) {
     cairo_t *c = cairo_create(surface);
     cairo_set_operator(c, CAIRO_OPERATOR_CLEAR);
@@ -185,6 +186,7 @@ static gboolean png_stream(Doc *d, const char *path, ExportOptions *o, double x,
   if (initialized)
     deflateEnd(&stream);
   cairo_surface_destroy(surface);
+  render_layout_cache_end();
   g_free(previous);
   g_free(row);
   g_free(filtered);
