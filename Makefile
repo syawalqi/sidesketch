@@ -31,6 +31,12 @@ build/test-font-resources: tests/font_resources.c src/model.c src/scene.c src/re
 build/test-large-scene: tests/large_scene.c src/model.c src/scene.c src/render.c src/export.c src/ld.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/large_scene.c src/model.c src/scene.c src/render.c src/export.c $(LDLIBS) -o $@
+build/test-fullscreen: tests/fullscreen.c src/model.c src/scene.c src/render.c src/ld.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen.c src/model.c src/scene.c src/render.c $(LDLIBS) -o $@
+build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) src/ld.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen_ui.c src/model.c src/scene.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
 SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
 build/test-sanitize: tests/test.c src/model.c src/scene.c src/render.c src/export.c src/ld.h
 	@mkdir -p build

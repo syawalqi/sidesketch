@@ -23,7 +23,7 @@ static const char *css =
     "a1cdff;}"
     "button:disabled{color:#647083;} .tool{background:transparent;padding:5px "
     "6px;min-width:45px;} .tool label{font-size:11px;}"
-    ".compact .tool{min-width:26px;padding:5px;} .compact button{padding:5px "
+    ".compact .tool{min-width:26px;padding:4px;} .compact button{padding:5px "
     "7px;}"
     ".appearance{padding:16px;} .appearance label{color:#a2afbf;} "
     ".heading{font-size:16px;font-weight:bold;color:#edf2f8;}"
@@ -124,6 +124,7 @@ static void save_settings(App *a) {
   json_object_set_string_member(o, "last", a->doc->path ? a->doc->path : "");
   json_object_set_boolean_member(o, "grid", a->grid);
   json_object_set_boolean_member(o, "snap", a->snap);
+  json_object_set_boolean_member(o, "toolbar_hidden", a->toolbar_hidden);
   char *s = json_string(n, TRUE);
   char *dir = g_path_get_dirname(a->settings_path);
   g_mkdir_with_parents(dir, 0700);
@@ -136,6 +137,51 @@ static void save_settings(App *a) {
   g_free(dir);
   g_free(s);
   json_node_free(n);
+}
+static void toolbar_sync(App *a) {
+  gtk_widget_set_visible(a->toolbar, !a->toolbar_hidden);
+  GtkWidget *image = gtk_image_new_from_icon_name(
+      a->toolbar_hidden ? "pan-down-symbolic" : "pan-up-symbolic",
+      GTK_ICON_SIZE_BUTTON);
+  gtk_button_set_image(GTK_BUTTON(a->toolbar_toggle), image);
+  gtk_widget_set_tooltip_text(a->toolbar_toggle,
+                              a->toolbar_hidden ? "Show toolbar (Ctrl+\\)"
+                                                : "Hide toolbar (Ctrl+\\)");
+  atk_object_set_name(gtk_widget_get_accessible(a->toolbar_toggle),
+                      a->toolbar_hidden ? "Show toolbar" : "Hide toolbar");
+}
+static void toggle_toolbar(App *a) {
+  GList *children = gtk_container_get_children(GTK_CONTAINER(a->toolbar));
+  for (GList *l = children; l; l = l->next)
+    if (GTK_IS_MENU_BUTTON(l->data)) {
+      GtkPopover *p = gtk_menu_button_get_popover(GTK_MENU_BUTTON(l->data));
+      if (p)
+        gtk_popover_popdown(p);
+    }
+  g_list_free(children);
+  a->toolbar_hidden = !a->toolbar_hidden;
+  toolbar_sync(a);
+  save_settings(a);
+  gtk_widget_grab_focus(a->area);
+}
+static gboolean settle_view(gpointer data) {
+  App *a = data;
+  a->view_timer = 0;
+  gtk_widget_queue_draw(a->area);
+  return G_SOURCE_REMOVE;
+}
+static void view_changed(App *a) {
+  if (a->view_timer)
+    g_source_remove(a->view_timer);
+  a->view_timer = g_timeout_add(100, settle_view, a);
+}
+static gboolean warm_view(gpointer data) {
+  App *a = data;
+  if (!a->view_timer && !a->dragging && !a->panning &&
+      scene_cache_warm(a->scene, a->doc))
+    return G_SOURCE_CONTINUE;
+  a->raster_timer = 0;
+  return G_SOURCE_REMOVE;
 }
 struct SaveJob {
   GThread *thread;
@@ -341,6 +387,7 @@ static void zoom_at(App *a, double z, double sx, double sy) {
   a->zoom = CLAMP(z, .1, 8);
   a->pan_x = sx - wx * a->zoom;
   a->pan_y = sy - wy * a->zoom;
+  view_changed(a);
   app_refresh(a);
 }
 static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
@@ -349,8 +396,8 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   a->height = gtk_widget_get_allocated_height(w);
   cairo_set_source_rgb(c, .098, .118, .149);
   cairo_paint(c);
-  if (a->grid)
-    draw_grid(c, a->width, a->height, a->zoom, a->pan_x, a->pan_y);
+  if (!a->scene)
+    a->scene = scene_cache_new();
   Doc view = *a->doc;
   gboolean translate_drag = a->drag_kind == 1;
   if (a->drag_shapes) {
@@ -379,11 +426,6 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     view.indexed_count = view.shapes->len;
     g_hash_table_unref(overrides);
   }
-  cairo_save(c);
-  cairo_translate(c, a->pan_x, a->pan_y);
-  cairo_scale(c, a->zoom, a->zoom);
-  if (!a->scene)
-    a->scene = scene_cache_new();
   GHashTable *hidden = NULL;
   GPtrArray *dependent = g_ptr_array_new();
   if (a->drag_shapes || (a->drag_kind == 4 && a->dragging)) {
@@ -404,7 +446,13 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
         }
       }
   }
-  scene_cache_draw(a->scene, c, a->doc, hidden);
+  scene_cache_paint(a->scene, c, a->doc, hidden, a->zoom, a->pan_x, a->pan_y,
+                    a->width, a->height, a->view_timer || a->panning, a->grid);
+  if (!a->raster_timer && !a->view_timer && !a->dragging && !a->panning)
+    a->raster_timer = g_idle_add_full(G_PRIORITY_LOW, warm_view, a, NULL);
+  cairo_save(c);
+  cairo_translate(c, a->pan_x, a->pan_y);
+  cairo_scale(c, a->zoom, a->zoom);
   for (guint i = 0; i < dependent->len; i++)
     draw_shape(c, &view, g_ptr_array_index(dependent, i));
   g_ptr_array_unref(dependent);
@@ -716,6 +764,7 @@ static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
   if (a->panning) {
     a->pan_x = a->drag_pan_x + e->x - a->start_x;
     a->pan_y = a->drag_pan_y + e->y - a->start_y;
+    view_changed(a);
     gtk_widget_queue_draw(w);
     return TRUE;
   }
@@ -816,6 +865,8 @@ static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
   App *a = data;
   if (a->panning) {
     a->panning = FALSE;
+    view_changed(a);
+    gtk_widget_queue_draw(w);
     return TRUE;
   }
   if (!a->dragging)
@@ -880,6 +931,7 @@ static gboolean scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
       a->pan_x -= dx * 40;
       a->pan_y -= dy * 40;
     }
+    view_changed(a);
     gtk_widget_queue_draw(w);
   }
   return TRUE;
@@ -1035,6 +1087,13 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
   gboolean ctrl = e->state & GDK_CONTROL_MASK,
            shift = e->state & GDK_SHIFT_MASK;
   guint key = gdk_keyval_to_lower(e->keyval);
+  GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(a->window));
+  if (ctrl && key == GDK_KEY_backslash && focus &&
+      (focus == a->area || focus == a->toolbar_toggle ||
+       gtk_widget_is_ancestor(focus, a->toolbar))) {
+    toggle_toolbar(a);
+    return TRUE;
+  }
   if (key == GDK_KEY_space) {
     a->space = TRUE;
     return TRUE;
@@ -1769,6 +1828,10 @@ static void history_dialog(App *a) {
 static void action(App *a, const char *name) {
   if (a->popover)
     gtk_widget_hide(a->popover);
+  if (!strcmp(name, "toggle-toolbar")) {
+    toggle_toolbar(a);
+    return;
+  }
   if (!strcmp(name, "typography")) {
     typography_dialog(a);
     return;
@@ -1883,7 +1946,8 @@ static void action(App *a, const char *name) {
         "Arrows: nudge · Shift: 10 units\nCtrl+Z / Shift+Z: undo / redo "
         "(shared history)\nSpace+drag / middle drag: pan · wheel: "
         "pan\nCtrl+wheel or + / −: zoom · 0: reset · 1: fit\nCtrl+N / O / S / "
-        "E: new / open / save / export\nEsc: cancel gesture or "
+        "E: new / open / save / export\nCtrl+\\: show / hide toolbar\nEsc: "
+        "cancel gesture or "
         "deselect\n\nLocal agents can connect through the built-in "
         "bridge.\nEach agent transaction is one shared undo step.");
     gtk_dialog_run(GTK_DIALOG(d));
@@ -1905,7 +1969,7 @@ static void clicked(GtkButton *button, gpointer data) {
 }
 static GtkWidget *button(App *a, const char *label, const char *act,
                          const char *tip) {
-  GtkWidget *b = gtk_button_new_with_label(label);
+  GtkWidget *b = label ? gtk_button_new_with_label(label) : gtk_button_new();
   g_object_set_data_full(G_OBJECT(b), "action", g_strdup(act), g_free);
   if (tip)
     gtk_widget_set_tooltip_text(b, tip);
@@ -2240,10 +2304,11 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   gtk_container_set_border_width(GTK_CONTAINER(box), 12);
   const char *names[] = {"New drawing",   "Open…",   "Save",
                          "Save as…",      "Rename…", "Duplicate…",
-                         "Clear drawing", "Help",    "Quit"},
-             *acts[] = {"new",       "open",  "save", "saveas", "rename",
-                        "duplicate", "clear", "help", "quit"};
-  for (int i = 0; i < 9; i++)
+                         "Clear drawing", "Export…", "Help",
+                         "Quit"},
+             *acts[] = {"new",       "open",  "save",   "saveas", "rename",
+                        "duplicate", "clear", "export", "help",   "quit"};
+  for (guint i = 0; i < G_N_ELEMENTS(names); i++)
     box_add(box, button(a, names[i], acts[i], NULL), FALSE);
   box_add(box, button(a, "Shared history…", "history", NULL), FALSE);
   GtkWidget *recent = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -2300,7 +2365,8 @@ static gboolean presence_expired(gpointer data) {
 static void responsive(GtkWidget *widget, GtkAllocation *allocation,
                        gpointer data) {
   App *a = data;
-  int mode = allocation->width < 820 ? 2 : allocation->width < 1080 ? 1 : 0;
+  int available = allocation->width - 128;
+  int mode = available < 820 ? 2 : available < 1080 ? 1 : 0;
   if (a->compact == mode)
     return;
   a->compact = mode;
@@ -2316,7 +2382,8 @@ static void responsive(GtkWidget *widget, GtkAllocation *allocation,
     if (caption)
       gtk_widget_set_visible(caption, !mode);
     const char *act = g_object_get_data(G_OBJECT(b), "action");
-    if (act && (!strcmp(act, "redo") || !strcmp(act, "help")))
+    if (act && (!strcmp(act, "redo") || !strcmp(act, "help") ||
+                !strcmp(act, "export")))
       gtk_widget_set_visible(b, mode < 2);
     if (g_object_get_data(G_OBJECT(b), "shapes"))
       gtk_button_set_label(GTK_BUTTON(b), mode ? "Shapes ▾" : "Shapes ▾");
@@ -2354,6 +2421,7 @@ static int app_run_full(int argc, char **argv, const char *path,
       JsonObject *o = json_node_get_object(n);
       a.grid = jbool(o, "grid", TRUE);
       a.snap = jbool(o, "snap", FALSE);
+      a.toolbar_hidden = jbool(o, "toolbar_hidden", FALSE);
       if (!initial && !new_name && *jstr(o, "last", ""))
         initial = g_strdup(jstr(o, "last", ""));
     }
@@ -2429,8 +2497,8 @@ static int app_run_full(int argc, char **argv, const char *path,
   gtk_widget_set_halign(a.toolbar, GTK_ALIGN_CENTER);
   gtk_widget_set_valign(a.toolbar, GTK_ALIGN_START);
   gtk_widget_set_margin_top(a.toolbar, 20);
-  gtk_widget_set_margin_start(a.toolbar, 10);
-  gtk_widget_set_margin_end(a.toolbar, 10);
+  gtk_widget_set_margin_start(a.toolbar, 64);
+  gtk_widget_set_margin_end(a.toolbar, 64);
   GtkWidget *menu = gtk_menu_button_new();
   gtk_button_set_label(GTK_BUTTON(menu), "☰");
   gtk_widget_set_tooltip_text(menu, "Drawings and files");
@@ -2498,7 +2566,16 @@ static int app_run_full(int argc, char **argv, const char *path,
   box_add(a.toolbar, settings_button, FALSE);
   box_add(a.toolbar, button(&a, "?", "help", "Help and keyboard shortcuts"),
           FALSE);
+  gtk_widget_show_all(a.toolbar);
+  gtk_widget_set_no_show_all(a.toolbar, TRUE);
   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), a.toolbar);
+  a.toolbar_toggle = button(&a, NULL, "toggle-toolbar", NULL);
+  gtk_widget_set_size_request(a.toolbar_toggle, 40, 40);
+  gtk_widget_set_halign(a.toolbar_toggle, GTK_ALIGN_END);
+  gtk_widget_set_valign(a.toolbar_toggle, GTK_ALIGN_START);
+  gtk_widget_set_margin_top(a.toolbar_toggle, 20);
+  gtk_widget_set_margin_end(a.toolbar_toggle, 12);
+  gtk_overlay_add_overlay(GTK_OVERLAY(overlay), a.toolbar_toggle);
   a.appearance = appearance(&a);
   gtk_widget_set_halign(a.appearance, GTK_ALIGN_START);
   gtk_widget_set_valign(a.appearance, GTK_ALIGN_START);
@@ -2535,6 +2612,7 @@ static int app_run_full(int argc, char **argv, const char *path,
   GError *bridge_error = NULL;
   a.bridge = bridge_start(&a, &bridge_error);
   gtk_widget_show_all(a.window);
+  toolbar_sync(&a);
   gtk_widget_hide(a.appearance);
   app_refresh(&a);
   gtk_widget_grab_focus(a.area);
@@ -2553,6 +2631,10 @@ static int app_run_full(int argc, char **argv, const char *path,
     g_source_remove(a.preview_timer);
   if (a.presence_timer)
     g_source_remove(a.presence_timer);
+  if (a.view_timer)
+    g_source_remove(a.view_timer);
+  if (a.raster_timer)
+    g_source_remove(a.raster_timer);
   g_source_remove(sigterm);
   g_source_remove(sigint);
   if (a.saving)

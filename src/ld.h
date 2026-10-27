@@ -67,7 +67,7 @@ typedef struct SaveJob SaveJob;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
       *popover;
-  GtkWidget *stroke_row, *fill_row, *title_label;
+  GtkWidget *stroke_row, *fill_row, *title_label, *toolbar_toggle;
   Doc *doc;
   Bridge *bridge;
   GHashTable *selection, *locked;
@@ -77,10 +77,10 @@ typedef struct {
   double line_width, zoom, pan_x, pan_y, start_x, start_y, mouse_x, mouse_y,
       drag_pan_x, drag_pan_y;
   gboolean dashed, grid, snap, dragging, panning, space, gesture_select;
-  gboolean save_failed, syncing;
+  gboolean save_failed, syncing, toolbar_hidden;
   int drag_kind, resize_handle;
   int compact;
-  guint save_timer, preview_timer, presence_timer;
+  guint save_timer, preview_timer, presence_timer, view_timer, raster_timer;
   guint64 next_generation;
   gint64 last_presence;
   Point agent_cursor;
@@ -153,6 +153,16 @@ void scene_cache_draw(SceneCache *cache, cairo_t *cr, Doc *doc,
                       GHashTable *hidden);
 GPtrArray *scene_cache_query(SceneCache *cache, Doc *doc, double x, double y,
                              double w, double h);
+void scene_cache_paint(SceneCache *cache, cairo_t *cr, Doc *doc,
+                       GHashTable *hidden, double zoom, double px, double py,
+                       int w, int h, gboolean approximate, gboolean grid);
+gboolean scene_cache_warm(SceneCache *cache, Doc *doc);
+gsize scene_cache_bytes(SceneCache *cache);
+cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period);
+void grid_pattern_paint(cairo_t *cr, cairo_pattern_t *pattern, double period,
+                        int w, int h, double px, double py);
+void scene_cache_grid(SceneCache *cache, cairo_t *cr, int w, int h, double zoom,
+                      double px, double py);
 gboolean export_image(Doc *d, const char *path, const char *format, int scale,
                       gboolean background, GError **error);
 gboolean export_image_options(Doc *d, const char *path, ExportOptions *options,

@@ -312,6 +312,63 @@ static void check_background_save(App *a) {
   g_assert_false(a->save_failed);
   json_node_free(commands);
 }
+
+static void check_toolbar(App *a) {
+  gboolean original = a->toolbar_hidden;
+  g_assert_cmpint(original, ==,
+                  g_getenv("SIDESKETCH_TEST_TOOLBAR_HIDDEN") != NULL);
+  g_assert_cmpint(gtk_widget_get_visible(a->toolbar), ==, !original);
+  g_assert_true(gtk_widget_get_visible(a->toolbar_toggle));
+  guint64 revision = a->doc->rev;
+  double zoom = a->zoom, px = a->pan_x, py = a->pan_y;
+  gboolean dirty = a->doc->dirty;
+  if (a->toolbar_hidden)
+    toggle_toolbar(a);
+  GList *buttons = gtk_container_get_children(GTK_CONTAINER(a->toolbar));
+  g_assert_true(gtk_widget_get_visible(buttons->data));
+  g_list_free(buttons);
+  gtk_popover_popup(GTK_POPOVER(a->popover));
+  gtk_button_clicked(GTK_BUTTON(a->toolbar_toggle));
+  g_assert_true(a->toolbar_hidden);
+  g_assert_false(gtk_widget_get_visible(a->toolbar));
+  g_assert_false(gtk_widget_get_visible(a->popover));
+  GtkAllocation small = {.width = 640, .height = 480};
+  responsive(a->area, &small, a);
+  int minimum, natural;
+  gtk_widget_show(a->toolbar);
+  gtk_widget_get_preferred_width(a->toolbar, &minimum, &natural);
+  gtk_widget_hide(a->toolbar);
+  g_assert_cmpint(minimum, >, 0);
+  g_test_message("compact toolbar preferred=%d/%d", minimum, natural);
+  g_assert_cmpint(natural, <=, 640);
+  app_refresh(a);
+  gtk_widget_show_all(a->window);
+  g_assert_false(gtk_widget_get_visible(a->toolbar));
+  g_assert_true(gtk_widget_get_visible(a->toolbar_toggle));
+  char *settings = NULL;
+  g_assert_true(g_file_get_contents(a->settings_path, &settings, NULL, NULL));
+  JsonNode *node = json_parse(settings, NULL);
+  g_assert_true(jbool(json_node_get_object(node), "toolbar_hidden", FALSE));
+  json_node_free(node);
+  g_free(settings);
+  gtk_widget_grab_focus(a->area);
+  GdkEventKey event = {.keyval = GDK_KEY_backslash, .state = GDK_CONTROL_MASK};
+  g_assert_true(key_press(a->window, &event, a));
+  g_assert_false(a->toolbar_hidden);
+  g_assert_true(gtk_widget_get_visible(a->toolbar));
+  g_assert_cmpuint(a->doc->rev, ==, revision);
+  g_assert_cmpint(a->doc->dirty, ==, dirty);
+  g_assert_cmpfloat(a->zoom, ==, zoom);
+  g_assert_cmpfloat(a->pan_x, ==, px);
+  g_assert_cmpfloat(a->pan_y, ==, py);
+  if (original)
+    toggle_toolbar(a);
+  GtkAllocation allocation;
+  gtk_widget_get_allocation(a->area, &allocation);
+  a->compact = -1;
+  responsive(a->area, &allocation, a);
+  gtk_widget_hide(a->appearance);
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   /* Sanitized startup may reach the timer before the first canvas draw. */
@@ -322,6 +379,7 @@ static gboolean run_scenario(gpointer unused) {
   if (scenario == 0) {
     g_assert_cmpint(a->width, >, 500);
     g_assert_cmpint(a->height, >, 400);
+    check_toolbar(a);
     g_print("Create rectangle\n");
     drag(a, "rectangle", 300, 200, 480, 310, 0);
     g_assert_cmpuint(a->doc->shapes->len, ==, 1);
@@ -562,6 +620,32 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_cmpint(a->width, >=, 500);
     g_assert_cmpint(gtk_widget_get_allocated_width(a->toolbar), <=,
                     a->width - 16);
+    GtkAllocation toggle, toolbar;
+    gtk_widget_get_allocation(a->toolbar_toggle, &toggle);
+    gtk_widget_get_allocation(a->toolbar, &toolbar);
+    int tx, ty, bx, by;
+    g_assert_true(gtk_widget_translate_coordinates(a->toolbar_toggle, a->area,
+                                                   0, 0, &tx, &ty));
+    g_assert_true(
+        gtk_widget_translate_coordinates(a->toolbar, a->area, 0, 0, &bx, &by));
+    g_test_message("allocated canvas=%d toolbar=%d+%d toggle=%d+%d", a->width,
+                   bx, toolbar.width, tx, toggle.width);
+    const char *snapshot = g_getenv("SIDESKETCH_TOOLBAR_SNAPSHOT");
+    if (snapshot) {
+      int w = gtk_widget_get_allocated_width(a->window),
+          h = gtk_widget_get_allocated_height(a->window);
+      cairo_surface_t *image =
+          cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+      cairo_t *c = cairo_create(image);
+      gtk_widget_draw(a->window, c);
+      cairo_destroy(c);
+      cairo_surface_write_to_png(image, snapshot);
+      cairo_surface_destroy(image);
+    }
+    g_assert_cmpint(tx + toggle.width, <=, a->width);
+    g_assert_cmpint(tx, >=, 0);
+    if (!a->toolbar_hidden)
+      g_assert_cmpint(bx + toolbar.width, <=, tx - 4);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

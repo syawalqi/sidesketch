@@ -49,6 +49,11 @@ requests can select it automatically; if it does not appear, restart Codex.
 
 ## Drawing
 
+The top-right arrow button hides or restores the floating toolbar; **Ctrl+\**
+also toggles it while the canvas or toolbar has focus. SideSketch remembers the
+choice. The button remains available in fullscreen. Narrow windows also offer
+Export in the file menu.
+
 The floating toolbar keeps the canvas open. Select **Shapes** for rectangle,
 rounded rectangle, ellipse, triangle, diamond, and hexagon. Other tools are Select,
 Circle, Arrow, Line, Pen, Text, and Erase. Narrow windows use compact icon controls;
@@ -179,7 +184,10 @@ Pretty-printed JSON and JSONL are both accepted. See `BRIDGE.md` for pinned
 pagination, conflicts, subscription ordering, and examples.
 
 Large canvases reuse vector drawing batches and skip batches outside the visible
-area. A spatial index speeds up picking; edits and undo retain only changed object
+area. The interactive canvas also caches painted 512-pixel tiles, including the
+dot grid, with a 128 MiB maximum raster-buffer budget. Panning reuses these pixels;
+rapid zooming reprojects them and sharpens after a 100 ms pause. Optional border
+prewarming stops when complete; there is no permanent redraw loop. A spatial index speeds up picking; edits and undo retain only changed object
 copies. Autosave writes revision snapshots in the background, while explicit save
 and close wait for the latest drawing to reach disk. The first view of uncached
 content can take longer. See [validation measurements](VALIDATION.md).
@@ -194,8 +202,10 @@ make test-ui                    # actual native interactions; existing display
 python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
 python3 tests/resources.py       # process memory and 1000-object workload
 python3 tests/usage_resources.py DRAWING --output build/usage.json
-make build/test-large-scene
+make build/test-large-scene build/test-fullscreen build/test-fullscreen-ui
 build/test-large-scene DRAWING   # warm rendering, picking, and edit benchmark
+build/test-fullscreen DRAWING    # half-width/fullscreen at 1×/2× rendering scale
+python3 tests/fullscreen_ui.py DRAWING --output build/fullscreen-ui.json
 python3 tests/large_scene_ui.py DRAWING --binary build/sidesketch --output build/large-ui.json
 make build/test-dialog-resources build/test-font-resources
 python3 tests/dialog_resources.py DRAWING --output build/dialogs.json

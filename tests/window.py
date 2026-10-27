@@ -6,7 +6,7 @@ import subprocess
 import time
 
 
-def size_test_window(pid):
+def size_test_window(pid, width=1100, height=800):
     if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or not shutil.which('hyprctl'):
         return
     scale=max(1,min(3,int(os.environ.get('GDK_SCALE','1'))))
@@ -17,9 +17,16 @@ def size_test_window(pid):
                 if client.get('pid')!=pid:
                     continue
                 address='address:'+client['address']
-                for code in [f'hl.dsp.window.float({{action="set",window="{address}"}})',
-                             f'hl.dsp.window.resize({{x={1100*scale},y={800*scale},relative=false,window="{address}"}})']:
-                    subprocess.run(['hyprctl','dispatch',code],capture_output=True,timeout=2,check=True)
+                # "set" is not a float action in the Lua dispatcher. Check the
+                # pinned window and toggle only when it is still tiled.
+                code=(f'local w=hl.get_window("{address}"); '
+                      f'if w and w.pid=={pid} then '
+                      'if not w.floating then '
+                      'hl.dispatch(hl.dsp.window.float({action="toggle",window=w})) end; '
+                      f'hl.dispatch(hl.dsp.window.resize({{x={width*scale},y={height*scale},relative=false,window=w}})) end')
+                reply=subprocess.run(['hyprctl','eval',code],capture_output=True,text=True,timeout=2,check=True)
+                if 'error:' in reply.stdout:
+                    raise ValueError(reply.stdout)
                 return
             time.sleep(.02)
     except (OSError,ValueError,subprocess.SubprocessError):

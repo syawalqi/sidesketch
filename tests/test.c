@@ -1041,8 +1041,210 @@ static void cached_scene_pixels(void) {
   scene_cache_free(cache);
   doc_free(d);
 }
+
+static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
+                           GHashTable *hidden, double zoom, double px,
+                           double py, int scale, gboolean grid) {
+  cairo_surface_t *surfaces[2];
+  for (int mode = 0; mode < 2; mode++) {
+    surfaces[mode] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                800 * scale, 500 * scale);
+    cairo_surface_set_device_scale(surfaces[mode], scale, scale);
+    cairo_t *c = cairo_create(surfaces[mode]);
+    cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
+    cairo_paint(c);
+    if (mode) {
+      scene_cache_paint(tiles, c, d, hidden, zoom, px, py, 800, 500, FALSE,
+                        grid);
+    } else {
+      if (grid)
+        scene_cache_grid(reference, c, 800, 500, zoom, px, py);
+      cairo_translate(c, px, py);
+      cairo_scale(c, zoom, zoom);
+      scene_cache_draw(reference, c, d, hidden);
+    }
+    cairo_destroy(c);
+    cairo_surface_flush(surfaces[mode]);
+  }
+  const guint8 *a = cairo_image_surface_get_data(surfaces[0]),
+               *b = cairo_image_surface_get_data(surfaces[1]);
+  int stride = cairo_image_surface_get_stride(surfaces[0]);
+  guint64 difference = 0, contrast = 0;
+  const int bg[] = {38, 30, 25, 255};
+  for (int y = 0; y < 500 * scale; y++)
+    for (int x = 0; x < 800 * scale * 4; x++) {
+      difference += abs(a[y * stride + x] - b[y * stride + x]);
+      contrast += abs(a[y * stride + x] - bg[x % 4]);
+    }
+  double error = (double)difference / MAX(1, contrast);
+  g_test_message("raster zoom=%g scale=%d pixel error=%g", zoom, scale, error);
+  if (error >= .005) {
+    cairo_surface_write_to_png(surfaces[0], "build/raster-reference.png");
+    cairo_surface_write_to_png(surfaces[1], "build/raster-result.png");
+  }
+  g_assert_cmpfloat(error, <, .005);
+  cairo_surface_destroy(surfaces[0]);
+  cairo_surface_destroy(surfaces[1]);
+}
+static void raster_invalidation(void) {
+  Doc *d = fixture();
+  apply(
+      d,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"overlap\",\"type\":\"ellipse\","
+      "\"x\":-60,\"y\":40,\"w\":900,\"h\":140,\"fill\":\"#79e3bd\",\"fill_"
+      "opacity\":0.4,\"label\":\"Tiles and transparency\"}}]");
+  SceneCache *tiles = scene_cache_new(), *reference = scene_cache_new();
+  GHashTable *hidden = g_hash_table_new(g_str_hash, g_str_equal);
+  double zooms[] = {.1, .43383773466456316, 1, 2};
+  for (guint z = 0; z < G_N_ELEMENTS(zooms); z++)
+    for (int scale = 1; scale <= 2; scale++) {
+      double zoom = zooms[z], px = 100.33, py = 80.125;
+      for (int op = 0; op < 13; op++) {
+        if (op == 1)
+          apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":31,\"dy\":19}]");
+        if (op == 2)
+          apply(d, "[{\"op\":\"reorder\",\"id\":\"overlap\",\"index\":0}]");
+        if (op == 3)
+          apply(d, "[{\"op\":\"delete\",\"id\":\"circle\"}]");
+        if (op == 4)
+          g_assert_true(doc_undo(d, FALSE, NULL));
+        if (op == 5)
+          g_assert_true(doc_undo(d, TRUE, NULL));
+        if (op == 6)
+          g_assert_true(doc_undo(d, FALSE, NULL));
+        if (op == 7) {
+          g_hash_table_add(hidden, "box");
+          g_hash_table_add(hidden, "edge");
+        }
+        if (op == 8)
+          g_hash_table_remove_all(hidden);
+        if (op == 9) {
+          px -= 512.5;
+          py -= 211.25;
+        }
+        if (op == 10)
+          apply(d, "[{\"op\":\"create\",\"shape\":{\"id\":\"spawn\",\"type\":"
+                   "\"rectangle\",\"x\":200,\"y\":50,\"w\":120,\"h\":90,"
+                   "\"fill\":\"#83baff\"}}]");
+        if (op == 11)
+          apply(d, "[{\"op\":\"delete\",\"id\":\"spawn\"}]");
+        if (op == 12)
+          apply(d, "[{\"op\":\"update\",\"id\":\"overlap\",\"changes\":{"
+                   "\"label\":\"A changed label\",\"font_size\":22}}]");
+        raster_compare(tiles, reference, d, hidden, zoom, px, py, scale, FALSE);
+      }
+    }
+  d->generation++;
+  raster_compare(tiles, reference, d, hidden, 1, 100.33, 80.125, 2, FALSE);
+  g_hash_table_unref(hidden);
+  scene_cache_free(reference);
+  scene_cache_free(tiles);
+  doc_free(d);
+}
+static void raster_budget(void) {
+  Doc *d = doc_new("Raster budget");
+  SceneCache *cache = scene_cache_new();
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 512, 512);
+  for (int i = 0; i < 80; i++) {
+    cairo_t *c = cairo_create(surface);
+    scene_cache_paint(cache, c, d, NULL, 1, -1024 * i, 0, 512, 512, FALSE,
+                      FALSE);
+    cairo_destroy(c);
+    g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
+  }
+  g_assert_cmpuint(scene_cache_bytes(cache), >, 126u * 1024 * 1024);
+  d->generation++;
+  cairo_t *c = cairo_create(surface);
+  scene_cache_paint(cache, c, d, NULL, 1, 0, 0, 512, 512, FALSE, FALSE);
+  cairo_destroy(c);
+  g_assert_cmpuint(scene_cache_bytes(cache), <, 5u * 1024 * 1024);
+  for (int i = 0; i < 100 && scene_cache_warm(cache, d); i++)
+    g_assert_cmpint(i, <, 99);
+  g_assert_false(scene_cache_warm(cache, d));
+  scene_cache_free(cache);
+  cairo_surface_destroy(surface);
+  doc_free(d);
+}
+
+static void raster_zoom_grid(void) {
+  Doc *d = doc_new("Zoom fallback");
+  apply(d, "[{\"op\":\"create\",\"shape\":{\"id\":\"near\",\"type\":"
+           "\"rectangle\",\"x\":100,\"y\":100,\"w\":200,\"h\":100,\"fill\":\"#"
+           "ff0000\",\"fill_opacity\":1}},{\"op\":\"create\",\"shape\":{\"id\":"
+           "\"far\",\"type\":\"rectangle\",\"x\":2500,\"y\":100,\"w\":200,"
+           "\"h\":100,\"fill\":\"#0000ff\",\"fill_opacity\":1}}]");
+  SceneCache *cache = scene_cache_new(), *reference = scene_cache_new();
+  cairo_surface_t *image =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 500);
+  cairo_t *c = cairo_create(image);
+  scene_cache_paint(cache, c, d, NULL, 1, 0, 0, 800, 500, FALSE, TRUE);
+  cairo_destroy(c);
+  c = cairo_create(image);
+  scene_cache_paint(cache, c, d, NULL, .1, 0, 0, 800, 500, TRUE, TRUE);
+  cairo_destroy(c);
+  cairo_surface_flush(image);
+  guint32 *pixels = (guint32 *)cairo_image_surface_get_data(image);
+  int stride = cairo_image_surface_get_stride(image) / 4;
+  g_assert_cmphex(pixels[15 * stride + 20] & 0xffffff, ==, 0xff0000);
+  g_assert_cmphex(pixels[15 * stride + 260] & 0xffffff, ==, 0x0000ff);
+  /* A settled zoom drops the preview and matches the vector path again. */
+  raster_compare(cache, reference, d, NULL, .1, 0, 0, 1, FALSE);
+  raster_compare(cache, reference, d, NULL, .43383773466456316, 7.25, 8.5, 2,
+                 TRUE);
+  /* Grid toggling must invalidate opaque canvas tiles without editing data. */
+  guint64 revision = d->rev;
+  c = cairo_create(image);
+  scene_cache_paint(cache, c, d, NULL, 1, 7.25, 8.5, 800, 500, FALSE, TRUE);
+  cairo_destroy(c);
+  c = cairo_create(image);
+  scene_cache_paint(cache, c, d, NULL, 1, 7.25, 8.5, 800, 500, FALSE, FALSE);
+  cairo_destroy(c);
+  cairo_surface_flush(image);
+  pixels = (guint32 *)cairo_image_surface_get_data(image);
+  g_assert_cmphex(pixels[8 * stride + 7] & 0xffffff, ==, 0x191e26);
+  g_assert_cmpuint(d->rev, ==, revision);
+  scene_cache_free(cache);
+  scene_cache_free(reference);
+  cairo_surface_destroy(image);
+  doc_free(d);
+}
+static void grid_alignment(void) {
+  const double zooms[] = {.1, .43383773466456316, 1, 2};
+  for (guint z = 0; z < G_N_ELEMENTS(zooms); z++)
+    for (int scale = 1; scale <= 2; scale++) {
+      double step = 24 * zooms[z], px = -37.25, py = 21.125;
+      while (step < 12)
+        step *= 2;
+      while (step > 60)
+        step /= 2;
+      cairo_surface_t *image = cairo_image_surface_create(
+          CAIRO_FORMAT_ARGB32, 1536 * scale, 864 * scale);
+      cairo_surface_set_device_scale(image, scale, scale);
+      cairo_t *c = cairo_create(image);
+      draw_grid(c, 1536, 864, zooms[z], px, py);
+      cairo_destroy(c);
+      cairo_surface_flush(image);
+      guint32 *pixels = (guint32 *)cairo_image_surface_get_data(image);
+      int stride = cairo_image_surface_get_stride(image) / 4;
+      for (double y = fmod(py, step) + step; y < 862; y += step)
+        for (double x = fmod(px, step) + step; x < 1534; x += step) {
+          int alpha = 0;
+          for (int yy = (int)(y * scale) - 1; yy <= (int)(y * scale) + 1; yy++)
+            for (int xx = (int)(x * scale) - 1; xx <= (int)(x * scale) + 1;
+                 xx++)
+              alpha += pixels[yy * stride + xx] >> 24;
+          g_assert_cmpint(alpha, >, 0);
+        }
+      cairo_surface_destroy(image);
+    }
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/render/raster-invalidation", raster_invalidation);
+  g_test_add_func("/render/raster-budget", raster_budget);
+  g_test_add_func("/render/raster-zoom-grid", raster_zoom_grid);
+  g_test_add_func("/render/grid-alignment", grid_alignment);
   g_test_add_func("/model/atomic", atomic);
   g_test_add_func("/model/revisions", revisions);
   g_test_add_func("/model/undo", undo);

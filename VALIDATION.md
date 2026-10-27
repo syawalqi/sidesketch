@@ -1,4 +1,90 @@
-# Validation — 2026-10-27: large-canvas rendering and editing
+# Validation — 2026-10-28: fullscreen canvas and toolbar visibility
+
+The interactive canvas now retains 512 × 512 physical-pixel tiles with two-pixel
+gutters, an LRU eviction policy, and a maximum **128 MiB raster-buffer budget**
+(including the grid pattern). Tiles include the background and dot grid so warm
+navigation copies painted pixels. Old and new visual bounds invalidate affected
+tiles after edits, insertion/deletion, reordering, undo/redo, connector changes,
+and drag visibility changes. Document identity, rendering scale, and settled
+zoom/phase changes reset the tile cache. Failed tile allocation falls back to
+vector rendering. Exports keep their existing vector/strip rendering.
+
+Rapid zooming reprojects the cached image uniformly, then paints sharply after
+100 ms without view input. Newly exposed uncached regions use vector rendering.
+An optional one-tile border is prewarmed in low-priority GTK callbacks with an
+8 ms work budget checked between tiles; callbacks stop when finished or during
+interaction. A single cold tile may exceed that budget. Idle rendering is event
+driven. Text layout and hit geometry remain in document coordinates.
+
+The top-right button and Ctrl+\ toggle the toolbar without changing the drawing,
+tool, selection, zoom, or pan. Visibility persists in the optional application
+setting `toolbar_hidden`, defaulting to false. The toggle remains available when
+collapsed and in fullscreen; narrow layouts move Export into the file menu.
+No document format, public bridge/MCP schema, or library dependency changed.
+
+## Measurements
+
+Benchmarks edit only temporary copies of the real 7,403-object drawing. The
+headless matrix covers 764 × 751 and 1536 × 864 logical canvases, rendering scales
+1×/2×, and zoom 0.1/0.433838. P95 uses 40 pan frames and 48 zoom frames anchored
+at the viewport center. The comparison retains the same vector batches; the new
+repeating grid pattern is used in both modes, so it does not claim the additional
+grid improvement over the earlier per-dot implementation.
+
+| Fullscreen workload | Vector path | Raster path |
+|---|---:|---:|
+| Overview pan, 1× | 44 ms | 4.3 ms |
+| Closer pan, 1× | 15 ms | 4.4 ms |
+| Overview pan, 2× | 99 ms | 9.5 ms |
+| Closer pan, 2× | 40 ms | 10.1 ms |
+| Overview zoom, 2× | 185 ms | 12.1 ms |
+| Closer zoom, 2× | 59 ms | 12.4 ms |
+
+At 2× fullscreen scale, warm pan frames use about 9 ms of process CPU time and
+55–64 MiB of raster buffers in this workload. Initial rendering is still roughly
+150–380 ms; first serialization is about 148 ms and warmed serialization about
+3 ms. These cold costs are reported separately from warm interaction latency.
+
+The native benchmark exercises the actual UI drawing and motion handlers at
+fullscreen, with a 184-object moving group and twelve alternating transactions
+per cycle. Three fullscreen cycles measured roughly 7–9 ms pan, 15–20 ms drag,
+and 19–24 ms transaction p95. RSS settled around 230 MiB and PSS around 203 MiB,
+including the benchmark's full-size offscreen image; memory remained stable
+between repeated fullscreen cycles. A settled ten-second idle sample used
+0.02% of one CPU core, with zero canvas redraws and no pending save or prewarm
+work. Idle sampling excludes screenshots and the initial cache fill. These are measurements on this machine and
+this drawing, rather than a general memory ceiling or frame-rate guarantee.
+
+## Checks and reproduction
+
+- 31 core checks, native UI at default/2× scale, 19 integration tests, and 13 MCP
+  tests pass. Address/undefined-behavior suites pass; model and headless tile/grid
+  checks also pass leak detection.
+- Raster checks cover seams and fractional phases, both rendering scales,
+  transparency, changed text, connectors, create/delete/reorder, undo/redo,
+  drag-hidden objects, document generation, grid toggle/alignment, zoom-preview
+  fallback, settled pixels, LRU eviction, budget enforcement, and prewarm completion.
+- UI checks cover visible/hidden startup, persisted settings, button/shortcut
+  operation, popover closure, compact sizing, and preservation of drawing state.
+- The test-window helper now uses the supported floating toggle with an exact
+  PID/address check. It changes only temporary test windows and installs no rules.
+
+```sh
+make check
+SIDESKETCH_TEST_TOOLBAR_HIDDEN=1 GDK_SCALE=2 make test-ui
+make check-sanitize
+make build/test-fullscreen build/test-fullscreen-ui
+build/test-fullscreen DRAWING
+python3 tests/fullscreen_ui.py DRAWING --output build/fullscreen-ui.json
+```
+
+Local measurements and logs are `build/fullscreen-*.json[l]` and
+`build/fullscreen-*.log`; build artifacts and private drawings are untracked.
+Earlier validation below describes the previous release and its earlier budgets.
+
+---
+
+# Historical validation — 2026-10-27: large-canvas rendering and editing
 
 The editor now keeps runtime visual bounds, object/group indexes, a spatial grid,
 and ordered Cairo vector recordings in batches of at most 256 objects. It skips

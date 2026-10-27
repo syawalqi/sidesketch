@@ -158,7 +158,8 @@ and revisions for stream clients.
 with `text_width`, `text_height`, `effective_font_size`, `overflow`,
 `ellipsized: false`, effective `text_color`, `line_height`, and `fill_opacity`.
 Facts are calculated on request with the same Pango layout as the renderer.
-The native editor retains runtime bounds and vector drawing batches; fact requests
+The native editor retains runtime bounds, vector drawing batches, and bounded
+interactive raster tiles; fact requests
 do not retain a separate whole-document metric cache or screenshot loop. Colors refer to the
 default dark canvas; export themes can change automatic contrast.
 
@@ -241,8 +242,9 @@ largest strip is 4 MiB, with small row/compression buffers, rather than a full
 vector. `render` always produces PNG, capped at one megapixel, and returns a
 `path` to a private 0600 file next to the session socket. Each session has one
 preview path: another render replaces it, document switching removes it, and
-normal shutdown removes it. There is no retained bitmap cache, permanent render
-loop, or preview helper process. Startup removes old, owned socket/preview pairs
+normal shutdown removes it. Bridge previews have no retained bitmap cache,
+permanent render loop, or preview helper process. The interactive canvas has a
+separate bounded tile cache; it is not used for preview/export rendering. Startup removes old, owned socket/preview pairs
 only after a refused connection; active and recently created sockets are kept.
 
 `highlight` outlines one object for three seconds without changing the human

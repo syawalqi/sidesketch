@@ -533,16 +533,48 @@ void draw_document(cairo_t *c, Doc *d) {
     draw_shape(c, d, s);
   }
 }
-void draw_grid(cairo_t *c, int w, int h, double zoom, double px, double py) {
+cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period) {
   double step = 24 * zoom;
   while (step < 12)
     step *= 2;
   while (step > 60)
     step /= 2;
-  cairo_set_source_rgba(c, .52, .6, .7, .16);
-  for (double y = fmod(py, step); y < h; y += step)
-    for (double x = fmod(px, step); x < w; x += step) {
-      cairo_arc(c, x, y, .7, 0, 2 * G_PI);
-      cairo_fill(c);
-    }
+  *period = step;
+  int pixels = CLAMP((int)ceil(step * scale), 1, 512);
+  cairo_surface_t *tile =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixels, pixels);
+  cairo_t *dot = cairo_create(tile);
+  cairo_scale(dot, pixels / step, pixels / step);
+  cairo_set_source_rgba(dot, .52, .6, .7, .16);
+  cairo_arc(dot, step / 2, step / 2, .7, 0, 2 * G_PI);
+  cairo_fill(dot);
+  cairo_destroy(dot);
+  cairo_pattern_t *pattern = cairo_pattern_create_for_surface(tile);
+  cairo_pattern_set_extend(pattern, CAIRO_EXTEND_REPEAT);
+  cairo_pattern_set_filter(pattern, CAIRO_FILTER_BILINEAR);
+  cairo_surface_destroy(tile);
+  return pattern;
+}
+void grid_pattern_paint(cairo_t *c, cairo_pattern_t *pattern, double period,
+                        int w, int h, double px, double py) {
+  cairo_surface_t *tile;
+  cairo_pattern_get_surface(pattern, &tile);
+  double pixels = cairo_image_surface_get_width(tile), ratio = pixels / period;
+  cairo_matrix_t matrix;
+  cairo_matrix_init(&matrix, ratio, 0, 0, ratio,
+                    pixels / 2 - fmod(px, period) * ratio,
+                    pixels / 2 - fmod(py, period) * ratio);
+  cairo_pattern_set_matrix(pattern, &matrix);
+  cairo_save(c);
+  cairo_set_source(c, pattern);
+  cairo_rectangle(c, 0, 0, w, h);
+  cairo_fill(c);
+  cairo_restore(c);
+}
+void draw_grid(cairo_t *c, int w, int h, double zoom, double px, double py) {
+  double sx, sy, step;
+  cairo_surface_get_device_scale(cairo_get_target(c), &sx, &sy);
+  cairo_pattern_t *pattern = grid_pattern_new(zoom, MAX(sx, sy), &step);
+  grid_pattern_paint(c, pattern, step, w, h, px, py);
+  cairo_pattern_destroy(pattern);
 }
