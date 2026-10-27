@@ -583,7 +583,7 @@ static void scaled_export_text(void) {
        *path = g_build_filename(directory, "text.png", NULL);
   double x, y, w, h;
   doc_bounds(d, &x, &y, &w, &h);
-  for (int mode = 0; mode < 3; mode++) {
+  for (int mode = 0; mode < 5; mode++) {
     ExportOptions o = {.format = "png",
                        .background = "transparent",
                        .scale = mode ? 2 : 1,
@@ -1061,7 +1061,11 @@ static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
         scene_cache_grid(reference, c, 800, 500, zoom, px, py);
       cairo_translate(c, px, py);
       cairo_scale(c, zoom, zoom);
-      scene_cache_draw(reference, c, d, hidden);
+      for (guint i = 0; i < d->shapes->len; i++) {
+        Shape *shape = g_ptr_array_index(d->shapes, i);
+        if (!hidden || !g_hash_table_contains(hidden, shape->id))
+          draw_shape(c, d, shape);
+      }
     }
     cairo_destroy(c);
     cairo_surface_flush(surfaces[mode]);
@@ -1188,6 +1192,18 @@ static void raster_zoom_grid(void) {
   int stride = cairo_image_surface_get_stride(image) / 4;
   g_assert_cmphex(pixels[15 * stride + 20] & 0xffffff, ==, 0xff0000);
   g_assert_cmphex(pixels[15 * stride + 260] & 0xffffff, ==, 0x0000ff);
+  /* Large jumps use a bounded direct fallback rather than thousands of cells.
+   */
+  c = cairo_create(image);
+  scene_cache_paint(cache, c, d, NULL, 8, 0, 0, 800, 500, FALSE, TRUE);
+  cairo_destroy(c);
+  c = cairo_create(image);
+  scene_cache_paint(cache, c, d, NULL, .1, 0, 0, 800, 500, TRUE, TRUE);
+  cairo_destroy(c);
+  cairo_surface_flush(image);
+  pixels = (guint32 *)cairo_image_surface_get_data(image);
+  g_assert_cmphex(pixels[15 * stride + 20] & 0xffffff, ==, 0xff0000);
+  g_assert_cmphex(pixels[15 * stride + 260] & 0xffffff, ==, 0x0000ff);
   /* A settled zoom drops the preview and matches the vector path again. */
   raster_compare(cache, reference, d, NULL, .1, 0, 0, 1, FALSE);
   raster_compare(cache, reference, d, NULL, .43383773466456316, 7.25, 8.5, 2,
@@ -1239,8 +1255,149 @@ static void grid_alignment(void) {
       cairo_surface_destroy(image);
     }
 }
+
+static void embedded_label_position(void) {
+  const double zooms[] = {.43383773466456316, .633333333333, 1, 1.731};
+  for (int sign = -1; sign <= 1; sign += 2)
+    for (int scale = 1; scale <= 2; scale++)
+      for (guint z = 0; z < G_N_ELEMENTS(zooms); z++) {
+        Doc *d = doc_new("Embedded label position");
+        Shape *s = shape_new("rounded", sign * 9699.333333333334, sign * 5660.,
+                             211.33333333333334, 44);
+        g_free(s->font);
+        s->font = g_strdup("Liberation Sans");
+        g_free(s->label);
+        s->label = g_strdup("Tambah");
+        g_free(s->fill);
+        s->fill = g_strdup("#0047ab");
+        g_free(s->stroke);
+        s->stroke = g_strdup("#0047ab");
+        g_free(s->text_color);
+        s->text_color = g_strdup("#ffffff");
+        s->font_size = 10.5;
+        s->padding = 8;
+        s->bold = TRUE;
+        s->fill_opacity = 1;
+        g_ptr_array_add(d->shapes, s);
+        double zoom = zooms[z], px = 170.375 - s->x * zoom,
+               py = 80.125 - s->y * zoom;
+        SceneCache *cache = scene_cache_new();
+        double offsets[5][4];
+        for (int mode = 0; mode < 5; mode++) {
+          cairo_surface_t *image = cairo_image_surface_create(
+              CAIRO_FORMAT_ARGB32, 800 * scale, 400 * scale);
+          cairo_surface_set_device_scale(image, scale, scale);
+          cairo_t *c = cairo_create(image);
+          cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
+          cairo_paint(c);
+          /* Match the native widget's incoming translation as well as pan. */
+          cairo_translate(c, 20, 38);
+          if (mode == 0) {
+            cairo_translate(c, px, py);
+            cairo_scale(c, zoom, zoom);
+            draw_document(c, d);
+          } else if (mode >= 3) {
+            cairo_translate(c, px, py);
+            cairo_scale(c, zoom, zoom);
+            double dx = mode == 4 ? 9 / (zoom * scale) : 0,
+                   dy = mode == 4 ? -7 / (zoom * scale) : 0;
+            g_assert_true(
+                scene_cache_drag(cache, c, d, d->shapes, zoom, dx, dy));
+            g_assert_cmpuint(scene_cache_drag_bytes(cache), >, 0);
+            g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
+          } else {
+            if (mode == 2) {
+              scene_cache_paint(cache, c, d, NULL, zoom * 1.3, px, py, 760, 350,
+                                FALSE, FALSE);
+              scene_cache_paint(cache, c, d, NULL, zoom, px, py, 760, 350, TRUE,
+                                FALSE);
+            }
+            scene_cache_paint(cache, c, d, NULL, zoom, px, py, 760, 350, FALSE,
+                              FALSE);
+          }
+          cairo_destroy(c);
+          cairo_surface_flush(image);
+          guint32 *pixels = (guint32 *)cairo_image_surface_get_data(image);
+          int stride = cairo_image_surface_get_stride(image) / 4;
+          int bx0 = G_MAXINT, by0 = G_MAXINT, bx1 = -1, by1 = -1;
+          int tx0 = G_MAXINT, ty0 = G_MAXINT, tx1 = -1, ty1 = -1;
+          for (int y = 0; y < 400 * scale; y++)
+            for (int x = 0; x < 800 * scale; x++) {
+              guint32 rgb = pixels[y * stride + x] & 0xffffff;
+              if (rgb == 0x0047ab) {
+                bx0 = MIN(bx0, x);
+                by0 = MIN(by0, y);
+                bx1 = MAX(bx1, x);
+                by1 = MAX(by1, y);
+              }
+              if (((rgb >> 16) & 255) > 64 && ((rgb >> 8) & 255) > 100 &&
+                  (rgb & 255) > 190) {
+                tx0 = MIN(tx0, x);
+                ty0 = MIN(ty0, y);
+                tx1 = MAX(tx1, x);
+                ty1 = MAX(ty1, y);
+              }
+            }
+          g_assert_cmpint(bx1, >, bx0);
+          g_assert_cmpint(tx1, >, tx0);
+          offsets[mode][0] = (tx0 + tx1 - bx0 - bx1) / 2.;
+          offsets[mode][1] = (ty0 + ty1 - by0 - by1) / 2.;
+          offsets[mode][2] = (bx0 + bx1) / 2.;
+          offsets[mode][3] = (by0 + by1) / 2.;
+          if (mode == 4) {
+            offsets[mode][2] -= 9;
+            offsets[mode][3] += 7;
+          }
+          if (mode) {
+            g_test_message("label origin=%d scale=%d zoom=%g mode=%d "
+                           "offset=%g,%g ref=%g,%g",
+                           sign, scale, zoom, mode, offsets[mode][0],
+                           offsets[mode][1], offsets[0][0], offsets[0][1]);
+            for (int k = 0; k < 4; k++)
+              g_assert_cmpfloat_with_epsilon(offsets[mode][k], offsets[0][k],
+                                             1.);
+          }
+          cairo_surface_destroy(image);
+        }
+        scene_cache_end_drag(cache);
+        g_assert_cmpuint(scene_cache_drag_bytes(cache), ==, 0);
+        scene_cache_free(cache);
+        doc_free(d);
+      }
+}
+static void oversized_drag_fallback(void) {
+  Doc *d = doc_new("Oversized translated selection");
+  Shape *shape = shape_new("rectangle", -1000, -1000, 40000, 40000);
+  g_free(shape->fill);
+  shape->fill = g_strdup("#0047ab");
+  shape->fill_opacity = 1;
+  g_ptr_array_add(d->shapes, shape);
+  SceneCache *cache = scene_cache_new();
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 640, 480);
+  cairo_t *c = cairo_create(surface);
+  GHashTable *hidden = g_hash_table_new(g_str_hash, g_str_equal);
+  g_hash_table_add(hidden, shape->id);
+  scene_cache_paint(cache, c, d, hidden, 1, 0, 0, 640, 480, FALSE, FALSE);
+  gsize before = scene_cache_bytes(cache);
+  g_assert_true(scene_cache_drag(cache, c, d, d->shapes, 1, 0, 0));
+  g_assert_cmpuint(scene_cache_drag_bytes(cache), ==, 0);
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, before);
+  cairo_destroy(c);
+  cairo_surface_flush(surface);
+  guint32 *pixels = (guint32 *)cairo_image_surface_get_data(surface);
+  int stride = cairo_image_surface_get_stride(surface) / 4;
+  g_assert_cmphex(pixels[240 * stride + 320] & 0xffffff, ==, 0x0047ab);
+  scene_cache_end_drag(cache);
+  g_hash_table_unref(hidden);
+  cairo_surface_destroy(surface);
+  scene_cache_free(cache);
+  doc_free(d);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/render/embedded-label-position", embedded_label_position);
+  g_test_add_func("/render/oversized-drag-fallback", oversized_drag_fallback);
   g_test_add_func("/render/raster-invalidation", raster_invalidation);
   g_test_add_func("/render/raster-budget", raster_budget);
   g_test_add_func("/render/raster-zoom-grid", raster_zoom_grid);

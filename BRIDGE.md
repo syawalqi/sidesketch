@@ -158,9 +158,9 @@ and revisions for stream clients.
 with `text_width`, `text_height`, `effective_font_size`, `overflow`,
 `ellipsized: false`, effective `text_color`, `line_height`, and `fill_opacity`.
 Facts are calculated on request with the same Pango layout as the renderer.
-The native editor retains runtime bounds, vector drawing batches, and bounded
-interactive raster tiles; fact requests
-do not retain a separate whole-document metric cache or screenshot loop. Colors refer to the
+The native editor retains runtime bounds and bounded interactive raster tiles;
+shapes and labels share a direct drawing transform. Fact requests do not retain
+a separate whole-document metric cache or screenshot loop. Colors refer to the
 default dark canvas; export themes can change automatic contrast.
 
 ### Styling and search

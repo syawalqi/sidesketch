@@ -1,8 +1,8 @@
 #include "ld.h"
 #include <string.h>
 
-/* Runtime-only geometry, vector batches, and bounded interactive raster tiles.
- * Text layout always uses document coordinates. Exports use the vector path. */
+/* Runtime-only geometry and bounded raster tiles. Shapes and text are painted
+ * together at their destination transform, without recording-surface replay. */
 #define TILE 512
 #define GUTTER 2
 #define RASTER_LIMIT                                                           \
@@ -15,22 +15,15 @@ typedef struct {
 typedef struct {
   char *id;
   Shape *shape, *from, *to;
-  guint64 rev, from_rev, to_rev, stamp, seen;
+  guint64 rev, from_rev, to_rev, seen;
   guint order;
   double x, y, w, h;
 } Entry;
-typedef struct {
-  GPtrArray *members;
-  GArray *stamps;
-  cairo_surface_t *record;
-  gboolean reused;
-  double x, y, w, h;
-} Chunk;
 struct SceneCache {
   Doc *doc;
   char *document;
   guint64 revision, generation, serial;
-  GPtrArray *array, *ordered, *chunks, *large;
+  GPtrArray *array, *ordered, *large;
   GHashTable *entries, *cells, *hidden;
   guint count;
   GHashTable *tiles;
@@ -42,6 +35,12 @@ struct SceneCache {
   gboolean warming, raster_grid;
   cairo_pattern_t *grid;
   double grid_zoom, grid_scale, grid_period;
+  cairo_surface_t *drag_image;
+  GPtrArray *drag_token;
+  GHashTable *drag_members;
+  gsize drag_bytes;
+  guint64 drag_revision, drag_generation;
+  double drag_zoom, drag_scale, drag_x, drag_y, drag_dx, drag_dy;
 };
 static void tile_free(Tile *t) {
   cairo_surface_destroy(t->image);
@@ -76,13 +75,6 @@ static void entry_free(Entry *e) {
   g_free(e->id);
   g_free(e);
 }
-static void chunk_free(Chunk *c) {
-  if (c->record)
-    cairo_surface_destroy(c->record);
-  g_ptr_array_unref(c->members);
-  g_array_unref(c->stamps);
-  g_free(c);
-}
 SceneCache *scene_cache_new(void) {
   SceneCache *c = g_new0(SceneCache, 1);
   c->entries = g_hash_table_new_full(g_str_hash, g_str_equal, NULL,
@@ -91,7 +83,6 @@ SceneCache *scene_cache_new(void) {
                                    (GDestroyNotify)g_ptr_array_unref);
   c->hidden = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   c->ordered = g_ptr_array_new();
-  c->chunks = g_ptr_array_new_with_free_func((GDestroyNotify)chunk_free);
   c->large = g_ptr_array_new();
   c->tiles = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
                                    (GDestroyNotify)tile_free);
@@ -100,7 +91,7 @@ SceneCache *scene_cache_new(void) {
 void scene_cache_free(SceneCache *c) {
   if (!c)
     return;
-  g_ptr_array_unref(c->chunks);
+  scene_cache_end_drag(c);
   g_ptr_array_unref(c->ordered);
   g_ptr_array_unref(c->large);
   g_hash_table_unref(c->entries);
@@ -139,25 +130,6 @@ static void grid_add(SceneCache *c, Entry *e) {
       g_ptr_array_add(bucket, e);
     }
 }
-static void chunk_bounds(Chunk *chunk) {
-  double right = 0, bottom = 0;
-  for (guint i = 0; i < chunk->members->len; i++) {
-    Entry *e = g_ptr_array_index(chunk->members, i);
-    if (!i) {
-      chunk->x = e->x;
-      chunk->y = e->y;
-      right = e->x + e->w;
-      bottom = e->y + e->h;
-    } else {
-      chunk->x = MIN(chunk->x, e->x);
-      chunk->y = MIN(chunk->y, e->y);
-      right = MAX(right, e->x + e->w);
-      bottom = MAX(bottom, e->y + e->h);
-    }
-  }
-  chunk->w = right - chunk->x;
-  chunk->h = bottom - chunk->y;
-}
 static void sync_scene(SceneCache *c, Doc *d) {
   gboolean reset = c->doc != d || g_strcmp0(c->document, d->id) ||
                    c->generation != d->generation;
@@ -166,7 +138,7 @@ static void sync_scene(SceneCache *c, Doc *d) {
     return;
   if (reset) {
     clear_tiles(c);
-    g_ptr_array_set_size(c->chunks, 0);
+    scene_cache_end_drag(c);
     g_hash_table_remove_all(c->entries);
     g_free(c->document);
     c->document = g_strdup(d->id);
@@ -199,7 +171,6 @@ static void sync_scene(SceneCache *c, Doc *d) {
       e->y -= margin;
       e->w += 2 * margin;
       e->h += 2 * margin;
-      e->stamp = c->serial;
     }
     if (changed)
       invalidate(c, e);
@@ -213,54 +184,6 @@ static void sync_scene(SceneCache *c, Doc *d) {
     e->seen = c->serial;
     g_ptr_array_add(c->ordered, e);
   }
-  /* Preserve unaffected runs across insertion/deletion instead of shifting all
-   * subsequent 256-object batch boundaries. Entries outlive old chunk teardown.
-   */
-  GHashTable *starts = g_hash_table_new(g_str_hash, g_str_equal);
-  for (guint i = 0; i < c->chunks->len; i++) {
-    Chunk *chunk = g_ptr_array_index(c->chunks, i);
-    chunk->reused = FALSE;
-    g_hash_table_insert(
-        starts, ((Entry *)g_ptr_array_index(chunk->members, 0))->id, chunk);
-  }
-  GPtrArray *next = g_ptr_array_new_with_free_func((GDestroyNotify)chunk_free);
-  for (guint i = 0; i < c->ordered->len;) {
-    Entry *first = g_ptr_array_index(c->ordered, i);
-    Chunk *old = g_hash_table_lookup(starts, first->id);
-    gboolean reuse = old && i + old->members->len <= c->ordered->len;
-    for (guint j = 0; reuse && j < old->members->len; j++) {
-      Entry *e = g_ptr_array_index(c->ordered, i + j);
-      reuse = e == g_ptr_array_index(old->members, j) &&
-              e->stamp == g_array_index(old->stamps, guint64, j);
-    }
-    if (reuse) {
-      old->reused = TRUE;
-      g_ptr_array_add(next, old);
-      i += old->members->len;
-      continue;
-    }
-    Chunk *chunk = g_new0(Chunk, 1);
-    chunk->members = g_ptr_array_new();
-    chunk->stamps = g_array_new(FALSE, FALSE, sizeof(guint64));
-    do {
-      Entry *e = g_ptr_array_index(c->ordered, i++);
-      g_ptr_array_add(chunk->members, e);
-      g_array_append_val(chunk->stamps, e->stamp);
-    } while (i < c->ordered->len && chunk->members->len < 256 &&
-             !g_hash_table_contains(
-                 starts, ((Entry *)g_ptr_array_index(c->ordered, i))->id));
-    chunk_bounds(chunk);
-    g_ptr_array_add(next, chunk);
-  }
-  g_hash_table_unref(starts);
-  for (guint i = 0; i < c->chunks->len; i++) {
-    Chunk *chunk = g_ptr_array_index(c->chunks, i);
-    if (!chunk->reused)
-      chunk_free(chunk);
-  }
-  g_ptr_array_set_free_func(c->chunks, NULL);
-  g_ptr_array_unref(c->chunks);
-  c->chunks = next;
   GHashTableIter iter;
   gpointer value;
   g_hash_table_iter_init(&iter, c->entries);
@@ -316,18 +239,11 @@ GPtrArray *scene_cache_query(SceneCache *c, Doc *d, double x, double y,
 }
 static void prepare(SceneCache *c, Doc *d, GHashTable *hidden) {
   sync_scene(c, d);
-  for (guint i = 0; i < c->chunks->len; i++) {
-    Chunk *chunk = g_ptr_array_index(c->chunks, i);
-    for (guint j = 0; j < chunk->members->len; j++) {
-      Entry *e = g_ptr_array_index(chunk->members, j);
-      if (g_hash_table_contains(c->hidden, e->id) !=
-          (hidden && g_hash_table_contains(hidden, e->id))) {
-        if (chunk->record)
-          cairo_surface_destroy(chunk->record);
-        chunk->record = NULL;
-        invalidate(c, e);
-      }
-    }
+  for (guint i = 0; i < c->ordered->len; i++) {
+    Entry *e = g_ptr_array_index(c->ordered, i);
+    if (g_hash_table_contains(c->hidden, e->id) !=
+        (hidden && g_hash_table_contains(hidden, e->id)))
+      invalidate(c, e);
   }
   g_hash_table_remove_all(c->hidden);
   if (hidden) {
@@ -338,47 +254,30 @@ static void prepare(SceneCache *c, Doc *d, GHashTable *hidden) {
       g_hash_table_add(c->hidden, g_strdup(id));
   }
 }
-static void vectors(SceneCache *c, cairo_t *cr, Doc *d) {
+static void direct_shapes(SceneCache *c, cairo_t *cr, Doc *d) {
   double x, y, right, bottom;
   cairo_clip_extents(cr, &x, &y, &right, &bottom);
-  for (guint i = 0; i < c->chunks->len; i++) {
-    Chunk *chunk = g_ptr_array_index(c->chunks, i);
-    if (!intersects(chunk->x, chunk->y, chunk->w, chunk->h, x, y, right - x,
-                    bottom - y))
-      continue;
-    if (!chunk->record) {
-      chunk->record =
-          cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
-      cairo_t *record = cairo_create(chunk->record);
-      render_background(record, "#191e26");
-      for (guint j = 0; j < chunk->members->len; j++) {
-        Entry *e = g_ptr_array_index(chunk->members, j);
-        if (!g_hash_table_contains(c->hidden, e->id))
-          draw_shape(record, d, e->shape);
-      }
-      cairo_destroy(record);
-    }
-    cairo_save(cr);
-    cairo_set_source_surface(cr, chunk->record, 0, 0);
-    cairo_paint(cr);
-    cairo_restore(cr);
+  if (right <= x || bottom <= y)
+    return;
+  GPtrArray *visible = scene_cache_query(c, d, x, y, right - x, bottom - y);
+  for (guint i = 0; i < visible->len; i++) {
+    Shape *shape = g_ptr_array_index(visible, i);
+    if (!g_hash_table_contains(c->hidden, shape->id))
+      draw_shape(cr, d, shape);
   }
+  g_ptr_array_unref(visible);
 }
 void scene_cache_draw(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden) {
   prepare(c, d, hidden);
-  vectors(c, cr, d);
+  render_layout_cache_begin();
+  direct_shapes(c, cr, d);
+  render_layout_cache_end();
 }
 
-static void grid_prepare(SceneCache *c, double zoom, double scale);
-static Tile *get_tile(SceneCache *c, Doc *d, int x, int y) {
-  gint64 key = cell_key(x, y);
-  Tile *t = g_hash_table_lookup(c->tiles, &key);
-  if (t) {
-    t->used = ++c->clock;
-    return t;
-  }
-  const gsize bytes = (TILE + 2 * GUTTER) * (TILE + 2 * GUTTER) * 4;
-  while (c->bytes + bytes > RASTER_LIMIT) {
+static gboolean make_room(SceneCache *c, gsize bytes) {
+  if (bytes > RASTER_LIMIT - c->drag_bytes)
+    return FALSE;
+  while (c->bytes + c->drag_bytes + bytes > RASTER_LIMIT) {
     GHashTableIter it;
     gpointer value, oldest_key = NULL, owned;
     Tile *oldest = NULL;
@@ -391,10 +290,24 @@ static Tile *get_tile(SceneCache *c, Doc *d, int x, int y) {
       }
     }
     if (!oldest)
-      return NULL;
-    c->bytes -= bytes;
+      return FALSE;
+    c->bytes -= (gsize)cairo_image_surface_get_stride(oldest->image) *
+                cairo_image_surface_get_height(oldest->image);
     g_hash_table_remove(c->tiles, oldest_key);
   }
+  return TRUE;
+}
+static void grid_prepare(SceneCache *c, double zoom, double scale);
+static Tile *get_tile(SceneCache *c, Doc *d, int x, int y) {
+  gint64 key = cell_key(x, y);
+  Tile *t = g_hash_table_lookup(c->tiles, &key);
+  if (t) {
+    t->used = ++c->clock;
+    return t;
+  }
+  const gsize bytes = (TILE + 2 * GUTTER) * (TILE + 2 * GUTTER) * 4;
+  if (!make_room(c, bytes))
+    return NULL;
   t = g_new0(Tile, 1);
   t->x = x;
   t->y = y;
@@ -422,7 +335,7 @@ static Tile *get_tile(SceneCache *c, Doc *d, int x, int y) {
   cairo_translate(cr, GUTTER - x * (double)TILE + c->phase_x,
                   GUTTER - y * (double)TILE + c->phase_y);
   cairo_scale(cr, c->zoom * c->scale, c->zoom * c->scale);
-  vectors(c, cr, d);
+  direct_shapes(c, cr, d);
   cairo_destroy(cr);
   gint64 *owned = g_new(gint64, 1);
   *owned = key;
@@ -449,12 +362,25 @@ static void paint_tile(SceneCache *c, cairo_t *cr, Tile *t, double zoom,
   cairo_paint(cr);
   cairo_restore(cr);
 }
+static void uncached_region(SceneCache *c, cairo_t *cr, Doc *d, double zoom,
+                            double px, double py, int w, int h, gboolean grid) {
+  double x, y, right, bottom;
+  cairo_clip_extents(cr, &x, &y, &right, &bottom);
+  if (right <= x || bottom <= y)
+    return;
+  cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+  cairo_paint(cr);
+  if (grid)
+    scene_cache_grid(c, cr, w, h, zoom, px, py);
+  cairo_translate(cr, px, py);
+  cairo_scale(cr, zoom, zoom);
+  direct_shapes(c, cr, d);
+}
 /* Screen coordinates; the caller keeps selection/presence/drag overlays live.
  */
-void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
-                       double zoom, double px, double py, int w, int h,
-                       gboolean approximate, gboolean grid) {
-  prepare(c, d, hidden);
+static void paint_tiles(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
+                        double zoom, double px, double py, int w, int h,
+                        gboolean approximate, gboolean grid) {
   if (c->raster_grid != grid) {
     clear_tiles(c);
     c->raster_grid = grid;
@@ -464,33 +390,65 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
   double scale = MAX(sx, sy);
   if (!isfinite(scale) || scale <= 0)
     scale = 1;
+  c->view_x = px;
+  c->view_y = py;
+  c->view_w = w;
+  c->view_h = h;
   if (approximate && c->zoom && c->scale == scale &&
       g_hash_table_size(c->tiles) && c->zoom != zoom) {
-    /* Clip the vector fallback to newly exposed areas, then reproject tiles.
-     * The tile interiors are disjoint, so even-odd clipping has no overlaps. */
-    cairo_save(cr);
-    cairo_rectangle(cr, 0, 0, w, h);
     double unit = zoom / c->zoom / c->scale;
+    int x0 = floor((-px / unit + c->phase_x) / TILE),
+        y0 = floor((-py / unit + c->phase_y) / TILE),
+        x1 = floor(((w - px) / unit + c->phase_x) / TILE),
+        y1 = floor(((h - py) / unit + c->phase_y) / TILE);
+    if ((gint64)(x1 - x0 + 1) * (y1 - y0 + 1) <= 256) {
+      /* Query only genuinely missing cells. Cairo's even-odd clip extents can
+       * still cover the whole canvas when all its pixels cancel out; relying
+       * on those extents would lay out every label on otherwise cached frames.
+       */
+      for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+          gint64 key = cell_key(x, y);
+          if (g_hash_table_contains(c->tiles, &key))
+            continue;
+          cairo_save(cr);
+          cairo_rectangle(cr, 0, 0, w, h);
+          cairo_clip(cr);
+          cairo_antialias_t antialias = cairo_get_antialias(cr);
+          cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
+          cairo_rectangle(cr, px + (x * (double)TILE - c->phase_x) * unit,
+                          py + (y * (double)TILE - c->phase_y) * unit,
+                          TILE * unit, TILE * unit);
+          cairo_clip(cr);
+          cairo_set_antialias(cr, antialias);
+          uncached_region(c, cr, d, zoom, px, py, w, h, grid);
+          cairo_restore(cr);
+        }
+    } else {
+      /* A very large zoom jump must not iterate an unbounded tile range. */
+      cairo_save(cr);
+      cairo_rectangle(cr, 0, 0, w, h);
+      GHashTableIter it;
+      gpointer value;
+      g_hash_table_iter_init(&it, c->tiles);
+      while (g_hash_table_iter_next(&it, NULL, &value)) {
+        Tile *t = value;
+        cairo_rectangle(cr, px + (t->x * (double)TILE - c->phase_x) * unit,
+                        py + (t->y * (double)TILE - c->phase_y) * unit,
+                        TILE * unit, TILE * unit);
+      }
+      cairo_antialias_t antialias = cairo_get_antialias(cr);
+      cairo_fill_rule_t fill_rule = cairo_get_fill_rule(cr);
+      cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
+      cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+      cairo_clip(cr);
+      cairo_set_antialias(cr, antialias);
+      cairo_set_fill_rule(cr, fill_rule);
+      uncached_region(c, cr, d, zoom, px, py, w, h, grid);
+      cairo_restore(cr);
+    }
     GHashTableIter it;
     gpointer value;
-    g_hash_table_iter_init(&it, c->tiles);
-    while (g_hash_table_iter_next(&it, NULL, &value)) {
-      Tile *t = value;
-      cairo_rectangle(cr, px + (t->x * (double)TILE - c->phase_x) * unit,
-                      py + (t->y * (double)TILE - c->phase_y) * unit,
-                      TILE * unit, TILE * unit);
-    }
-    cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
-    cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
-    cairo_clip(cr);
-    cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
-    cairo_paint(cr);
-    if (grid)
-      scene_cache_grid(c, cr, w, h, zoom, px, py);
-    cairo_translate(cr, px, py);
-    cairo_scale(cr, zoom, zoom);
-    vectors(c, cr, d);
-    cairo_restore(cr);
     g_hash_table_iter_init(&it, c->tiles);
     while (g_hash_table_iter_next(&it, NULL, &value))
       paint_tile(c, cr, value, zoom, px, py);
@@ -508,10 +466,6 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
     c->phase_x = phase_x;
     c->phase_y = phase_y;
   }
-  c->view_x = px;
-  c->view_y = py;
-  c->view_w = w;
-  c->view_h = h;
   int x0 = floor((-px * scale + c->phase_x) / TILE),
       y0 = floor((-py * scale + c->phase_y) / TILE),
       x1 = floor(((w - px) * scale + c->phase_x) / TILE),
@@ -532,13 +486,21 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
           scene_cache_grid(c, cr, w, h, zoom, px, py);
         cairo_translate(cr, px, py);
         cairo_scale(cr, zoom, zoom);
-        vectors(c, cr, d);
+        direct_shapes(c, cr, d);
         cairo_restore(cr);
       }
     }
   c->warming = TRUE;
 }
-gboolean scene_cache_warm(SceneCache *c, Doc *d) {
+void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
+                       double zoom, double px, double py, int w, int h,
+                       gboolean approximate, gboolean grid) {
+  prepare(c, d, hidden);
+  render_layout_cache_begin();
+  paint_tiles(c, cr, d, hidden, zoom, px, py, w, h, approximate, grid);
+  render_layout_cache_end();
+}
+static gboolean warm_tiles(SceneCache *c, Doc *d) {
   if (!c || !c->warming || c->doc != d || c->revision != d->rev ||
       c->generation != d->generation)
     return FALSE;
@@ -549,7 +511,7 @@ gboolean scene_cache_warm(SceneCache *c, Doc *d) {
   /* Do not churn when the requested ring is larger than the cache budget. */
   if ((guint64)(x1 - x0 + 1) * (y1 - y0 + 1) * (TILE + 2 * GUTTER) *
           (TILE + 2 * GUTTER) * 4 >
-      RASTER_LIMIT)
+      RASTER_LIMIT - c->drag_bytes)
     return c->warming = FALSE;
   gint64 end = g_get_monotonic_time() + 8000;
   for (int y = y0; y <= y1; y++)
@@ -565,10 +527,16 @@ gboolean scene_cache_warm(SceneCache *c, Doc *d) {
   c->warming = FALSE;
   return FALSE;
 }
+gboolean scene_cache_warm(SceneCache *c, Doc *d) {
+  render_layout_cache_begin();
+  gboolean more = warm_tiles(c, d);
+  render_layout_cache_end();
+  return more;
+}
 gsize scene_cache_bytes(SceneCache *c) {
   if (!c)
     return 0;
-  gsize bytes = c->bytes;
+  gsize bytes = c->bytes + c->drag_bytes;
   if (c->grid) {
     cairo_surface_t *image;
     cairo_pattern_get_surface(c->grid, &image);
@@ -592,4 +560,140 @@ void scene_cache_grid(SceneCache *c, cairo_t *cr, int w, int h, double zoom,
   cairo_surface_get_device_scale(cairo_get_target(cr), &sx, &sy);
   grid_prepare(c, zoom, MAX(sx, sy));
   grid_pattern_paint(cr, c->grid, c->grid_period, w, h, px, py);
+}
+
+void scene_cache_end_drag(SceneCache *c) {
+  if (!c)
+    return;
+  if (c->drag_image)
+    cairo_surface_destroy(c->drag_image);
+  if (c->drag_members)
+    g_hash_table_unref(c->drag_members);
+  c->drag_image = NULL;
+  c->drag_members = NULL;
+  c->drag_token = NULL;
+  c->drag_bytes = 0;
+}
+gsize scene_cache_drag_bytes(SceneCache *c) { return c ? c->drag_bytes : 0; }
+static void selected_shapes(SceneCache *c, cairo_t *cr, Doc *view, double dx,
+                            double dy) {
+  double x, y, right, bottom;
+  cairo_clip_extents(cr, &x, &y, &right, &bottom);
+  if (right <= x || bottom <= y)
+    return;
+  GPtrArray *visible =
+      scene_cache_query(c, c->doc, x - dx, y - dy, right - x, bottom - y);
+  for (guint i = 0; i < visible->len; i++) {
+    Shape *original = g_ptr_array_index(visible, i);
+    Shape *moving = g_hash_table_lookup(c->drag_members, original->id);
+    if (moving)
+      draw_shape(cr, view, moving);
+  }
+  g_ptr_array_unref(visible);
+}
+/* Called with the live world transform. Cache only the immutable appearance of
+ * a translated selection, never a recording surface with separate text paths.
+ */
+gboolean scene_cache_drag(SceneCache *c, cairo_t *cr, Doc *view,
+                          GPtrArray *shapes, double zoom, double dx,
+                          double dy) {
+  if (!c || !c->doc || !shapes->len)
+    return FALSE;
+  double sx, sy;
+  cairo_surface_get_device_scale(cairo_get_target(cr), &sx, &sy);
+  double scale = MAX(sx, sy);
+  if (c->drag_token != shapes || c->drag_zoom != zoom ||
+      c->drag_scale != scale || c->drag_revision != view->rev ||
+      c->drag_generation != view->generation) {
+    scene_cache_end_drag(c);
+    c->drag_token = shapes;
+    c->drag_zoom = zoom;
+    c->drag_scale = scale;
+    c->drag_revision = view->rev;
+    c->drag_generation = view->generation;
+    c->drag_dx = dx;
+    c->drag_dy = dy;
+    c->drag_members = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < shapes->len; i++) {
+      Shape *shape = g_ptr_array_index(shapes, i);
+      g_hash_table_insert(c->drag_members, shape->id, shape);
+    }
+    double x = G_MAXDOUBLE, y = G_MAXDOUBLE, right = -G_MAXDOUBLE,
+           bottom = -G_MAXDOUBLE;
+    for (guint i = 0; i < shapes->len; i++) {
+      Shape *shape = g_ptr_array_index(shapes, i);
+      Entry *e = g_hash_table_lookup(c->entries, shape->id);
+      double bx, by, bw, bh;
+      if (e) {
+        bx = e->x + dx;
+        by = e->y + dy;
+        bw = e->w;
+        bh = e->h;
+      } else {
+        shape_bounds(view, shape, &bx, &by, &bw, &bh);
+        double margin = shape->width + 12;
+        bx -= margin;
+        by -= margin;
+        bw += margin * 2;
+        bh += margin * 2;
+      }
+      x = MIN(x, bx);
+      y = MIN(y, by);
+      right = MAX(right, bx + bw);
+      bottom = MAX(bottom, by + bh);
+    }
+    cairo_matrix_t matrix;
+    cairo_get_matrix(cr, &matrix);
+    if (fabs(matrix.xx - zoom) < 1e-9 && fabs(matrix.yy - zoom) < 1e-9 &&
+        fabs(matrix.xy) < 1e-9 && fabs(matrix.yx) < 1e-9 && scale > 0) {
+      cairo_user_to_device(cr, &x, &y);
+      cairo_user_to_device(cr, &right, &bottom);
+      double left = floor(x * scale) - GUTTER, top = floor(y * scale) - GUTTER;
+      double pw = ceil(right * scale) + GUTTER - left,
+             ph = ceil(bottom * scale) + GUTTER - top;
+      double visible = (ceil(c->view_w * scale / TILE) + 1) *
+                       (ceil(c->view_h * scale / TILE) + 1) *
+                       (TILE + 2 * GUTTER) * (TILE + 2 * GUTTER) * 4;
+      if (isfinite(pw) && isfinite(ph) && pw > 0 && ph > 0 &&
+          pw * ph * 4 + visible <= RASTER_LIMIT &&
+          make_room(c, (gsize)(pw * ph * 4))) {
+        cairo_surface_t *image =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)pw, (int)ph);
+        if (cairo_surface_status(image) == CAIRO_STATUS_SUCCESS) {
+          cairo_t *paint = cairo_create(image);
+          cairo_matrix_t pixels;
+          cairo_matrix_init(&pixels, scale * matrix.xx, scale * matrix.yx,
+                            scale * matrix.xy, scale * matrix.yy,
+                            scale * matrix.x0 - left, scale * matrix.y0 - top);
+          cairo_set_matrix(paint, &pixels);
+          render_layout_cache_begin();
+          selected_shapes(c, paint, view, dx, dy);
+          render_layout_cache_end();
+          cairo_destroy(paint);
+          c->drag_image = image;
+          c->drag_bytes = (gsize)cairo_image_surface_get_stride(image) *
+                          cairo_image_surface_get_height(image);
+          c->drag_x = left / scale;
+          c->drag_y = top / scale;
+          cairo_device_to_user(cr, &c->drag_x, &c->drag_y);
+        } else
+          cairo_surface_destroy(image);
+      }
+    }
+  }
+  if (c->drag_image) {
+    cairo_save(cr);
+    cairo_translate(cr, c->drag_x + dx - c->drag_dx,
+                    c->drag_y + dy - c->drag_dy);
+    cairo_scale(cr, 1 / (zoom * scale), 1 / (zoom * scale));
+    cairo_set_source_surface(cr, c->drag_image, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    cairo_paint(cr);
+    cairo_restore(cr);
+  } else {
+    render_layout_cache_begin();
+    selected_shapes(c, cr, view, dx, dy);
+    render_layout_cache_end();
+  }
+  return TRUE;
 }

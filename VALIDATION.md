@@ -1,4 +1,82 @@
-# Validation — 2026-10-28: fullscreen canvas and toolbar visibility
+# Validation — 2026-10-28: embedded-label alignment
+
+The settled interactive renderer could shift a block's geometry relative to its
+label after zooming. On the real drawing's “Tambah” buttons at 43.3838% zoom and
+2× scale, direct rendering centered the text while recording-surface replay
+introduced a 4.5-pixel horizontal and 2.5-pixel vertical offset. Rebuilding the
+raster cache reproduced the same error, so the 100 ms preview delay was not its
+cause. The native GTK context correctly reported 2× scale.
+
+Interactive tiles now paint visible shapes and text together directly at the
+destination transform. The spatial index supplies candidates in stacking order;
+intermediate vector recordings and their batch machinery have been removed.
+Text layouts are reused only during immutable drawing batches and released
+at their end. Translated selections use a transparent raster overlay under the
+same 128 MiB raster budget as the tiles and grid pattern. Oversized selections
+fall back to direct, spatially culled drawing. Resizing and connectors with
+stationary endpoints retain their direct drawing behavior.
+
+Zoom previews reuse cached pixels and draw only genuinely missing cells. An
+explicit coverage check avoids laying out text behind an empty complex Cairo
+clip; very large zoom jumps use a bounded direct fallback. Final tile generation
+and drag snapshots honor the native transform, including widget translation and
+rendering scale. File contents, label settings, exports, public bridge/MCP schemas,
+and the persistent toolbar toggle are unchanged.
+
+## Correctness and checks
+
+- The new embedded-label regression fails against the previous renderer and
+  passes the fix. It compares glyph/box centers and box positions with an
+  independent fresh render, within one physical pixel. Cases cover large positive
+  and negative coordinates, fractional dimensions/pan, native widget translation,
+  four zoom levels, 1×/2× scale, settled zoom sequences, initial drag images, and
+  reused translated overlays.
+- Raster invalidation comparisons now draw their reference shapes directly,
+  rather than sharing the recording-replay implementation under test. Existing
+  image tolerances were not relaxed.
+- Existing coverage includes multiline/shrink/wrap layout, style/alignment,
+  geometry, tile seams, transparency, attached connectors, edit/undo/redo,
+  cache eviction, budget limits, and prewarm completion. Added checks cover
+  oversized drag fallback and large zoom jumps.
+- `make check`: 33 core checks, native UI, 19 integration tests, and 13 MCP tests
+  pass. Native UI also passes with hidden-toolbar startup and 2× scale.
+- Sanitizer suites cover address, undefined-behavior, and float-cast errors;
+  model, empty-tile budget, and oversized-drag checks run with leak detection.
+
+## Performance and resources
+
+The same private 7,403-object input copy is used; it is not committed. At
+1536 × 864 and 2× scale, overview and closer warm pan p95 are 9.5–9.7 ms and zoom
+preview p95 is 12.2–12.3 ms. Cold tile generation remains about 168–344 ms for
+those two views. The headless benchmark's non-raster mode now measures direct
+spatial drawing, rather than the removed vector-recording cache.
+
+The actual native fullscreen UI (1536 × 817 logical canvas, 2× scale) measured
+7.2–7.7 ms pan p95, 11.9–13.9 ms while moving a 184-object group, and 19.9–21.5 ms
+transaction p95 across three fullscreen cycles. Retained raster buffers were
+about 64 MiB, within the 128 MiB limit. RSS settled around 188 MiB and PSS around
+153 MiB, including the benchmark's full-size offscreen image, with no growth
+between the final two fullscreen cycles. A settled ten-second sample used
+0.02% of one core and produced zero canvas redraws. These are measurements on
+this machine and drawing, not general frame-rate or process-memory guarantees.
+
+```sh
+make check
+SIDESKETCH_TEST_TOOLBAR_HIDDEN=1 GDK_SCALE=2 make test-ui
+make check-sanitize
+make build/test-fullscreen build/test-fullscreen-ui build/test-large-scene
+build/test-fullscreen DRAWING
+python3 tests/fullscreen_ui.py DRAWING --output build/label-native.json
+build/test-large-scene DRAWING
+```
+
+Local evidence is in `build/label-*.log`, `build/label-*.json[l]`, and diagnostic
+images under `build/`. Benchmarks use isolated drawing copies. Earlier records
+below describe previous implementations and resource budgets.
+
+---
+
+# Historical validation — 2026-10-28: fullscreen canvas and toolbar visibility
 
 The interactive canvas now retains 512 × 512 physical-pixel tiles with two-pixel
 gutters, an LRU eviction policy, and a maximum **128 MiB raster-buffer budget**

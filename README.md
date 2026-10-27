@@ -183,14 +183,16 @@ and `--facts` for actual text dimensions, effective font size, and overflow.
 Pretty-printed JSON and JSONL are both accepted. See `BRIDGE.md` for pinned
 pagination, conflicts, subscription ordering, and examples.
 
-Large canvases reuse vector drawing batches and skip batches outside the visible
-area. The interactive canvas also caches painted 512-pixel tiles, including the
-dot grid, with a 128 MiB maximum raster-buffer budget. Panning reuses these pixels;
-rapid zooming reprojects them and sharpens after a 100 ms pause. Optional border
-prewarming stops when complete; there is no permanent redraw loop. A spatial index speeds up picking; edits and undo retain only changed object
-copies. Autosave writes revision snapshots in the background, while explicit save
-and close wait for the latest drawing to reach disk. The first view of uncached
-content can take longer. See [validation measurements](VALIDATION.md).
+Large canvases cache painted 512-pixel tiles, including the dot grid, with a
+128 MiB maximum raster-buffer budget. Visible shapes and labels are painted
+together directly into those tiles so they stay aligned at every zoom. Panning
+reuses the pixels; rapid zooming reprojects them and sharpens after a 100 ms pause.
+Moving selections use a transparent image overlay within the same budget.
+Optional border prewarming stops when complete; there is no permanent redraw
+loop. A spatial index speeds up picking; edits and undo retain only changed
+object copies. Autosave writes revision snapshots in the background, while
+explicit save and close wait for the latest drawing to reach disk. The first
+view of uncached content can take longer. See [validation measurements](VALIDATION.md).
 
 ## Checks
 

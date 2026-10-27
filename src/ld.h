@@ -90,8 +90,6 @@ typedef struct {
   SceneCache *scene;
   SaveJob *saving;
   gboolean save_pending;
-  cairo_surface_t *drag_record;
-  double recorded_dx, recorded_dy;
 } App;
 
 GQuark ld_error_quark(void);
@@ -158,6 +156,10 @@ void scene_cache_paint(SceneCache *cache, cairo_t *cr, Doc *doc,
                        int w, int h, gboolean approximate, gboolean grid);
 gboolean scene_cache_warm(SceneCache *cache, Doc *doc);
 gsize scene_cache_bytes(SceneCache *cache);
+void scene_cache_end_drag(SceneCache *cache);
+gsize scene_cache_drag_bytes(SceneCache *cache);
+gboolean scene_cache_drag(SceneCache *cache, cairo_t *world_cr, Doc *view,
+                          GPtrArray *shapes, double zoom, double dx, double dy);
 cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period);
 void grid_pattern_paint(cairo_t *cr, cairo_pattern_t *pattern, double period,
                         int w, int h, double px, double py);

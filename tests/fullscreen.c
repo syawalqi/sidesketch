@@ -1,4 +1,5 @@
-/* Optional benchmark: isolated input copy, no native document modifications. */
+/* Optional benchmark: direct spatial drawing versus interactive raster tiles.
+ * Always uses an isolated input copy. */
 #include "ld.h"
 #include <glib/gstdio.h>
 #include <time.h>

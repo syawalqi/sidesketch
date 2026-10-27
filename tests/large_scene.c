@@ -33,10 +33,9 @@ int main(int argc, char **argv) {
   double frames[40], hits[40], edits[20];
   for (int i = 0; i < 44; i++) {
     cairo_t *c = cairo_create(surface);
-    cairo_scale(c, .1, .1);
-    cairo_translate(c, -5385.885370685925 - i * 5, -2281.321032449573);
     double start = clock_ms();
-    scene_cache_draw(cache, c, d, NULL);
+    scene_cache_paint(cache, c, d, NULL, .1, -5385.885370685925 * .1 - i * .5,
+                      -2281.321032449573 * .1, 764, 751, TRUE, FALSE);
     double elapsed = clock_ms() - start;
     if (i >= 4)
       frames[i - 4] = elapsed;
@@ -68,9 +67,8 @@ int main(int argc, char **argv) {
     json_node_free(n);
     g_free(command);
     cairo_t *c = cairo_create(surface);
-    cairo_scale(c, .1, .1);
-    cairo_translate(c, -5385.885370685925, -2281.321032449573);
-    scene_cache_draw(cache, c, d, NULL);
+    scene_cache_paint(cache, c, d, NULL, .1, -5385.885370685925 * .1,
+                      -2281.321032449573 * .1, 764, 751, FALSE, FALSE);
     cairo_destroy(c);
   }
   double start = clock_ms();

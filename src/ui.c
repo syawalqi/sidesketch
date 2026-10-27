@@ -462,22 +462,11 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     Shape *first = g_ptr_array_index(a->drag_shapes, 0),
           *original = doc_find(a->doc, first->id);
     double dx = first->x - original->x, dy = first->y - original->y;
-    if (!a->drag_record) {
-      a->drag_record =
-          cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
-      cairo_t *record = cairo_create(a->drag_record);
-      render_background(record, "#191e26");
+    if (!scene_cache_drag(a->scene, c, &view, a->drag_shapes, a->zoom, dx,
+                          dy)) {
       for (guint i = 0; i < a->drag_shapes->len; i++)
-        draw_shape(record, &view, g_ptr_array_index(a->drag_shapes, i));
-      cairo_destroy(record);
-      a->recorded_dx = dx;
-      a->recorded_dy = dy;
+        draw_shape(c, &view, g_ptr_array_index(a->drag_shapes, i));
     }
-    cairo_save(c);
-    cairo_translate(c, dx - a->recorded_dx, dy - a->recorded_dy);
-    cairo_set_source_surface(c, a->drag_record, 0, 0);
-    cairo_paint(c);
-    cairo_restore(c);
   } else if (a->drag_shapes) {
     for (guint i = 0; i < a->drag_shapes->len; i++)
       draw_shape(c, &view, g_ptr_array_index(a->drag_shapes, i));
@@ -583,10 +572,7 @@ static void preview_schedule(App *a) {
   gtk_widget_queue_draw(a->area);
 }
 static void end_gesture(App *a) {
-  if (a->drag_record) {
-    cairo_surface_destroy(a->drag_record);
-    a->drag_record = NULL;
-  }
+  scene_cache_end_drag(a->scene);
   a->dragging = FALSE;
   a->panning = FALSE;
   a->drag_kind = 0;

@@ -547,7 +547,7 @@ static gboolean run_scenario(gpointer unused) {
         cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 900, 700);
     cairo_t *drag_context = cairo_create(drag_surface);
     draw(a->area, drag_context, a);
-    g_assert_null(a->drag_record);
+    g_assert_cmpuint(scene_cache_drag_bytes(a->scene), ==, 0);
     cairo_destroy(drag_context);
     cairo_surface_destroy(drag_surface);
     end_gesture(a);
