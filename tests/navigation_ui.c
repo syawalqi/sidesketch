@@ -128,6 +128,40 @@ static void report(void) {
     g_strfreev(lines);
     g_free(memory);
   }
+  static RenderStats previous;
+  RenderStats stats = render_stats();
+  json_object_set_int_member(o, "text_layouts",
+                             stats.layouts - previous.layouts);
+  json_object_set_int_member(o, "glyph_draws",
+                             stats.glyph_draws - previous.glyph_draws);
+  json_object_set_int_member(o, "placeholders",
+                             stats.placeholders - previous.placeholders);
+  previous = stats;
+  gsize packed = 0, encoded = 0, geometry = 0, strings = 0;
+  GHashTable *unique = g_hash_table_new(g_direct_hash, g_direct_equal);
+  for (guint i = 0; i < app->doc->shapes->len; i++) {
+    Shape *shape = g_ptr_array_index(app->doc->shapes, i);
+    if (shape->encoded)
+      encoded += g_bytes_get_size(shape->encoded);
+    if (shape->encoded_source)
+      packed += g_bytes_get_size(shape->encoded_source);
+    geometry += shape->points->len * sizeof(Point);
+    const char *values[] = {shape->id,         shape->type,  shape->label,
+                            shape->stroke,     shape->fill,  shape->parent,
+                            shape->from,       shape->to,    shape->font,
+                            shape->text_color, shape->align, shape->valign,
+                            shape->fit};
+    for (guint j = 0; j < G_N_ELEMENTS(values); j++)
+      if (g_hash_table_add(unique, (gpointer)values[j]))
+        strings += strlen(values[j]) + 1;
+  }
+  g_hash_table_unref(unique);
+  json_object_set_int_member(o, "model_struct_bytes",
+                             app->doc->shapes->len * sizeof(Shape));
+  json_object_set_int_member(o, "unique_string_payload_bytes", strings);
+  json_object_set_int_member(o, "point_payload_bytes", geometry);
+  json_object_set_int_member(o, "encoded_cache_bytes", encoded);
+  json_object_set_int_member(o, "exact_snapshot_bytes", packed);
   json_array_add_object_element(reports, o);
 }
 static gboolean finish(gpointer data) {

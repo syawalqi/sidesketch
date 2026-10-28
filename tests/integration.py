@@ -319,4 +319,34 @@ class BridgeTests(unittest.TestCase):
         result=self.app.cli('find','--type','arrow','--region','0','350','500','200')
         self.assertNotIn('region-edge',[o['id'] for o in json.loads(result.stdout)['result']])
 
+    def test_21_frozen_slow_clients(self):
+        ids=[f'frozen-{i}' for i in range(240)]
+        label='quoted " [ ] } \\ snow ☃ '+('x'*2000)
+        for start in range(0,len(ids),40):
+            commands=[{'op':'create','shape':{'id':id,'type':'rounded','label':label}} for id in ids[start:start+40]]
+            self.assertTrue(self.app.apply(commands,compact=True)['ok'])
+        slow=Connection(self.app.path)
+        slow.socket.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,4096)
+        try:
+            before=self.app.state()
+            slow.file.write((json.dumps({'id':'slow','method':'watch'})+'\n').encode());slow.file.flush()
+            # A separate request is handled after the frozen response is queued.
+            current=next(o for o in before['objects'] if o['id']==ids[0])
+            changed=self.app.apply([{'op':'update','id':current['id'],'expected_revision':current['revision'],'changes':{'label':'new value'}}],compact=True)
+            self.assertTrue(changed['ok'],changed)
+            captured=slow.read()
+            self.assertTrue(captured['ok'],captured)
+            self.assertEqual(captured['result']['revision'],before['revision'])
+            self.assertEqual(next(o['label'] for o in captured['result']['objects'] if o['id']==ids[0]),label)
+            event=slow.read()
+            self.assertEqual(event['event'],'changed')
+            self.assertEqual(next(o['label'] for o in event['updated'] if o['id']==ids[0]),'new value')
+        finally:slow.close()
+        for _ in range(6):
+            client=Connection(self.app.path)
+            client.file.write(b'{"id":"drop","method":"state"}\n');client.file.flush();client.close()
+        self.assertEqual(self.app.cli('state','--compact').returncode,0)
+        state=self.app.state()
+        self.assertTrue(self.app.apply([{'op':'delete','id':o['id'],'expected_revision':o['revision']} for o in state['objects'] if o['id'] in ids],compact=True)['ok'])
+
 if __name__=='__main__':unittest.main(verbosity=2)

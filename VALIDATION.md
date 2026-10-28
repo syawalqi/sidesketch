@@ -1,4 +1,133 @@
-# Validation — 2026-10-28: viewport RAM reduction
+# Validation — 2026-10-29: SideSketch 0.3.1
+
+This release adds automatic distant-overview rendering and reduces duplicate
+model, loading, save and bridge-response allocations. Native editing features,
+100-step/8 MiB history, document formats, exports and CLI/MCP schemas remain
+compatible. The editor version is now **0.3.1**; no new runtime library, font,
+browser engine or permanent helper is installed.
+
+## Interactive detail
+
+At zoom **20% or below**, the settled canvas uses half native resolution in each
+dimension. It returns to native resolution at **25% or above**, retaining the
+current mode between those thresholds. Shapes and connectors remain visible;
+overview strokes have a minimum width of one overview-buffer pixel.
+
+Labels hide below a projected **5-pixel font size** and return at **6 pixels**.
+Initial visibility requires 6 pixels. Point-to-pixel conversion uses the Pango
+font-map DPI and logical screen zoom, independent of raster/backing scale.
+Readable headings remain visible; hidden standalone text uses up to three subtle
+placement bars. Hidden box labels create no placeholder inside the box. The fast
+nominal-size check avoids building a layout merely to decide that text is tiny;
+fitted sizes are cached when measurement is needed. Exact bounds/picking may
+still require measurement. Current/preview pixels, unfinished work and drag
+snapshots invalidate when their detail changes.
+
+Normal-detail rendering, selection, editing, saved labels, exports, agent renders
+and measured text facts keep their complete content. Larger zoom restores text
+by readability; returning to native canvas resolution does not force tiny text
+on. Progressive navigation previews and the combined **32 MiB raster pool** remain.
+
+## Ownership and bounded work
+
+- Shape strings are immutable GLib reference-counted strings. Clones share them;
+  replacements use explicit setters. Encoded objects are immutable GBytes, with
+  exact packed source comparisons preserving mutation detection.
+- Frozen document snapshots hold encoded segments and their exact byte count.
+  Size validation no longer allocates another complete JSON string after each
+  edit. Autosave workers own snapshot references, not mutable Shapes. Temporary
+  files are synced before replacement; backup validation and atomic rename remain.
+- Loading consumes and releases individual object trees while preserving nested
+  point arrays and validation. JSON-GLib still receives the bounded input buffer;
+  this eliminates the complete object DOM alongside the model, not the input
+  bytes themselves. Invalid/truncated input never replaces the active drawing.
+- Ordinary full-state replies freeze objects/metadata within one main-loop turn.
+  Nonblocking vectored socket writes drain a queue of immutable segments, retaining
+  ownership through concurrent edits or client disconnects. The 8 MiB queue cap,
+  framing, object order and revision consistency remain. Expensive fact requests
+  still calculate full facts on demand.
+- Allocator cleanup shares one callback for refinement, large replies and native
+  export-dialog close, coalescing after 500 ms without interaction, pending refinement
+  or saving. Live font caches remain. Cleanup cancels during shutdown.
+
+## Measurements
+
+Baseline is **e8f0550 (0.3.0)**, tested against the same private **7,616-object**,
+2,744,447-byte drawing. The original remains byte-for-byte unchanged. Fullscreen
+measurements use 1536 × 817 logical pixels and 2× backing scale.
+
+| Measurement | 0.3.0 | 0.3.1 |
+|---|---:|---:|
+| Default navigation peak combined RSS | 128.3 MB | 107.1 MB |
+| Settled overview raster | 19.15 MiB | 4.79 MiB |
+| Heavy workload observed combined RSS peak | 181.8 MB | 159.7 MB |
+| Heavy workload conservative bound | 186.7 MB | 164.8 MB |
+| Fullscreen pan frame-clock p95 | 16.8 ms | 16.7 ms |
+| Rapid zoom frame-clock p95 | 17.1 ms | 17.3 ms |
+| Artificial edit/undo/redo frame-clock p95 | 50.0 ms | 35.8 ms |
+
+All three heavy runs passed the 200 MB conservative gate. After five repeated
+zoom/edit/undo/redo/render/SVG/PNG/text-export/full-state cycles, retained growth
+was 2.0–2.5 MiB RSS and 2.0–2.5 MiB PSS, below the 5 MiB gate. Settled editor RSS
+was about 123 MiB, versus 135 MiB in the earlier full-state workload. The **150 MB
+stretch target was not reached**. The final shared-cleanup workload was rechecked
+at 155.6 MB observed / 162.6 MB conservative, with 2.1 MiB retained growth.
+Cold edit bursts still reached approximately
+200 ms. A 184-object drag remained about 30 ms p95.
+
+Three matched baseline/updated pairs at 100% initial zoom passed the normal-detail
+responsiveness gate: median p95 frame-clock and backend presentation intervals
+for half-window, fullscreen and repeated fullscreen pans stayed within 10%.
+Fullscreen frame-clock medians were 16.666 ms before and 16.665 ms afterward.
+The 10% overview drag/edit stages performed zero glyph draws and zero text-layout
+creations for their exercised objects. Counters do not imply all bounds/fact work
+can skip layout or that previously warmed font caches are immediately reclaimed.
+
+The older fullscreen test, including its extra offscreen buffer, passed three
+cycles and settled at 102.4 MiB RSS. Ten-second idle CPU was 0.013% of one core,
+with zero redraws and no pending save/refinement. Two processes each opening eight
+export dialogs retained at most 0.047 MiB RSS and 0.120 MiB PSS after warmup.
+Blank RSS remained 53.4–53.6 MiB. The 1,000-object plus 8,000-point-stroke case
+settled near 59 MiB. The stripped executable is **262,544 bytes**.
+
+MB is decimal; MiB is binary. Combined sampling includes editor descendants from
+every task and separately launched native CLI clients. Test runners, agent hosts,
+compiler, browser and compositor are excluded. Kernel RSS/high-water counters can
+briefly lag smaps_rollup: reported bounds are at least the larger of sampled RSS
+and captured high-water sums, and the sampler now uses each process's larger
+current/high-water value. These are measured workload bounds, not an enforced
+limit for arbitrary files, fonts, DPI, windows or concurrent clients.
+
+## Checks and artifacts
+
+**41 core, 21 integration and 13 MCP tests pass**, as do normal/2×/hidden-toolbar
+native UI checks and the address/undefined/float-cast sanitizer suite. Full core,
+model and protocol leak checks remain enabled; GTK-global leaks are excluded.
+New regressions cover threshold hysteresis and DPI, overview raster savings,
+text restoration, avoiding layouts for hidden text, shared-string independence,
+frozen saves surviving mutation/destruction, unknown metadata/nested points,
+truncated/invalid/duplicate-ID loads, and a slow watcher receiving its old frozen
+state before a newer change event. Dropping slow clients also leaves the editor
+responsive. Existing reference pixels, text centers, export output and asynchronous
+save/close behavior continue to pass.
+
+One new lifetime test exposed a pre-existing empty-input JSON parser assertion.
+All parser entrypoints now handle an absent root. The desktop's lingering test
+crash notice was checked against coredumpctl: its stack/timestamp matched that
+corrected test failure, not a later application crash. Subsequent suites pass.
+The actual isolated native overview was captured through the compositor and
+visually reviewed; the notice is unrelated to the displayed fixture.
+
+Raw summaries, ownership payload diagnostics, matched runs and commands are in
+[ram-031-results.json](ram-031-results.json). Logical model payload counts exclude
+allocator/container overhead; font-library cache bytes are not independently
+attributed by rendering counters. Detailed local artifacts are `build/031-*`.
+The previous section's reproduction commands still apply; add `--zoom 1` to the
+native navigation driver for the full-detail comparison.
+
+---
+
+# Historical validation — 2026-10-28: viewport RAM reduction
 
 The native editor now retains viewport images instead of world-tile banks.
 A combined **32 MiB owned raster pool** covers current/previous images, scratch

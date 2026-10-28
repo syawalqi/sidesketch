@@ -29,8 +29,13 @@ JsonNode *json_array_node(void) {
 JsonNode *json_parse(const char *text, GError **error) {
   JsonParser *p = json_parser_new();
   JsonNode *n = NULL;
-  if (json_parser_load_from_data(p, text, -1, error))
-    n = json_node_ref(json_parser_get_root(p));
+  if (json_parser_load_from_data(p, text, -1, error)) {
+    JsonNode *root = json_parser_get_root(p);
+    if (root)
+      n = json_node_ref(root);
+    else
+      fail(error, "Empty JSON input");
+  }
   g_object_unref(p);
   return n;
 }
@@ -84,8 +89,13 @@ JsonNode *json_parse_metadata(const char *text, GHashTable *revisions,
   g_signal_connect(parser, "array-element", G_CALLBACK(metadata_element),
                    revisions);
   JsonNode *result = NULL;
-  if (json_parser_load_from_data(parser, text, -1, error))
-    result = json_node_ref(json_parser_get_root(parser));
+  if (json_parser_load_from_data(parser, text, -1, error)) {
+    JsonNode *root = json_parser_get_root(parser);
+    if (root)
+      result = json_node_ref(root);
+    else
+      fail(error, "Empty JSON input");
+  }
   g_object_unref(parser);
   return result;
 }
@@ -110,27 +120,37 @@ gboolean jbool(JsonObject *o, const char *k, gboolean f) {
              ? json_node_get_boolean(n)
              : f;
 }
+void shape_string_set(char **field, const char *value) {
+  char *next = g_ref_string_new_intern(value);
+  if (*field)
+    g_ref_string_release(*field);
+  *field = next;
+}
+void shape_string_take(char **field, char *value) {
+  shape_string_set(field, value);
+  g_free(value);
+}
 Shape *shape_new(const char *type, double x, double y, double w, double h) {
   Shape *s = g_new0(Shape, 1);
-  s->id = g_uuid_string_random();
-  s->type = g_strdup(type);
-  s->label = g_strdup("");
-  s->stroke = g_strdup("#83baff");
-  s->fill = g_strdup("none");
-  s->parent = g_strdup("");
-  s->from = g_strdup("");
-  s->to = g_strdup("");
+  shape_string_take(&s->id, g_uuid_string_random());
+  shape_string_set(&s->type, type);
+  shape_string_set(&s->label, "");
+  shape_string_set(&s->stroke, "#83baff");
+  shape_string_set(&s->fill, "none");
+  shape_string_set(&s->parent, "");
+  shape_string_set(&s->from, "");
+  shape_string_set(&s->to, "");
   s->x = x;
   s->y = y;
   s->w = w;
   s->h = h;
   s->width = 2;
   s->rev = 1;
-  s->font = g_strdup("Sans");
-  s->text_color = g_strdup("auto");
-  s->align = g_strdup(!strcmp(type, "text") ? "left" : "center");
-  s->valign = g_strdup(!strcmp(type, "text") ? "top" : "center");
-  s->fit = g_strdup(!strcmp(type, "text") ? "wrap" : "shrink");
+  shape_string_set(&s->font, "Sans");
+  shape_string_set(&s->text_color, "auto");
+  shape_string_set(&s->align, !strcmp(type, "text") ? "left" : "center");
+  shape_string_set(&s->valign, !strcmp(type, "text") ? "top" : "center");
+  shape_string_set(&s->fit, !strcmp(type, "text") ? "wrap" : "shrink");
   s->font_size = 14;
   s->padding = !strcmp(type, "text") ? 0 : 4;
   s->fill_opacity = .16;
@@ -141,21 +161,21 @@ Shape *shape_new(const char *type, double x, double y, double w, double h) {
 void shape_free(Shape *s) {
   if (!s)
     return;
-  g_free(s->encoded);
+  g_clear_pointer(&s->encoded, g_bytes_unref);
   g_clear_pointer(&s->encoded_source, g_bytes_unref);
-  g_free(s->id);
-  g_free(s->type);
-  g_free(s->label);
-  g_free(s->stroke);
-  g_free(s->fill);
-  g_free(s->parent);
-  g_free(s->from);
-  g_free(s->to);
-  g_free(s->font);
-  g_free(s->text_color);
-  g_free(s->align);
-  g_free(s->valign);
-  g_free(s->fit);
+  g_ref_string_release(s->id);
+  g_ref_string_release(s->type);
+  g_ref_string_release(s->label);
+  g_ref_string_release(s->stroke);
+  g_ref_string_release(s->fill);
+  g_ref_string_release(s->parent);
+  g_ref_string_release(s->from);
+  g_ref_string_release(s->to);
+  g_ref_string_release(s->font);
+  g_ref_string_release(s->text_color);
+  g_ref_string_release(s->align);
+  g_ref_string_release(s->valign);
+  g_ref_string_release(s->fit);
   g_array_unref(s->points);
   g_free(s);
 }
@@ -276,14 +296,13 @@ Shape *shape_parse(JsonObject *o, GError **error) {
                        jnum(o, "w", 160), jnum(o, "h", 100));
   const char *id = jstr(o, "id", NULL);
   if (id) {
-    g_free(s->id);
-    s->id = g_strdup(id);
+    shape_string_set(&s->id, id);
   }
 #undef READ
 #define READ(k, f)                                                             \
   do {                                                                         \
-    g_free(s->k);                                                              \
-    s->k = g_strdup(jstr(o, #k, f));                                           \
+    g_ref_string_release(s->k);                                                \
+    s->k = g_ref_string_new_intern(jstr(o, #k, f));                            \
   } while (0)
   READ(label, "");
   READ(stroke, "#83baff");
@@ -386,7 +405,7 @@ Shape *shape_clone(const Shape *s) {
   Shape *r = g_memdup2(s, sizeof(*s));
   r->encoded = NULL;
   r->encoded_source = NULL;
-#define COPY(k) r->k = g_strdup(s->k)
+#define COPY(k) r->k = g_ref_string_acquire(s->k)
   COPY(id);
   COPY(type);
   COPY(label);
@@ -621,12 +640,13 @@ static gboolean shape_snapshot(const Shape *s, GByteArray *out) {
          (out || !remaining);
 }
 
-static const char *shape_encoded(Shape *shape) {
+GBytes *shape_encoded(Shape *shape) {
   if (!shape->encoded || !shape_snapshot(shape, NULL)) {
-    g_free(shape->encoded);
+    g_clear_pointer(&shape->encoded, g_bytes_unref);
     g_clear_pointer(&shape->encoded_source, g_bytes_unref);
     JsonNode *node = shape_json(shape);
-    shape->encoded = json_string(node, FALSE);
+    char *text = json_string(node, FALSE);
+    shape->encoded = g_bytes_new_take(text, strlen(text));
     json_node_free(node);
     GByteArray *snapshot = g_byte_array_new();
     shape_snapshot(shape, snapshot);
@@ -634,7 +654,13 @@ static const char *shape_encoded(Shape *shape) {
   }
   return shape->encoded;
 }
-char *doc_serialize(Doc *d, GError **error) {
+void doc_snapshot_free(DocSnapshot *snapshot) {
+  if (!snapshot)
+    return;
+  g_ptr_array_unref(snapshot->parts);
+  g_free(snapshot);
+}
+DocSnapshot *doc_snapshot(Doc *d, GError **error) {
   Doc header = *d;
   header.shapes = g_ptr_array_new();
   JsonNode *node = doc_json(&header);
@@ -642,20 +668,44 @@ char *doc_serialize(Doc *d, GError **error) {
   json_object_remove_member(json_node_get_object(node), "objects");
   char *head = json_string(node, FALSE);
   json_node_free(node);
-  GString *out = g_string_new_len(head, strlen(head) - 1);
+  head[strlen(head) - 1] = 0;
+  char *prefix = g_strconcat(head, ",\"objects\":[", NULL);
   g_free(head);
-  g_string_append(out, ",\"objects\":[");
+  DocSnapshot *snapshot = g_new0(DocSnapshot, 1);
+  snapshot->parts =
+      g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+  snapshot->size = strlen(prefix) + 2;
+  g_ptr_array_add(snapshot->parts, g_bytes_new_take(prefix, strlen(prefix)));
+  GBytes *comma = g_bytes_new_static(",", 1);
   for (guint i = 0; i < d->shapes->len; i++) {
-    if (i)
-      g_string_append_c(out, ',');
-    g_string_append(out, shape_encoded(g_ptr_array_index(d->shapes, i)));
-    if (out->len + 2 > LD_MAX_DOCUMENT) {
-      g_string_free(out, TRUE);
+    GBytes *bytes = shape_encoded(g_ptr_array_index(d->shapes, i));
+    snapshot->size += g_bytes_get_size(bytes) + (i > 0);
+    if (snapshot->size > LD_MAX_DOCUMENT) {
+      g_bytes_unref(comma);
+      doc_snapshot_free(snapshot);
       fail(error, "Document exceeds 32 MiB limit");
       return NULL;
     }
+    if (i)
+      g_ptr_array_add(snapshot->parts, g_bytes_ref(comma));
+    g_ptr_array_add(snapshot->parts, g_bytes_ref(bytes));
   }
-  g_string_append(out, "]}");
+  g_bytes_unref(comma);
+  g_ptr_array_add(snapshot->parts, g_bytes_new_static("]}", 2));
+  return snapshot;
+}
+char *doc_serialize(Doc *d, GError **error) {
+  DocSnapshot *snapshot = doc_snapshot(d, error);
+  if (!snapshot)
+    return NULL;
+  GString *out = g_string_sized_new(snapshot->size);
+  for (guint i = 0; i < snapshot->parts->len; i++) {
+    gsize size;
+    const char *data =
+        g_bytes_get_data(g_ptr_array_index(snapshot->parts, i), &size);
+    g_string_append_len(out, data, size);
+  }
+  doc_snapshot_free(snapshot);
   return g_string_free(out, FALSE);
 }
 JsonNode *doc_json(Doc *d) {
@@ -695,6 +745,58 @@ gboolean doc_lock(Doc *d, const char *path, GError **error) {
   d->path = g_strdup(path);
   return TRUE;
 }
+typedef struct {
+  GPtrArray *shapes;
+  GError *error;
+  guint count;
+} LoadArray;
+typedef struct {
+  GHashTable *arrays;
+  guint array_depth, object_depth;
+} LoadContext;
+static void load_array_free(LoadArray *a) {
+  g_ptr_array_unref(a->shapes);
+  g_clear_error(&a->error);
+  g_free(a);
+}
+static void load_array_start(JsonParser *p, LoadContext *c) {
+  c->array_depth++;
+}
+static void load_array_end(JsonParser *p, JsonArray *a, LoadContext *c) {
+  c->array_depth--;
+}
+static void load_object_start(JsonParser *p, LoadContext *c) {
+  c->object_depth++;
+}
+static void load_object_end(JsonParser *p, JsonObject *o, LoadContext *c) {
+  c->object_depth--;
+}
+static void load_element(JsonParser *p, JsonArray *array, gint index,
+                         LoadContext *c) {
+  if (c->array_depth != 1 || c->object_depth != 1)
+    return;
+  LoadArray *slot = g_hash_table_lookup(c->arrays, array);
+  if (!slot) {
+    slot = g_new0(LoadArray, 1);
+    slot->shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+    g_hash_table_insert(c->arrays, json_array_ref(array), slot);
+  }
+  guint last = json_array_get_length(array) - 1;
+  JsonNode *node = json_array_get_element(array, last);
+  slot->count++;
+  if (!slot->error && slot->count <= 10000) {
+    Shape *shape = JSON_NODE_HOLDS_OBJECT(node)
+                       ? shape_parse(json_node_get_object(node), &slot->error)
+                       : NULL;
+    if (shape)
+      g_ptr_array_add(slot->shapes, shape);
+    else if (!slot->error)
+      fail(&slot->error, "Invalid shape");
+  }
+  if (slot->count > 10000 && !slot->error)
+    fail(&slot->error, "Unsupported document version or object count");
+  json_array_remove_element(array, last);
+}
 gboolean doc_load(Doc *d, const char *path, GError **error) {
   GStatBuf info;
   if (g_stat(path, &info) == 0 && info.st_size > LD_MAX_DOCUMENT)
@@ -707,11 +809,58 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
     g_free(data);
     return fail(error, "Document exceeds 32 MiB limit");
   }
-  JsonNode *n = json_parse(data, error);
+  LoadContext context = {
+      .arrays = g_hash_table_new_full(g_direct_hash, g_direct_equal,
+                                      (GDestroyNotify)json_array_unref,
+                                      (GDestroyNotify)load_array_free)};
+  JsonParser *parser = json_parser_new();
+  g_signal_connect(parser, "array-start", G_CALLBACK(load_array_start),
+                   &context);
+  g_signal_connect(parser, "array-end", G_CALLBACK(load_array_end), &context);
+  g_signal_connect(parser, "object-start", G_CALLBACK(load_object_start),
+                   &context);
+  g_signal_connect(parser, "object-end", G_CALLBACK(load_object_end), &context);
+  g_signal_connect(parser, "array-element", G_CALLBACK(load_element), &context);
+  JsonNode *n = NULL;
+  if (json_parser_load_from_data(parser, data, len, error)) {
+    JsonNode *root = json_parser_get_root(parser);
+    if (root)
+      n = json_node_ref(root);
+    else
+      fail(error, "Empty JSON input");
+  }
+  g_object_unref(parser);
   g_free(data);
+  /* Retain only the selected root objects array; other arrays are unknown
+   * metadata. */
+  LoadArray *loaded = NULL;
+  if (n && JSON_NODE_HOLDS_OBJECT(n)) {
+    JsonNode *objects = member(json_node_get_object(n), "objects");
+    if (objects && JSON_NODE_HOLDS_ARRAY(objects)) {
+      LoadArray *found =
+          g_hash_table_lookup(context.arrays, json_node_get_array(objects));
+      loaded = g_new0(LoadArray, 1);
+      loaded->shapes =
+          found ? g_ptr_array_ref(found->shapes)
+                : g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+      if (found && found->error)
+        loaded->error = g_error_copy(found->error);
+    }
+  }
+  g_hash_table_unref(context.arrays);
+  if (loaded && loaded->error) {
+    if (error && !*error)
+      *error = g_error_copy(loaded->error);
+    load_array_free(loaded);
+    if (n)
+      json_node_free(n);
+    return FALSE;
+  }
   if (!n)
     return FALSE;
   if (!JSON_NODE_HOLDS_OBJECT(n)) {
+    if (loaded)
+      load_array_free(loaded);
     json_node_free(n);
     return fail(error, "Invalid document");
   }
@@ -720,6 +869,8 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2) || !on ||
       !JSON_NODE_HOLDS_ARRAY(on) ||
       json_array_get_length(json_node_get_array(on)) > 10000) {
+    if (loaded)
+      load_array_free(loaded);
     json_node_free(n);
     return fail(error, "Unsupported document version or object count");
   }
@@ -728,30 +879,24 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
       floor(revision) != revision || strlen(jstr(o, "id", "document")) > 128 ||
       strlen(jstr(o, "name", "Untitled")) > 4096 ||
       strlen(jstr(o, "created", "")) > 128) {
+    if (loaded)
+      load_array_free(loaded);
     json_node_free(n);
     return fail(error, "Invalid document metadata");
   }
-  GPtrArray *a = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+  GPtrArray *a = loaded->shapes;
+  loaded->shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+  load_array_free(loaded);
   GHashTable *ids = g_hash_table_new(g_str_hash, g_str_equal);
-  JsonArray *objects = json_node_get_array(on);
-  for (guint i = 0; i < json_array_get_length(objects); i++) {
-    JsonNode *sn = json_array_get_element(objects, i);
-    Shape *s = JSON_NODE_HOLDS_OBJECT(sn)
-                   ? shape_parse(json_node_get_object(sn), error)
-                   : NULL;
-    if (!s || g_hash_table_contains(ids, s->id)) {
-      if (s) {
-        shape_free(s);
-        fail(error, "Duplicate object identifier");
-      } else if (!error || !*error)
-        fail(error, "Invalid shape");
+  for (guint i = 0; i < a->len; i++) {
+    Shape *shape = g_ptr_array_index(a, i);
+    if (g_hash_table_contains(ids, shape->id)) {
       g_hash_table_unref(ids);
       g_ptr_array_unref(a);
       json_node_free(n);
-      return FALSE;
+      return fail(error, "Duplicate object identifier");
     }
-    g_hash_table_insert(ids, s->id, s);
-    g_ptr_array_add(a, s);
+    g_hash_table_insert(ids, shape->id, shape);
   }
   for (guint i = 0; i < a->len; i++) {
     Shape *s = g_ptr_array_index(a, i);
@@ -791,14 +936,33 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   json_node_free(n);
   return TRUE;
 }
-gboolean doc_write_snapshot(const char *path, const char *data,
-                            GError **error) {
-  char *tmp = g_strconcat(path, ".tmp", NULL),
+static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
+                                     GError **error) {
+  char *tmp = g_strconcat(path, ".tmp.XXXXXX", NULL),
        *bak = g_strconcat(path, ".bak", NULL);
-  gboolean ok = g_file_set_contents_full(tmp, data, -1,
-                                         G_FILE_SET_CONTENTS_CONSISTENT |
-                                             G_FILE_SET_CONTENTS_DURABLE,
-                                         0600, error);
+  int fd = g_mkstemp_full(tmp, O_RDWR | O_CLOEXEC, 0600);
+  gboolean ok = fd >= 0;
+  if (!ok)
+    fail(error, "Cannot create snapshot: %s", g_strerror(errno));
+  for (guint i = 0; ok && i < parts->len; i++) {
+    gsize size;
+    const char *data = g_bytes_get_data(g_ptr_array_index(parts, i), &size);
+    while (size) {
+      ssize_t n = write(fd, data, size);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0) {
+        ok = fail(error, "Cannot write snapshot: %s", g_strerror(errno));
+        break;
+      }
+      data += n;
+      size -= n;
+    }
+  }
+  if (ok && fsync(fd) < 0)
+    ok = fail(error, "Cannot sync snapshot: %s", g_strerror(errno));
+  if (fd >= 0 && close(fd) < 0 && ok)
+    ok = fail(error, "Cannot close snapshot: %s", g_strerror(errno));
   if (ok && g_file_test(path, G_FILE_TEST_EXISTS)) {
     char *old = NULL;
     gsize len;
@@ -822,14 +986,27 @@ gboolean doc_write_snapshot(const char *path, const char *data,
   g_free(bak);
   return ok;
 }
+gboolean doc_write_snapshot(const char *path, const char *data,
+                            GError **error) {
+  GPtrArray *parts =
+      g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+  g_ptr_array_add(parts, g_bytes_new_static(data, strlen(data)));
+  gboolean ok = write_snapshot_parts(path, parts, error);
+  g_ptr_array_unref(parts);
+  return ok;
+}
+gboolean doc_write_segments(const char *path, DocSnapshot *snapshot,
+                            GError **error) {
+  return write_snapshot_parts(path, snapshot->parts, error);
+}
 gboolean doc_save(Doc *d, GError **error) {
   if (!d->path)
     return fail(error, "No document path");
-  char *data = doc_serialize(d, error);
-  if (!data)
+  DocSnapshot *snapshot = doc_snapshot(d, error);
+  if (!snapshot)
     return FALSE;
-  gboolean ok = doc_write_snapshot(d->path, data, error);
-  g_free(data);
+  gboolean ok = doc_write_segments(d->path, snapshot, error);
+  doc_snapshot_free(snapshot);
   if (ok)
     d->dirty = FALSE;
   return ok;
@@ -934,12 +1111,10 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
         k->w = b.x - a.x;
         k->h = b.y - a.y;
         if (!strcmp(k->from, id)) {
-          g_free(k->from);
-          k->from = g_strdup("");
+          shape_string_set(&k->from, "");
         }
         if (!strcmp(k->to, id)) {
-          g_free(k->to);
-          k->to = g_strdup("");
+          shape_string_set(&k->to, "");
         }
       }
     }
@@ -1116,14 +1291,14 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
   measure.shapes = copy->shapes;
   measure.rev = d->rev + 1;
   measure.format = 2;
-  char *serialized = doc_serialize(&measure, error);
+  DocSnapshot *serialized = doc_snapshot(&measure, error);
   if (!serialized) {
     json_node_free(before);
     json_node_free(after);
     doc_free(copy);
     return FALSE;
   }
-  g_free(serialized);
+  doc_snapshot_free(serialized);
   History *h = g_new0(History, 1);
   h->before = json_string(before, FALSE);
   h->after = json_string(after, FALSE);

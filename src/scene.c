@@ -23,6 +23,8 @@ typedef struct {
   guint64 rev, from_rev, to_rev, seen;
   guint order;
   double x, y, w, h;
+  double fitted_font;
+  gboolean label_visible, detail_set;
 } Entry;
 struct SceneCache {
   Doc *doc;
@@ -39,6 +41,8 @@ struct SceneCache {
   guint build_index;
   gsize bytes;
   double scale;
+  gboolean interactive, overview;
+  double detail_zoom, detail_scale, font_pixels;
   gboolean raster_grid;
   cairo_pattern_t *grid;
   double grid_zoom, grid_scale, grid_period;
@@ -129,6 +133,14 @@ static void clear_views(SceneCache *c) {
   cancel_build(c);
   free_view(c, &c->current);
   free_view(c, &c->preview);
+}
+void scene_cache_set_interactive(SceneCache *c, gboolean enabled) {
+  if (c->interactive != enabled) {
+    clear_views(c);
+    scene_cache_end_drag(c);
+    c->interactive = enabled;
+    c->overview = FALSE;
+  }
 }
 static cairo_rectangle_int_t view_bounds(View *v) {
   return (cairo_rectangle_int_t){0, 0, v->width, v->height};
@@ -249,6 +261,8 @@ static void sync_scene(SceneCache *c, Doc *d) {
     if (changed || e->order != i)
       invalidate(c, e);
     if (changed) {
+      e->fitted_font = !strcmp(s->fit, "shrink") ? 0 : s->font_size;
+      e->detail_set = FALSE;
       shape_bounds(d, s, &e->x, &e->y, &e->w, &e->h);
       double margin = s->width + 12;
       e->x -= margin;
@@ -280,6 +294,64 @@ static void sync_scene(SceneCache *c, Doc *d) {
   g_ptr_array_set_size(c->large, 0);
   for (guint i = 0; i < c->ordered->len; i++)
     grid_add(c, g_ptr_array_index(c->ordered, i));
+}
+/* Screen readability is independent of the raster's reduced sampling scale. */
+static void detail_prepare(SceneCache *c, double zoom, double scale) {
+  if (!c->interactive)
+    return;
+  gboolean overview = c->overview ? zoom < .25 : zoom <= .20;
+  if (overview != c->overview) {
+    clear_views(c);
+    scene_cache_end_drag(c);
+    c->overview = overview;
+  }
+  c->detail_zoom = zoom;
+  c->detail_scale = scale * (overview ? .5 : 1);
+  double dpi=pango_cairo_font_map_get_resolution(PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default()));
+  c->font_pixels=(dpi>0?dpi:96)/72.;
+  for (guint i = 0; i < c->ordered->len; i++) {
+    Entry *e = g_ptr_array_index(c->ordered, i);
+    double size =
+        (e->fitted_font > 0 ? e->fitted_font : e->shape->font_size) * zoom * c->font_pixels;
+    gboolean show = e->detail_set && e->label_visible ? size >= 5 : size >= 6;
+    if (e->detail_set && show != e->label_visible) {
+      cancel_build(c);
+      invalidate(c, e);
+      scene_cache_end_drag(c);
+    }
+    e->label_visible = show;
+    e->detail_set = TRUE;
+  }
+}
+void scene_cache_draw_shape(SceneCache *c, cairo_t *cr, Doc *d, Shape *s) {
+  if (!c->interactive || c->detail_zoom <= 0) {
+    draw_shape(cr, d, s);
+    return;
+  }
+  Entry *e = g_hash_table_lookup(c->entries, s->id);
+  gboolean original = e && e->shape == s;
+  Shape *base = e ? e->shape : NULL;
+  gboolean same_text =
+      base && base->w == s->w && base->h == s->h &&
+      base->font_size == s->font_size && base->padding == s->padding &&
+      base->line_height == s->line_height && base->bold == s->bold &&
+      !strcmp(base->label, s->label) && !strcmp(base->font, s->font) &&
+      !strcmp(base->fit, s->fit);
+  gboolean show =
+      same_text ? e->label_visible : s->font_size * c->detail_zoom * c->font_pixels >= 6;
+  if (show && *s->label && !strcmp(s->fit, "shrink") &&
+      (!same_text || e->fitted_font == 0)) {
+    TextMetrics metrics;
+    PangoLayout *layout = shape_layout(cr, d, s, &metrics);
+    g_object_unref(layout);
+    show = metrics.font_size * c->detail_zoom * c->font_pixels >= 6;
+    if (original) {
+      e->fitted_font = metrics.font_size;
+      e->label_visible = show;
+    }
+  }
+  double minimum = c->overview ? 1 / (c->detail_zoom * c->detail_scale) : 0;
+  draw_shape_detail(cr, d, s, show, TRUE, minimum);
 }
 static gint entry_order(gconstpointer a, gconstpointer b) {
   const Entry *x = *(Entry *const *)a, *y = *(Entry *const *)b;
@@ -349,7 +421,7 @@ static void direct_shapes(SceneCache *c, cairo_t *cr, Doc *d) {
   for (guint i = 0; i < visible->len; i++) {
     Shape *shape = g_ptr_array_index(visible, i);
     if (!g_hash_table_contains(c->hidden, shape->id))
-      draw_shape(cr, d, shape);
+      scene_cache_draw_shape(c, cr, d, shape);
   }
   g_ptr_array_unref(visible);
 }
@@ -529,6 +601,8 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
   double left = -(matrix.x0 * scale - floor(matrix.x0 * scale)) / scale,
          top = -(matrix.y0 * scale - floor(matrix.y0 * scale)) / scale;
   c->scale = scale;
+  detail_prepare(c, zoom, scale);
+  double settled_scale = c->overview ? scale / 2 : scale;
   if (c->raster_grid != grid) {
     clear_views(c);
     c->raster_grid = grid;
@@ -597,7 +671,8 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
         v->py = want_y;
       }
     }
-  } else if (!same_view(c->current, zoom, px, py, w, h, scale, left, top)) {
+  } else if (!same_view(c->current, zoom, px, py, w, h, settled_scale, left,
+                        top)) {
     cancel_build(c);
     if (c->current) {
       View *small = c->current->coarse ? c->current : coarsen(c, c->current);
@@ -609,7 +684,8 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
       }
       free_view(c, &c->current);
     }
-    c->current = new_view(c, zoom, px, py, w, h, scale, left, top, FALSE);
+    c->current =
+        new_view(c, zoom, px, py, w, h, settled_scale, left, top, FALSE);
   }
   /* Background only where neither image is valid, avoiding a full extra pass.
    */
@@ -687,7 +763,7 @@ gboolean scene_cache_step(SceneCache *c, Doc *d, gint64 deadline,
            g_get_monotonic_time() < deadline) {
       Shape *s = g_ptr_array_index(c->build_shapes, c->build_index++);
       if (!g_hash_table_contains(c->hidden, s->id))
-        draw_shape(c->build_cr, d, s);
+        scene_cache_draw_shape(c, c->build_cr, d, s);
     }
     if (c->build_index == c->build_shapes->len) {
       cairo_destroy(c->build_cr);
@@ -782,7 +858,7 @@ static void selected_shapes(SceneCache *c, cairo_t *cr, Doc *view, double dx,
     Shape *original = g_ptr_array_index(visible, i);
     Shape *moving = g_hash_table_lookup(c->drag_members, original->id);
     if (moving)
-      draw_shape(cr, view, moving);
+      scene_cache_draw_shape(c, cr, view, moving);
   }
   g_ptr_array_unref(visible);
 }

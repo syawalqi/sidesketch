@@ -4,7 +4,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.3.0"
+#define LD_VERSION "0.3.1"
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"
@@ -24,9 +24,13 @@ typedef struct Shape {
   char *font, *text_color, *align, *valign, *fit;
   double font_size, padding, fill_opacity, line_height;
   gboolean bold;
-  char *encoded;
+  GBytes *encoded;
   GBytes *encoded_source;
 } Shape;
+typedef struct {
+  GPtrArray *parts; /* immutable GBytes, safe to hand to a save worker */
+  gsize size;
+} DocSnapshot;
 typedef struct {
   char *before, *after;
   char *actor;
@@ -57,6 +61,10 @@ typedef struct {
   gboolean overflow;
 } TextMetrics;
 typedef struct {
+  guint64 layouts, glyph_draws, placeholders;
+} RenderStats;
+RenderStats render_stats(void);
+typedef struct {
   const char *format, *background, *theme, *title, *legend;
   double x, y, w, h;
   gboolean region, frame;
@@ -83,7 +91,8 @@ typedef struct {
   int compact;
   guint save_timer, preview_timer, presence_timer, view_timer, raster_timer;
   guint64 next_generation;
-  gint64 last_presence;
+  gint64 last_presence, last_activity;
+  guint cleanup_timer;
   Point agent_cursor;
   char *agent_actor;
   char *highlight;
@@ -109,7 +118,14 @@ Shape *shape_new(const char *type, double x, double y, double w, double h);
 Shape *shape_clone(const Shape *s);
 void shape_detach_geometry(Doc *d, Shape *s);
 void shape_free(Shape *s);
+void shape_string_set(char **field, const char *value);
+void shape_string_take(char **field, char *value);
 JsonNode *shape_json(const Shape *s);
+GBytes *shape_encoded(Shape *shape);
+DocSnapshot *doc_snapshot(Doc *doc, GError **error);
+void doc_snapshot_free(DocSnapshot *snapshot);
+gboolean doc_write_segments(const char *path, DocSnapshot *snapshot,
+                            GError **error);
 Shape *shape_parse(JsonObject *o, GError **error);
 Doc *doc_new(const char *name);
 void doc_free(Doc *d);
@@ -136,6 +152,8 @@ void doc_bounds(Doc *d, double *x, double *y, double *w, double *h);
 void shape_endpoints(Doc *d, Shape *s, Point *a, Point *b);
 gboolean shape_hit(Doc *d, Shape *s, double x, double y, double tolerance);
 void draw_shape(cairo_t *cr, Doc *doc, Shape *s);
+void draw_shape_detail(cairo_t *cr, Doc *doc, Shape *s, gboolean text,
+                       gboolean bars, double min_width);
 void draw_document(cairo_t *cr, Doc *d);
 void draw_grid(cairo_t *cr, int width, int height, double zoom, double px,
                double py);
@@ -149,6 +167,8 @@ void render_background(cairo_t *cr, const char *background);
 void render_layout_cache_begin(void);
 void render_layout_cache_end(void);
 SceneCache *scene_cache_new(void);
+void scene_cache_set_interactive(SceneCache *cache, gboolean enabled);
+void scene_cache_draw_shape(SceneCache *cache, cairo_t *cr, Doc *doc, Shape *s);
 void scene_cache_free(SceneCache *cache);
 void scene_cache_draw(SceneCache *cache, cairo_t *cr, Doc *doc,
                       GHashTable *hidden);
@@ -191,6 +211,7 @@ JsonNode *app_state(App *app);
 gboolean app_apply(App *app, JsonArray *commands, const char *actor,
                    GError **error);
 void app_changed(App *app, const char *actor);
+void app_schedule_cleanup(App *app);
 void app_refresh(App *app);
 void app_fit(App *app);
 gboolean app_save(App *app);

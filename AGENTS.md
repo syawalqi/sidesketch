@@ -19,3 +19,10 @@ The public app/CLI name is SideSketch/`sidesketch`. `LD_STORAGE_ID` deliberately
 keeps the previous data/config directory names so existing drawings and settings
 remain accessible without migration. Keep `.ldv.json` and legacy clipboard reads
 compatible when changing names.
+
+Shape string properties are immutable reference-counted strings. Replace them
+with `shape_string_set` or `shape_string_take`; do not free or edit them directly.
+Clones share those strings. Encoded objects and frozen snapshot parts are owned
+`GBytes`; asynchronous saves and queued replies must retain their own references.
+Interactive detail reduction belongs to SceneCache; exports and text facts keep
+full detail regardless of the human viewport.

@@ -2,7 +2,7 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
-Version 0.3 keeps the same installed libraries and event-driven architecture.
+Version 0.3.1 keeps the same installed libraries and event-driven architecture.
 GTK, Cairo, Pango, GLib/GIO, JSON-GLib, and the C build tools were already installed
 on this machine. Nothing is downloaded by the build.
 
@@ -184,24 +184,33 @@ Pretty-printed JSON and JSONL are both accepted. See `BRIDGE.md` for pinned
 pagination, conflicts, subscription ordering, and examples.
 
 Large canvases retain pixels only for the visible viewport, with a **32 MiB
-combined raster-buffer budget**. Moving previews use one quarter of the native
+combined raster-buffer budget**. Moving previews normally use one quarter of the native
 resolution in each dimension (one sixteenth of the pixels). Shapes and labels
 are painted together so they stay aligned. Panning shifts existing pixels;
 rapid zooming keeps a world-anchored preview while newly exposed areas fill.
 Missing regions are built in resumable 512-pixel work patches, with a
 1.5 ms work budget during navigation and 4 ms afterward (individual Cairo/Pango
 operations can overrun those soft deadlines). Settled refinement begins after
-100 ms without view input. Previews sharpen at rest. Old previews, unfinished
+100 ms without view input. Previews sharpen at rest at ordinary zoom. At 20%
+zoom or below, a lighter overview uses half the native resolution in each
+dimension, with recognizable shapes and connectors. Normal resolution returns
+at 25% zoom. Unreadably small labels hide below a projected 5-pixel font size
+and return at 6 pixels; standalone text shows subtle placement bars. Large
+readable headings remain visible. These display changes do not alter the drawing,
+selection, exported images, agent renders, or text facts. Old previews, unfinished
 patches, the grid, and moving-selection overlays share the same raster budget.
 Very large backing stores reduce resolution to fit that budget. Offscreen
 pixels are not retained or prewarmed; discarded viewport buffers return directly
 to the OS. There is no permanent redraw loop. A spatial index speeds up picking;
-edits and undo retain only changed object copies. Autosave writes revision
-snapshots in the background, while
+edits and undo retain only changed object copies. Frozen snapshots share immutable
+encoded object segments; autosave writes them in the background, while
 explicit save and close wait for the latest drawing to reach disk. The first
 view of uncached content can take longer. Native window icons avoid SVG decoder
-helper processes. Serialized objects retain compact exact snapshots rather than
-duplicate object structures. See [validation measurements](VALIDATION.md) for
+helper processes. Repeated strings and cloned properties share reference-counted
+storage. Loading discards temporary object trees incrementally, and large state
+replies send immutable segments through a bounded nonblocking queue. Serialized
+objects retain compact exact snapshots rather than duplicate object structures.
+See [validation measurements](VALIDATION.md) for
 whole-process RAM; the raster budget is only one part of total memory use.
 
 ## Checks

@@ -637,17 +637,13 @@ static gboolean layout_items(GPtrArray *items, JsonObject *l,
 static Shape *part(const char *id, const char *suffix, const char *type,
                    double x, double y, double w, double h, const char *label) {
   Shape *s = shape_new(type, x, y, w, h);
-  g_free(s->id);
-  s->id = *suffix ? g_strconcat(id, "/", suffix, NULL) : g_strdup(id);
-  g_free(s->parent);
-  s->parent = g_strdup(id);
-  g_free(s->label);
-  s->label = g_strdup(label);
-  g_free(s->stroke);
-  s->stroke = g_strdup(!strcmp(type, "text") ? "#edf2f8" : "#3a4452");
+  shape_string_take(&s->id, *suffix ? g_strconcat(id, "/", suffix, NULL)
+                                    : g_strdup(id));
+  shape_string_set(&s->parent, id);
+  shape_string_set(&s->label, label);
+  shape_string_set(&s->stroke, !strcmp(type, "text") ? "#edf2f8" : "#3a4452");
   if (strcmp(type, "text")) {
-    g_free(s->fill);
-    s->fill = g_strdup("#252c37");
+    shape_string_set(&s->fill, "#252c37");
     s->fill_opacity = 1;
   }
   return s;
@@ -685,12 +681,9 @@ static gboolean add_recipe(GPtrArray *shapes, JsonObject *item,
     Shape *s = part(id, "", "rounded", x, y, w, h, *label ? label : "Button");
     s->padding = 10;
     s->bold = TRUE;
-    g_free(s->fill);
-    s->fill = g_strdup("#79e3bd");
-    g_free(s->stroke);
-    s->stroke = g_strdup("#79e3bd");
-    g_free(s->text_color);
-    s->text_color = g_strdup("auto");
+    shape_string_set(&s->fill, "#79e3bd");
+    shape_string_set(&s->stroke, "#79e3bd");
+    shape_string_set(&s->text_color, "auto");
     g_ptr_array_add(shapes, s);
   } else if (!strcmp(kind, "input")) {
     if (w < 25 || h < 76)
@@ -700,8 +693,7 @@ static gboolean add_recipe(GPtrArray *shapes, JsonObject *item,
                                  *label ? label : "Label"));
     Shape *value = part(id, "value", "text", x + 12, y + 42, w - 24, h - 52,
                         jstr(item, "placeholder", "Enter text"));
-    g_free(value->stroke);
-    value->stroke = g_strdup("#a2afbf");
+    shape_string_set(&value->stroke, "#a2afbf");
     g_ptr_array_add(shapes, value);
   } else if (!strcmp(kind, "card")) {
     if (w < 33 || h < 69)

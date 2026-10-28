@@ -2,18 +2,18 @@
  * document. */
 #include "../src/ld.h"
 static gint hold_save, save_started;
-static gboolean delayed_snapshot(const char *path, const char *data,
+static gboolean delayed_snapshot(const char *path, DocSnapshot *data,
                                  GError **error);
-#define doc_write_snapshot delayed_snapshot
+#define doc_write_segments delayed_snapshot
 #include "../src/ui.c"
-#undef doc_write_snapshot
+#undef doc_write_segments
 #include "../src/bridge.c"
-static gboolean delayed_snapshot(const char *path, const char *data,
+static gboolean delayed_snapshot(const char *path, DocSnapshot *data,
                                  GError **error) {
   g_atomic_int_set(&save_started, 1);
   while (g_atomic_int_get(&hold_save))
     g_usleep(1000);
-  return doc_write_snapshot(path, data, error);
+  return doc_write_segments(path, data, error);
 }
 static int scenario;
 static char *rect_id, *ellipse_id;

@@ -5,9 +5,6 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 typedef struct Client Client;
 struct Bridge {
   App *app;
@@ -16,16 +13,18 @@ struct Bridge {
   char *session, *path;
   guint64 sent_revision, sent_generation;
   char *preview_path;
-  guint trim_source;
-  gint64 last_large_reply;
+  GHashTable *frozen_arrays;
+  gboolean freeze_state;
 };
 struct Client {
   Bridge *bridge;
   GSocketConnection *connection;
   GSocket *socket;
   GSource *input, *output;
-  GByteArray *pending, *queued;
-  gboolean watching, handling, closing, large_queue;
+  GByteArray *pending;
+  GQueue queued;
+  gsize queued_bytes, offset;
+  gboolean watching, handling, closing;
   char *actor;
 };
 static void client_close(Client *c) {
@@ -42,45 +41,55 @@ static void client_close(Client *c) {
   g_io_stream_close(G_IO_STREAM(c->connection), NULL, NULL);
   g_object_unref(c->connection);
   g_byte_array_unref(c->pending);
-  g_byte_array_unref(c->queued);
+  g_queue_clear_full(&c->queued, (GDestroyNotify)g_bytes_unref);
   g_free(c->actor);
   g_free(c);
 }
 static gboolean flush(Client *c) {
-  while (c->queued->len) {
-    GError *e = NULL;
-    gssize n = g_socket_send(c->socket, (char *)c->queued->data, c->queued->len,
-                             NULL, &e);
-    if (n < 0) {
-      gboolean again = g_error_matches(e, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK);
-      g_clear_error(&e);
+  gsize budget = 128 * 1024;
+  while (c->queued_bytes && budget) {
+    GOutputVector vectors[128];
+    int count = 0;
+    gsize bytes = 0;
+    for (GList *item = c->queued.head; item && count < 128 && bytes < budget;
+         item = item->next) {
+      gsize size;
+      const char *data = g_bytes_get_data(item->data, &size);
+      gsize offset = item == c->queued.head ? c->offset : 0;
+      gsize length = MIN(size - offset, budget - bytes);
+      if (length) {
+        vectors[count++] = (GOutputVector){data + offset, length};
+        bytes += length;
+      }
+    }
+    GError *error = NULL;
+    gssize sent = g_socket_send_message(c->socket, NULL, vectors, count, NULL,
+                                        0, 0, NULL, &error);
+    if (sent < 0) {
+      gboolean again =
+          g_error_matches(error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK);
+      g_clear_error(&error);
       return again;
     }
-    if (!n)
+    if (!sent)
       return FALSE;
-    g_byte_array_remove_range(c->queued, 0, n);
-  }
-  if (c->large_queue) {
-    g_byte_array_unref(c->queued);
-    c->queued = g_byte_array_new();
-    c->large_queue = FALSE;
+    budget -= sent;
+    c->queued_bytes -= sent;
+    gsize remaining = sent;
+    while (remaining) {
+      GBytes *part = g_queue_peek_head(&c->queued);
+      gsize available = g_bytes_get_size(part) - c->offset;
+      if (remaining < available) {
+        c->offset += remaining;
+        break;
+      }
+      remaining -= available;
+      c->offset = 0;
+      g_bytes_unref(g_queue_pop_head(&c->queued));
+    }
   }
   return TRUE;
 }
-#ifdef __GLIBC__
-static gboolean trim_replies(gpointer data) {
-  Bridge *b = data;
-  App *a = b->app;
-  if (g_get_monotonic_time() - b->last_large_reply < 100000 ||
-      a->view_timer || a->raster_timer || a->panning || a->dragging || a->saving)
-    return G_SOURCE_CONTINUE;
-  /* Large temporary JSON trees can leave free pages in malloc arenas. Return
-   * those pages once the editor is quiet; keep every live model/font cache. */
-  malloc_trim(0);
-  b->trim_source = 0;
-  return G_SOURCE_REMOVE;
-}
-#endif
 static gboolean output_ready(GSocket *socket, GIOCondition condition,
                              gpointer data) {
   Client *c = data;
@@ -88,7 +97,7 @@ static gboolean output_ready(GSocket *socket, GIOCondition condition,
     client_close(c);
     return G_SOURCE_REMOVE;
   }
-  if (!c->queued->len) {
+  if (!c->queued_bytes) {
     GSource *s = c->output;
     c->output = NULL;
     g_source_unref(s);
@@ -96,28 +105,81 @@ static gboolean output_ready(GSocket *socket, GIOCondition condition,
   }
   return G_SOURCE_CONTINUE;
 }
+static void encoded_part(GPtrArray *parts, const char *text) {
+  g_ptr_array_add(parts, g_bytes_new(text, strlen(text)));
+}
+static void encode_frozen(Bridge *b, JsonNode *node, GPtrArray *parts) {
+  if (JSON_NODE_HOLDS_OBJECT(node)) {
+    encoded_part(parts, "{");
+    JsonObject *o = json_node_get_object(node);
+    GList *keys = json_object_get_members(o);
+    for (GList *k = keys; k; k = k->next) {
+      if (k != keys)
+        encoded_part(parts, ",");
+      JsonNode *key = json_node_new(JSON_NODE_VALUE);
+      json_node_set_string(key, k->data);
+      char *text = json_string(key, FALSE);
+      json_node_free(key);
+      g_ptr_array_add(parts, g_bytes_new_take(text, strlen(text)));
+      encoded_part(parts, ":");
+      encode_frozen(b, json_object_get_member(o, k->data), parts);
+    }
+    g_list_free(keys);
+    encoded_part(parts, "}");
+  } else if (JSON_NODE_HOLDS_ARRAY(node)) {
+    JsonArray *array = json_node_get_array(node);
+    GPtrArray *frozen = g_hash_table_lookup(b->frozen_arrays, array);
+    encoded_part(parts, "[");
+    if (frozen) {
+      GBytes *comma = g_bytes_new_static(",", 1);
+      for (guint i = 0; i < frozen->len; i++) {
+        if (i)
+          g_ptr_array_add(parts, g_bytes_ref(comma));
+        g_ptr_array_add(parts, g_bytes_ref(g_ptr_array_index(frozen, i)));
+      }
+      g_bytes_unref(comma);
+    } else
+      for (guint i = 0; i < json_array_get_length(array); i++) {
+        if (i)
+          encoded_part(parts, ",");
+        encode_frozen(b, json_array_get_element(array, i), parts);
+      }
+    encoded_part(parts, "]");
+  } else {
+    char *text = json_string(node, FALSE);
+    g_ptr_array_add(parts, g_bytes_new_take(text, strlen(text)));
+  }
+}
 static gboolean send_node(Client *c, JsonNode *node) {
-  char *s = json_string(node, FALSE);
-  gsize len = strlen(s);
-  if (len + c->queued->len > 8 * 1024 * 1024) {
-    g_free(s);
+  GPtrArray *parts =
+      g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+  if (c->bridge->frozen_arrays && g_hash_table_size(c->bridge->frozen_arrays))
+    encode_frozen(c->bridge, node, parts);
+  else {
+    char *text = json_string(node, FALSE);
+    g_ptr_array_add(parts, g_bytes_new_take(text, strlen(text)));
+  }
+  encoded_part(parts, "\n");
+  gsize len = 0;
+  for (guint i = 0; i < parts->len; i++)
+    len += g_bytes_get_size(g_ptr_array_index(parts, i));
+  if (len + c->queued_bytes > 8 * 1024 * 1024) {
+    g_ptr_array_unref(parts);
     return FALSE;
   }
-  g_byte_array_append(c->queued, (guint8 *)s, len);
-  g_byte_array_append(c->queued, (guint8 *)"\n", 1);
-  if (c->queued->len > LD_MAX_REQUEST) {
-    c->large_queue = TRUE;
-#ifdef __GLIBC__
-    c->bridge->last_large_reply = g_get_monotonic_time();
-    if (!c->bridge->trim_source)
-      c->bridge->trim_source = g_timeout_add_full(
-          G_PRIORITY_LOW, 100, trim_replies, c->bridge, NULL);
-#endif
+  for (guint i = 0; i < parts->len; i++) {
+    GBytes *bytes = g_ptr_array_index(parts, i);
+    if (g_bytes_get_size(bytes))
+      g_queue_push_tail(&c->queued, g_bytes_ref(bytes));
   }
-  g_free(s);
+  c->queued_bytes += len;
+  g_ptr_array_unref(parts);
+  if (len > LD_MAX_REQUEST)
+    app_schedule_cleanup(c->bridge->app);
+
   if (!flush(c))
     return FALSE;
-  if (c->queued->len && !c->output) {
+  if (c->queued_bytes && !c->output) {
     c->output =
         g_socket_create_source(c->socket, G_IO_OUT | G_IO_ERR | G_IO_HUP, NULL);
     g_source_set_callback(c->output, G_SOURCE_FUNC(output_ready), c, NULL);
@@ -134,8 +196,20 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
   JsonArray *objects =
       json_object_get_array_member(json_node_get_object(n), "objects");
   guint end = MIN(a->doc->shapes->len, (guint64)offset + limit);
+  gboolean freeze = a->bridge && a->bridge->freeze_state && !facts &&
+                    !revisions_only && end > offset;
+  GPtrArray *frozen =
+      freeze ? g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref)
+             : NULL;
+  if (frozen)
+    g_hash_table_insert(a->bridge->frozen_arrays, json_array_ref(objects),
+                        frozen);
   for (guint i = offset; i < end; i++) {
     Shape *s = g_ptr_array_index(a->doc->shapes, i);
+    if (frozen) {
+      g_ptr_array_add(frozen, g_bytes_ref(shape_encoded(s)));
+      continue;
+    }
     JsonNode *sn = revisions_only ? json_object_node() : shape_json(s);
     if (revisions_only) {
       json_object_set_string_member(json_node_get_object(sn), "id", s->id);
@@ -545,10 +619,8 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
         continue;
       Shape *copy = shape_clone(s);
       shape_detach_geometry(a->doc, copy);
-      g_free(copy->from);
-      g_free(copy->to);
-      copy->from = g_strdup("");
-      copy->to = g_strdup("");
+      shape_string_set(&copy->from, "");
+      shape_string_set(&copy->to, "");
       g_ptr_array_add(view.shapes, copy);
     }
     g_ptr_array_set_free_func(view.shapes, (GDestroyNotify)shape_free);
@@ -859,9 +931,21 @@ static gboolean process_line(Client *c, const char *line) {
   if (request && JSON_NODE_HOLDS_OBJECT(request)) {
     JsonObject *o = json_node_get_object(request);
     id = jstr(o, "id", NULL);
-    if (id && strlen(id) <= 64)
+    if (id && strlen(id) <= 64) {
+      const char *method = jstr(o, "method", "");
+      c->bridge->freeze_state =
+          !strcmp(method, "state") || !strcmp(method, "apply") ||
+          !strcmp(method, "validate") || !strcmp(method, "undo") ||
+          !strcmp(method, "redo") || !strcmp(method, "save") ||
+          !strcmp(method, "viewport") || !strcmp(method, "highlight") ||
+          !strcmp(method, "watch");
+      if (c->bridge->freeze_state)
+        c->bridge->frozen_arrays = g_hash_table_new_full(
+            g_direct_hash, g_direct_equal, (GDestroyNotify)json_array_unref,
+            (GDestroyNotify)g_ptr_array_unref);
       result = handle(c, o, &error);
-    else
+      c->bridge->freeze_state = FALSE;
+    } else
       fail(&error, "Request needs a string id of at most 64 characters");
   } else if (!error)
     fail(&error, "Request must be an object");
@@ -889,6 +973,7 @@ static gboolean process_line(Client *c, const char *line) {
   c->handling = FALSE;
   gboolean ok = !c->closing && send_node(c, response);
   json_node_free(response);
+  g_clear_pointer(&c->bridge->frozen_arrays, g_hash_table_unref);
   if (request)
     json_node_free(request);
   g_clear_error(&error);
@@ -958,7 +1043,7 @@ static gboolean incoming(GSocketService *service, GSocketConnection *conn,
   c->socket = g_socket_connection_get_socket(conn);
   g_socket_set_blocking(c->socket, FALSE);
   c->pending = g_byte_array_new();
-  c->queued = g_byte_array_new();
+  g_queue_init(&c->queued);
   c->input =
       g_socket_create_source(c->socket, G_IO_IN | G_IO_ERR | G_IO_HUP, NULL);
   g_source_set_callback(c->input, G_SOURCE_FUNC(input_ready), c, NULL);
@@ -1057,8 +1142,6 @@ Bridge *bridge_start(App *a, GError **error) {
 void bridge_stop(Bridge *b) {
   if (!b)
     return;
-  if (b->trim_source)
-    g_source_remove(b->trim_source);
   while (b->clients)
     client_close(b->clients->data);
   if (b->service) {

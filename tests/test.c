@@ -128,8 +128,7 @@ static void polygon_anchors(void) {
     Doc *d = doc_new("Anchor");
     Shape *node = shape_new(types[i], 0, 0, 160, 100),
           *edge = shape_new("arrow", 80, 50, 300, 120);
-    g_free(edge->from);
-    edge->from = g_strdup(node->id);
+    shape_string_set(&edge->from, node->id);
     g_ptr_array_add(d->shapes, node);
     g_ptr_array_add(d->shapes, edge);
     Point a, b;
@@ -204,8 +203,7 @@ static void shapes_export(void) {
       g_array_append_val(s->points, a);
       g_array_append_val(s->points, b);
     }
-    g_free(s->label);
-    s->label = g_strdup(types[i]);
+    shape_string_set(&s->label, types[i]);
     commands_add(cmds, command_create(s));
     shape_free(s);
   }
@@ -359,8 +357,7 @@ static void document_size_guard(void) {
   char *label = g_strnfill(16384, 'a');
   for (int i = 0; i < 2100; i++) {
     Shape *shape = shape_new("rectangle", 0, 0, 160, 100);
-    g_free(shape->label);
-    shape->label = g_strdup(label);
+    shape_string_set(&shape->label, label);
     g_ptr_array_add(d->shapes, shape);
   }
   guint64 revision = d->rev;
@@ -394,9 +391,9 @@ static void document_size_guard(void) {
 }
 static void text_layout_bounds(void) {
   Shape *s = shape_new("text", 0, 0, 300, 100);
-  g_free(s->label);
-  s->label = g_strdup("Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine "
-                      "7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12");
+  shape_string_set(&s->label,
+                   "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\nLine "
+                   "7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12");
   shape_text_autosize(s);
   g_assert_cmpfloat(s->h, >, 200);
   Doc *d = doc_new("Text");
@@ -412,27 +409,23 @@ static void text_layout_bounds(void) {
   g_assert_cmpfloat(iy + ih, <=, y + h + 1);
   cairo_surface_destroy(surface);
   Shape *box = shape_new("rectangle", 0, 0, 80, 30);
-  g_free(box->label);
-  box->label = g_strdup("Lihat Semua");
+  shape_string_set(&box->label, "Lihat Semua");
   JsonNode *facts = shape_render_facts(NULL, box);
   g_assert_false(jbool(json_node_get_object(facts), "ellipsized", TRUE));
   g_assert_cmpfloat(jnum(json_node_get_object(facts), "effective_font_size", 0),
                     >=, 10);
   json_node_free(facts);
   Shape *clone = shape_clone(box);
-  g_free(box->font);
-  box->font = g_strdup("Serif");
+  shape_string_set(&box->font, "Serif");
   g_assert_cmpstr(clone->font, ==, "Sans");
-  g_free(box->label);
-  box->label = g_strdup("X");
+  shape_string_set(&box->label, "X");
   box->w = 200;
   box->h = 100;
   facts = shape_render_facts(NULL, box);
   g_assert_cmpfloat(jnum(json_node_get_object(facts), "text_width", 1000), <,
                     30);
   json_node_free(facts);
-  g_free(box->label);
-  box->label = g_strdup("");
+  shape_string_set(&box->label, "");
   box->h = 1;
   facts = shape_render_facts(NULL, box);
   g_assert_false(jbool(json_node_get_object(facts), "overflow", TRUE));
@@ -481,11 +474,9 @@ static void style_defaults_and_contrast(void) {
   g_assert_false(
       json_object_has_member(json_node_get_object(encoded), "font_size"));
   json_node_free(encoded);
-  g_free(s->fill);
-  s->fill = g_strdup("#ffffff");
+  shape_string_set(&s->fill, "#ffffff");
   s->fill_opacity = 1;
-  g_free(s->stroke);
-  s->stroke = g_strdup("#ffffff");
+  shape_string_set(&s->stroke, "#ffffff");
   cairo_surface_t *surface =
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 160, 100);
   cairo_t *c = cairo_create(surface);
@@ -511,8 +502,7 @@ static void streamed_png_pixels(void) {
   char *dir = g_dir_make_tmp("ss-png-XXXXXX", &e),
        *path = g_build_filename(dir, "strips.png", NULL);
   Shape *box = doc_find(d, "box");
-  g_free(box->fill);
-  box->fill = g_strdup("#79e3bd");
+  shape_string_set(&box->fill, "#79e3bd");
   ExportOptions options = {.format = "png", .background = "canvas", .scale = 1};
   g_assert_true(export_image_options(d, path, &options, &e));
   cairo_surface_t *actual = cairo_image_surface_create_from_png(path);
@@ -572,12 +562,10 @@ static void streamed_png_pixels(void) {
 static void scaled_export_text(void) {
   Doc *d = doc_new("Scaled export");
   Shape *s = shape_new("text", 20, 30, 300, 240);
-  g_free(s->label);
-  s->label = g_strdup("One\nTwo\nThree\nFour\nFive");
+  shape_string_set(&s->label, "One\nTwo\nThree\nFour\nFive");
   s->font_size = 20;
   s->line_height = 1.3;
-  g_free(s->text_color);
-  s->text_color = g_strdup("#808080");
+  shape_string_set(&s->text_color, "#808080");
   g_ptr_array_add(d->shapes, s);
   char *directory = g_dir_make_tmp("ss-scaled-export-XXXXXX", NULL),
        *path = g_build_filename(directory, "text.png", NULL);
@@ -642,14 +630,13 @@ static void zoom_text_layout(void) {
   const char *types[] = {"rounded", "text", "arrow"};
   for (guint type = 0; type < G_N_ELEMENTS(types); type++) {
     Shape *s = shape_new(types[type], 40, 60, 320, 240);
-    g_free(s->label);
-    s->label = g_strdup("Pengolahan data\nBuang nama kosong dan duplikat\n"
-                        "Saring kategori jarang\nPython / PySpark");
+    shape_string_set(&s->label,
+                     "Pengolahan data\nBuang nama kosong dan duplikat\n"
+                     "Saring kategori jarang\nPython / PySpark");
     s->font_size = 17;
     s->line_height = 1.25;
     for (int shrink = 0; shrink < 2; shrink++) {
-      g_free(s->fit);
-      s->fit = g_strdup(shrink ? "shrink" : "wrap");
+      shape_string_set(&s->fit, shrink ? "shrink" : "wrap");
       s->h = shrink ? 70 : 240;
       cairo_surface_t *base =
           cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
@@ -794,8 +781,7 @@ static void note_width_and_height(void) {
       "One\nTwo\nThree",
       "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ"};
   for (guint i = 0; i < G_N_ELEMENTS(labels); i++) {
-    g_free(s->label);
-    s->label = g_strdup(labels[i]);
+    shape_string_set(&s->label, labels[i]);
     shape_text_autosize(s);
     g_assert_cmpfloat(s->w, ==, 173);
     TextMetrics m = label_metrics(NULL, s);
@@ -803,10 +789,8 @@ static void note_width_and_height(void) {
     g_assert_cmpfloat(m.font_size, ==, 25);
     g_assert_cmpint(m.overflow, ==, i == G_N_ELEMENTS(labels) - 1);
   }
-  g_free(s->label);
-  s->label = g_strdup("One\nTwo\nThree\nFour");
-  g_free(s->fit);
-  s->fit = g_strdup("shrink");
+  shape_string_set(&s->label, "One\nTwo\nThree\nFour");
+  shape_string_set(&s->fit, "shrink");
   s->h = 28;
   shape_text_autosize(s);
   g_assert_cmpfloat(label_metrics(NULL, s).font_size, ==, 25);
@@ -837,8 +821,7 @@ static void note_width_and_height(void) {
 static void connector_label_bounds(void) {
   Doc *d = doc_new("Edge label");
   Shape *s = shape_new("arrow", 0, 20, 200, 0);
-  g_free(s->label);
-  s->label = g_strdup("edge");
+  shape_string_set(&s->label, "edge");
   g_ptr_array_add(d->shapes, s);
   cairo_surface_t *surface =
       cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
@@ -880,8 +863,7 @@ static void indexed_atomic_edits(void) {
   g_assert_true(doc_find(d, "circle") == unchanged);
   g_assert_true(doc_find(d, "box") != original);
   /* Cached serialization also detects direct property changes in callers. */
-  g_free(unchanged->label);
-  unchanged->label = g_strdup("Updated outside transaction");
+  shape_string_set(&unchanged->label, "Updated outside transaction");
   char *serialized = doc_serialize(d, NULL);
   g_assert_nonnull(strstr(serialized, "Updated outside transaction"));
   g_free(serialized);
@@ -980,8 +962,7 @@ static void packed_snapshot_mutations(void) {
   g_array_index(s->points, Point, 0).x = 7;
   s->bold = TRUE;
   s->font_size = 23;
-  g_free(s->font);
-  s->font = g_strdup("Serif");
+  shape_string_set(&s->font, "Serif");
   char *after = doc_serialize(d, NULL);
   g_assert_cmpstr(before, !=, after);
   JsonNode *n = json_parse(after, NULL);
@@ -1010,12 +991,10 @@ static void cached_scene_pixels(void) {
     Shape *shape = shape_new(i % 3 ? "rounded" : "text", (i % 15) * 60,
                              (i / 15) * 30, 100, 50);
     if (i % 3) {
-      g_free(shape->fill);
-      shape->fill = g_strdup("#79e3bd");
+      shape_string_set(&shape->fill, "#79e3bd");
       shape->fill_opacity = .4;
     } else {
-      g_free(shape->label);
-      shape->label = g_strdup("Two\nlines");
+      shape_string_set(&shape->label, "Two\nlines");
       shape->h = 70;
       shape->line_height = 1.3;
     }
@@ -1119,8 +1098,7 @@ static void progressive_tiles(void) {
   Doc *d = doc_new("Progressive cancellation");
   for (int i = 0; i < 250; i++) {
     Shape *s = shape_new("rectangle", 20, 20, 220, 100);
-    g_free(s->label);
-    s->label = g_strdup("A centred label\nwith another line");
+    shape_string_set(&s->label, "A centred label\nwith another line");
     g_ptr_array_add(d->shapes, s);
   }
   SceneCache *cache = scene_cache_new();
@@ -1459,16 +1437,11 @@ static void embedded_label_position(void) {
         Doc *d = doc_new("Embedded label position");
         Shape *s = shape_new("rounded", sign * 9699.333333333334, sign * 5660.,
                              211.33333333333334, 44);
-        g_free(s->font);
-        s->font = g_strdup("Liberation Sans");
-        g_free(s->label);
-        s->label = g_strdup("Tambah");
-        g_free(s->fill);
-        s->fill = g_strdup("#0047ab");
-        g_free(s->stroke);
-        s->stroke = g_strdup("#0047ab");
-        g_free(s->text_color);
-        s->text_color = g_strdup("#ffffff");
+        shape_string_set(&s->font, "Liberation Sans");
+        shape_string_set(&s->label, "Tambah");
+        shape_string_set(&s->fill, "#0047ab");
+        shape_string_set(&s->stroke, "#0047ab");
+        shape_string_set(&s->text_color, "#ffffff");
         s->font_size = 10.5;
         s->padding = 8;
         s->bold = TRUE;
@@ -1563,8 +1536,7 @@ static void embedded_label_position(void) {
 static void oversized_drag_fallback(void) {
   Doc *d = doc_new("Oversized translated selection");
   Shape *shape = shape_new("rectangle", -1000, -1000, 40000, 40000);
-  g_free(shape->fill);
-  shape->fill = g_strdup("#0047ab");
+  shape_string_set(&shape->fill, "#0047ab");
   shape->fill_opacity = 1;
   g_ptr_array_add(d->shapes, shape);
   SceneCache *cache = scene_cache_new();
@@ -1587,6 +1559,136 @@ static void oversized_drag_fallback(void) {
   g_hash_table_unref(hidden);
   cairo_surface_destroy(surface);
   scene_cache_free(cache);
+  doc_free(d);
+}
+static void shared_snapshot_lifetime(void) {
+  Doc *d = fixture();
+  Shape *s = doc_find(d, "box"), *clone = shape_clone(s);
+  g_assert_true(clone->label == s->label);
+  shape_string_set(&clone->label, "Changed independently");
+  g_assert_cmpstr(s->label, ==, "Hello");
+  shape_free(clone);
+  DocSnapshot *snapshot = doc_snapshot(d, NULL);
+  char *before = doc_serialize(d, NULL);
+  shape_string_set(&s->label, "New value, old revision");
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, !=, after);
+  doc_free(d);
+  char *path = NULL;
+  int fd = g_file_open_tmp("ss-frozen-XXXXXX", &path, NULL);
+  close(fd);
+  g_assert_true(doc_write_segments(path, snapshot, NULL));
+  doc_snapshot_free(snapshot);
+  char *saved = NULL;
+  g_file_get_contents(path, &saved, NULL, NULL);
+  g_assert_cmpstr(saved, ==, before);
+  g_free(before);
+  g_free(after);
+  g_free(saved);
+  g_unlink(path);
+  g_free(path);
+}
+static void incremental_load_atomic(void) {
+  Doc *d = fixture();
+  char *path = NULL;
+  int fd = g_file_open_tmp("ss-load-XXXXXX", &path, NULL);
+  close(fd);
+  const char *valid =
+      "{\"unknown\":[{},3,\"ignored\"],\"version\":2,\"obj\\u0065cts\":[{"
+      "\"id\":\"ink\",\"type\":\"pen\",\"points\":[[0,0],[10,20]]}]}";
+  g_file_set_contents(path, valid, -1, NULL);
+  g_assert_true(doc_load(d, path, NULL));
+  g_assert_cmpuint(d->shapes->len, ==, 1);
+  g_assert_cmpuint(doc_find(d, "ink")->points->len, ==, 2);
+  char *before = doc_serialize(d, NULL);
+  const char *invalid[] = {
+      "{\"version\":2,\"objects\":[{\"type\":\"text\",\"label\":\"ok\"}],",
+      "{\"version\":2,\"objects\":[{\"type\":\"no-such-type\"}]}",
+      "{\"version\":2,\"objects\":[{\"id\":\"same\",\"type\":\"text\"},{\"id\":"
+      "\"same\",\"type\":\"text\"}]}",
+      "{\"version\":2,\"objects\":[{\"type\":\"line\",\"to\":\"missing\"}]}"};
+  for (guint i = 0; i < G_N_ELEMENTS(invalid); i++) {
+    g_file_set_contents(path, invalid[i], -1, NULL);
+    GError *error = NULL;
+    g_assert_false(doc_load(d, path, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    char *after = doc_serialize(d, NULL);
+    g_assert_cmpstr(after, ==, before);
+    g_free(after);
+  }
+  g_free(before);
+  doc_free(d);
+  g_unlink(path);
+  char *lock = g_strconcat(path, ".lock", NULL);
+  g_unlink(lock);
+  g_free(lock);
+  g_free(path);
+}
+static void overview_detail(void) {
+  Doc *d = doc_new("Overview");
+  Shape *shape = shape_new("text", 40, 40, 180, 80);
+  shape_string_set(&shape->label, "Overview\nlabel");
+  shape->font_size = 10;
+  g_ptr_array_add(d->shapes, shape);
+  double em=10*pango_cairo_font_map_get_resolution(PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default()))/72.;
+  const double zooms[] = {5/em, 6/em, 5.5/em, 4.9/em, 5.5/em, 6/em, 1};
+  const gboolean shown[] = {FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE};
+  for (int scale = 1; scale <= 2; scale++) {
+    SceneCache *cache = scene_cache_new();
+    scene_cache_set_interactive(cache, TRUE);
+    for (guint i = 0; i < G_N_ELEMENTS(zooms); i++) {
+      RenderStats before = render_stats();
+      cairo_surface_t *images[2];
+      for (int mode = 0; mode < 2; mode++) {
+        images[mode] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                  640 * scale, 300 * scale);
+        cairo_surface_set_device_scale(images[mode], scale, scale);
+        cairo_t *cr = cairo_create(images[mode]);
+        cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+        cairo_paint(cr);
+        if (mode)
+          settled_paint(cache, cr, d, NULL, zooms[i], 0, 0, 640, 300, FALSE,
+                        FALSE);
+        else {
+          cairo_scale(cr, zooms[i], zooms[i]);
+          draw_shape_detail(cr, d, shape, shown[i], TRUE, 0);
+        }
+        cairo_destroy(cr);
+        cairo_surface_flush(images[mode]);
+      }
+      guint8 *a = cairo_image_surface_get_data(images[0]),
+             *b = cairo_image_surface_get_data(images[1]);
+      gsize bytes = cairo_image_surface_get_stride(images[0]) * 300 * scale;
+      guint64 error = 0;
+      for (gsize j = 0; j < bytes; j++)
+        error += abs(a[j] - b[j]);
+      g_assert_cmpfloat((double)error / bytes, <, .01);
+      cairo_surface_destroy(images[0]);
+      cairo_surface_destroy(images[1]);
+      RenderStats after = render_stats();
+      if (i > 0 && !shown[i])
+        g_assert_cmpuint(after.layouts, ==, before.layouts);
+    }
+    cairo_surface_t *image = cairo_image_surface_create(
+        CAIRO_FORMAT_ARGB32, 640 * scale, 300 * scale);
+    cairo_surface_set_device_scale(image, scale, scale);
+    cairo_t *cr = cairo_create(image);
+    const double far[] = {.20, .22, .249, .25, .22, .20};
+    const gboolean coarse[] = {TRUE, TRUE, TRUE, FALSE, FALSE, TRUE};
+    for (guint i = 0; i < G_N_ELEMENTS(far); i++) {
+      settled_paint(cache, cr, d, NULL, far[i], 0, 0, 640, 300, FALSE, FALSE);
+      gsize native = 640u * 300u * scale * scale * 4;
+      g_assert_cmpuint(scene_cache_bytes(cache), >=,
+                       coarse[i] ? native / 4 : native);
+      g_assert_cmpuint(scene_cache_bytes(cache), <,
+                       (coarse[i] ? native / 4 : native) + 4096);
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(image);
+    scene_cache_free(cache);
+  }
+  g_assert_cmpstr(shape->label, ==, "Overview\nlabel");
   doc_free(d);
 }
 int main(int argc, char **argv) {
@@ -1631,6 +1733,9 @@ int main(int argc, char **argv) {
   g_test_add_func("/render/progressive-preview", progressive_preview);
   g_test_add_func("/render/spatial-visibility", spatial_visibility);
   g_test_add_func("/render/cached-scene-pixels", cached_scene_pixels);
+  g_test_add_func("/storage/frozen-lifetime", shared_snapshot_lifetime);
+  g_test_add_func("/storage/incremental-atomic", incremental_load_atomic);
+  g_test_add_func("/render/overview-detail", overview_detail);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

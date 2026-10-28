@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 *.ldv.json.lock
 *.ldv.json.tmp
+*.ldv.json.tmp.*
 *.ldv.json.bak

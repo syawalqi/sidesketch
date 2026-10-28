@@ -75,6 +75,7 @@ install: build/sidesketch
 	install -Dm644 MCP.md $(HOME)/.local/share/doc/sidesketch/MCP.md
 	install -Dm644 VALIDATION.md $(HOME)/.local/share/doc/sidesketch/VALIDATION.md
 	install -Dm644 ram-optimization-results.json $(HOME)/.local/share/doc/sidesketch/ram-optimization-results.json
+	install -Dm644 ram-031-results.json $(HOME)/.local/share/doc/sidesketch/ram-031-results.json
 	sed -i 's|^Exec=.*|Exec=$(HOME)/.local/bin/sidesketch %f|' $(HOME)/.local/share/applications/sidesketch.desktop
 	rm -f $(HOME)/.local/share/applications/lazydraw-desktop.desktop
 	rm -f $(HOME)/.local/share/icons/hicolor/scalable/apps/lazydraw-desktop.svg

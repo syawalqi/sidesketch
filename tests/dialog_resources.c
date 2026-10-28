@@ -76,6 +76,8 @@ static gboolean run_cycle(gpointer unused) {
     g_list_free(windows);
     g_assert_nonnull(current);
   }
+  if (current->cleanup_timer || current->raster_timer || current->saving)
+    return G_SOURCE_CONTINUE;
   sample();
   if (cycle++ == 8) {
     closing(current->window, NULL, current);

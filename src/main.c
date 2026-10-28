@@ -111,10 +111,8 @@ int main(int argc, char **argv) {
       else {
         Shape *copy = shape_clone(shape);
         shape_detach_geometry(d, copy);
-        g_free(copy->from);
-        g_free(copy->to);
-        copy->from = g_strdup("");
-        copy->to = g_strdup("");
+        shape_string_set(&copy->from, "");
+        shape_string_set(&copy->to, "");
         g_ptr_array_set_size(d->shapes, 0);
         g_ptr_array_add(d->shapes, copy);
       }

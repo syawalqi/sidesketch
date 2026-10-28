@@ -163,6 +163,11 @@ The native editor retains runtime bounds and viewport images within a shared
 Interactive paints compose available pixels; resumable low-priority work fills
 missing regions and sharpens zoom previews without changing document data. These previews can temporarily
 show incomplete newly exposed regions while navigation remains responsive.
+The native canvas also hides unreadable labels and uses text-placement bars in
+distant overviews. This affects only the interactive display: `render`, exports,
+object data and `--facts` retain full text and detail. Large ordinary state
+responses are frozen within one main-loop turn and sent as immutable segments;
+their schema, ordering and revision consistency remain unchanged.
 Fact requests do not retain
 a separate whole-document metric cache or screenshot loop. Colors refer to the
 default dark canvas; export themes can change automatic contrast.

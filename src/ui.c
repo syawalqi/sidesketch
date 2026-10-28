@@ -88,6 +88,7 @@ static Shape *selected_one(App *a) {
 static Shape *hit(App *a, double x, double y) {
   if (!a->scene)
     a->scene = scene_cache_new();
+  scene_cache_set_interactive(a->scene, TRUE);
   double tolerance = 6 / a->zoom;
   GPtrArray *near =
       scene_cache_query(a->scene, a->doc, x - tolerance, y - tolerance,
@@ -308,6 +309,24 @@ static void toggle_toolbar(App *a) {
   save_settings(a);
   gtk_widget_grab_focus(a->area);
 }
+static gboolean cleanup_idle(gpointer data) {
+  App *a = data;
+  if (g_get_monotonic_time() - a->last_activity < 500000 || a->view_timer ||
+      a->raster_timer || a->panning || a->dragging || a->saving ||
+      a->save_timer)
+    return G_SOURCE_CONTINUE;
+#ifdef __GLIBC__
+  malloc_trim(0);
+#endif
+  a->cleanup_timer = 0;
+  return G_SOURCE_REMOVE;
+}
+void app_schedule_cleanup(App *a) {
+  a->last_activity = g_get_monotonic_time();
+  if (!a->cleanup_timer)
+    a->cleanup_timer =
+        g_timeout_add_full(G_PRIORITY_LOW, 500, cleanup_idle, a, NULL);
+}
 static gboolean settle_view(gpointer data) {
   App *a = data;
   a->view_timer = 0;
@@ -315,6 +334,7 @@ static gboolean settle_view(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 static void view_changed(App *a) {
+  a->last_activity = g_get_monotonic_time();
   if (a->view_timer)
     g_source_remove(a->view_timer);
   a->view_timer = g_timeout_add(100, settle_view, a);
@@ -331,16 +351,15 @@ static gboolean warm_view(gpointer data) {
     gtk_widget_queue_draw(a->area);
   if (pending)
     return G_SOURCE_CONTINUE;
-#ifdef __GLIBC__
-  if (changed && !a->view_timer && !a->panning && !a->dragging)
-    malloc_trim(0); /* once after refinement; preserve all live font caches */
-#endif
+  if (changed)
+    app_schedule_cleanup(a);
   a->raster_timer = 0;
   return G_SOURCE_REMOVE;
 }
 struct SaveJob {
   GThread *thread;
-  char *path, *data, *document;
+  char *path, *document;
+  DocSnapshot *data;
   guint64 generation, revision;
   gint done;
   gboolean ok;
@@ -350,7 +369,7 @@ struct SaveJob {
 static gboolean autosave(gpointer data);
 static gpointer save_worker(gpointer data) {
   SaveJob *job = data;
-  job->ok = doc_write_snapshot(job->path, job->data, &job->error);
+  job->ok = doc_write_segments(job->path, job->data, &job->error);
   g_atomic_int_set(&job->done, 1);
   return NULL;
 }
@@ -372,7 +391,7 @@ static void finish_save(App *a, gboolean flushing) {
     g_error_free(job->error);
   }
   g_free(job->path);
-  g_free(job->data);
+  doc_snapshot_free(job->data);
   g_free(job->document);
   g_free(job);
   if (!flushing && a->save_pending && a->doc->dirty && !a->save_timer)
@@ -422,9 +441,9 @@ static gboolean autosave(gpointer data) {
     return G_SOURCE_REMOVE;
   }
   GError *error = NULL;
-  char *snapshot = doc_serialize(a->doc, &error);
+  DocSnapshot *snapshot = doc_snapshot(a->doc, &error);
   if (!snapshot || !a->doc->path) {
-    g_free(snapshot);
+    doc_snapshot_free(snapshot);
     g_clear_error(&error);
     a->save_failed = TRUE;
     app_refresh(a);
@@ -442,6 +461,7 @@ static gboolean autosave(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 void app_changed(App *a, const char *actor) {
+  a->last_activity = g_get_monotonic_time();
   g_free(a->last_actor);
   a->last_actor = g_strdup(actor);
   if (a->save_timer)
@@ -551,6 +571,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   a->height = gtk_widget_get_allocated_height(w);
   if (!a->scene)
     a->scene = scene_cache_new();
+  scene_cache_set_interactive(a->scene, TRUE);
   Doc view = *a->doc;
   gboolean translate_drag = a->drag_kind == 1;
   if (a->drag_shapes) {
@@ -608,7 +629,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   cairo_translate(c, a->pan_x, a->pan_y);
   cairo_scale(c, a->zoom, a->zoom);
   for (guint i = 0; i < dependent->len; i++)
-    draw_shape(c, &view, g_ptr_array_index(dependent, i));
+    scene_cache_draw_shape(a->scene, c, &view, g_ptr_array_index(dependent, i));
   g_ptr_array_unref(dependent);
   if (hidden)
     g_hash_table_unref(hidden);
@@ -619,14 +640,16 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     if (!scene_cache_drag(a->scene, c, &view, a->drag_shapes, a->zoom, dx,
                           dy)) {
       for (guint i = 0; i < a->drag_shapes->len; i++)
-        draw_shape(c, &view, g_ptr_array_index(a->drag_shapes, i));
+        scene_cache_draw_shape(a->scene, c, &view,
+                               g_ptr_array_index(a->drag_shapes, i));
     }
   } else if (a->drag_shapes) {
     for (guint i = 0; i < a->drag_shapes->len; i++)
-      draw_shape(c, &view, g_ptr_array_index(a->drag_shapes, i));
+      scene_cache_draw_shape(a->scene, c, &view,
+                             g_ptr_array_index(a->drag_shapes, i));
   }
   if (a->preview)
-    draw_shape(c, &view, a->preview);
+    scene_cache_draw_shape(a->scene, c, &view, a->preview);
   GHashTableIter it;
   gpointer id;
   g_hash_table_iter_init(&it, a->selection);
@@ -750,8 +773,7 @@ static void text_edit(App *a, Shape *target, double x, double y) {
   gboolean existing = target != NULL;
   Shape *s = target ? shape_clone(target) : shape_new("text", x, y, 240, 64);
   if (!existing) {
-    g_free(s->stroke);
-    s->stroke = g_strdup(a->stroke);
+    shape_string_set(&s->stroke, a->stroke);
   }
   g_hash_table_add(a->locked, g_strdup(s->id));
   GtkWidget *d = gtk_dialog_new_with_buttons(
@@ -775,8 +797,8 @@ static void text_edit(App *a, Shape *target, double x, double y) {
   if (result == GTK_RESPONSE_OK) {
     GtkTextIter start, end;
     gtk_text_buffer_get_bounds(buffer, &start, &end);
-    g_free(s->label);
-    s->label = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+    shape_string_take(&s->label,
+                      gtk_text_buffer_get_text(buffer, &start, &end, FALSE));
     if (!strcmp(s->type, "text"))
       shape_text_autosize(s);
     if (*s->label || existing) {
@@ -794,6 +816,7 @@ static void text_edit(App *a, Shape *target, double x, double y) {
 }
 static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
   App *a = data;
+  a->last_activity = g_get_monotonic_time();
   gtk_widget_grab_focus(w);
   if (e->button == 2 || (e->button == 1 && a->space)) {
     a->panning = TRUE;
@@ -874,17 +897,14 @@ static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
     g_hash_table_remove_all(a->selection);
     a->drag_kind = 0;
     a->preview = shape_new(a->tool, x, y, 1, 1);
-    g_free(a->preview->stroke);
-    a->preview->stroke = g_strdup(a->stroke);
-    g_free(a->preview->fill);
-    a->preview->fill = g_strdup(a->fill);
+    shape_string_set(&a->preview->stroke, a->stroke);
+    shape_string_set(&a->preview->fill, a->fill);
     a->preview->width = a->line_width;
     a->preview->dashed = a->dashed;
     if (!strcmp(a->tool, "line") || !strcmp(a->tool, "arrow")) {
       if (s && strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
           strcmp(s->type, "pen")) {
-        g_free(a->preview->from);
-        a->preview->from = g_strdup(s->id);
+        shape_string_set(&a->preview->from, s->id);
         g_hash_table_add(a->locked, g_strdup(s->id));
       }
     }
@@ -899,6 +919,7 @@ static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
 }
 static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
   App *a = data;
+  a->last_activity = g_get_monotonic_time();
   a->mouse_x = e->x;
   a->mouse_y = e->y;
   if (a->panning) {
@@ -978,12 +999,12 @@ static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
       s->w = x - s->x;
       s->h = y - s->y;
       Shape *end = hit(a, x, y);
-      g_free(s->to);
-      s->to = g_strdup(
-          end && strcmp(end->id, s->from) && strcmp(end->type, "line") &&
-                  strcmp(end->type, "arrow") && strcmp(end->type, "pen")
-              ? end->id
-              : "");
+      shape_string_set(&s->to, end && strcmp(end->id, s->from) &&
+                                       strcmp(end->type, "line") &&
+                                       strcmp(end->type, "arrow") &&
+                                       strcmp(end->type, "pen")
+                                   ? end->id
+                                   : "");
       if (*s->to)
         g_hash_table_add(a->locked, g_strdup(s->to));
     } else {
@@ -1003,6 +1024,7 @@ static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
 }
 static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
   App *a = data;
+  a->last_activity = g_get_monotonic_time();
   if (a->panning) {
     a->panning = FALSE;
     view_changed(a);
@@ -1051,6 +1073,7 @@ static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
 }
 static gboolean scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
   App *a = data;
+  a->last_activity = g_get_monotonic_time();
   double dx = 0, dy = 0;
   if (e->direction == GDK_SCROLL_SMOOTH)
     gdk_event_get_scroll_deltas((GdkEvent *)e, &dx, &dy);
@@ -1146,8 +1169,7 @@ static void paste_text(App *a, const char *text) {
         continue;
       char *newid = g_uuid_string_random();
       g_hash_table_insert(ids, g_strdup(s->id), g_strdup(newid));
-      g_free(s->id);
-      s->id = newid;
+      shape_string_take(&s->id, newid);
       s->x += 24;
       s->y += 24;
       for (guint k = 0; k < s->points->len; k++) {
@@ -1161,18 +1183,15 @@ static void paste_text(App *a, const char *text) {
       Shape *s = g_ptr_array_index(copies, i);
       char *from = g_strdup(g_hash_table_lookup(ids, s->from)),
            *to = g_strdup(g_hash_table_lookup(ids, s->to));
-      g_free(s->from);
-      s->from = from ? from : g_strdup("");
-      g_free(s->to);
-      s->to = to ? to : g_strdup("");
+      shape_string_take(&s->from, from ? from : g_strdup(""));
+      shape_string_take(&s->to, to ? to : g_strdup(""));
       if (*s->parent) {
         char *p = g_hash_table_lookup(groups, s->parent);
         if (!p) {
           p = g_uuid_string_random();
           g_hash_table_insert(groups, g_strdup(s->parent), p);
         }
-        g_free(s->parent);
-        s->parent = g_strdup(p);
+        shape_string_set(&s->parent, p);
       }
       commands_add(cmds, command_create(s));
       selection_add(a, s->id);
@@ -1183,11 +1202,10 @@ static void paste_text(App *a, const char *text) {
   } else {
     Shape *s = shape_new("text", (a->width / 2. - a->pan_x) / a->zoom,
                          (a->height / 2. - a->pan_y) / a->zoom, 300, 100);
-    g_free(s->label);
     const char *end = text + MIN(strlen(text), (gsize)16384);
     while (end > text && !g_utf8_validate(text, end - text, NULL))
       end--;
-    s->label = g_strndup(text, end - text);
+    shape_string_take(&s->label, g_strndup(text, end - text));
     shape_text_autosize(s);
     commands_add(cmds, command_create(s));
     selection_add(a, s->id);
@@ -1212,8 +1230,7 @@ static void group_selection(App *a, gboolean ungroup) {
     Shape *s = doc_find(a->doc, id);
     if (s) {
       Shape *k = shape_clone(s);
-      g_free(k->parent);
-      k->parent = g_strdup(group);
+      shape_string_set(&k->parent, group);
       commands_add(cmds, command_update(k));
       shape_free(k);
     }
@@ -1224,6 +1241,7 @@ static void group_selection(App *a, gboolean ungroup) {
 static void action(App *a, const char *name);
 static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
   App *a = data;
+  a->last_activity = g_get_monotonic_time();
   gboolean ctrl = e->state & GDK_CONTROL_MASK,
            shift = e->state & GDK_SHIFT_MASK;
   guint key = gdk_keyval_to_lower(e->keyval);
@@ -1417,10 +1435,8 @@ static Doc export_view(Export *e) {
     if (g_hash_table_contains(e->app->selection, s->id)) {
       Shape *copy = shape_clone(s);
       shape_detach_geometry(e->app->doc, copy);
-      g_free(copy->from);
-      g_free(copy->to);
-      copy->from = g_strdup("");
-      copy->to = g_strdup("");
+      shape_string_set(&copy->from, "");
+      shape_string_set(&copy->to, "");
       g_ptr_array_add(view.shapes, copy);
     }
   }
@@ -1721,12 +1737,7 @@ static void export_dialog(App *a) {
   }
   g_free(e.cached);
   gtk_widget_destroy(d);
-#ifdef __GLIBC__
-  /* Reopening the popup leaves freed pixel buffers in malloc arenas. Return
-   * those free pages once on close, without evicting live font/layout caches.
-   */
-  malloc_trim(0);
-#endif
+  app_schedule_cleanup(a);
 }
 
 static char *data_path(void) {
@@ -2776,6 +2787,8 @@ static int app_run_full(int argc, char **argv, const char *path,
     g_source_remove(a.view_timer);
   if (a.raster_timer)
     g_source_remove(a.raster_timer);
+  if (a.cleanup_timer)
+    g_source_remove(a.cleanup_timer);
   g_source_remove(sigterm);
   g_source_remove(sigint);
   if (a.saving)

@@ -76,7 +76,10 @@ class ProcessMemory:
             parts = self.scan()
             rss = sum(p.get('Rss', 0) for p in parts)
             pss = sum(p.get('Pss', 0) for p in parts)
-            self.bound = max(self.bound, sum(p.get('hwm', 0) for p in parts))
+            # Kernel RSS counters can lag smaps_rollup briefly. Never report a
+            # bound below the resident memory observed in the same sample.
+            self.bound = max(self.bound, sum(max(p.get('hwm', 0), p.get('Rss', 0))
+                                             for p in parts))
             self.peak_pss = max(self.peak_pss, pss)
             self.phases[self.phase] = max(self.phases.get(self.phase, 0), rss)
             if rss > self.peak['rss_bytes']:

@@ -218,7 +218,10 @@ static gboolean measure_layout(PangoLayout *l, PangoFontDescription *f,
   return MAX(logical->width, ink->x + ink->width) - MIN(0, ink->x) <= w &&
          MAX(logical->height, ink->y + ink->height) - MIN(0, ink->y) <= h;
 }
+static RenderStats counters;
+RenderStats render_stats(void) { return counters; }
 PangoLayout *canvas_text_layout(cairo_t *c) {
+  counters.layouts++;
   /* Layout uses canvas units, independent of view/export scale. In particular,
    * Pango's line-spacing metrics must not inherit the drawing transform. */
   cairo_save(c);
@@ -461,11 +464,12 @@ void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
     cairo_surface_destroy(surface);
   }
 }
-void draw_shape(cairo_t *c, Doc *d, Shape *s) {
+void draw_shape_detail(cairo_t *c, Doc *d, Shape *s, gboolean text,
+                       gboolean bars, double min_width) {
   cairo_save(c);
   cairo_new_path(c);
   shape_path(c, d, s);
-  cairo_set_line_width(c, s->width);
+  cairo_set_line_width(c, MAX(s->width, min_width));
   cairo_set_line_cap(c, CAIRO_LINE_CAP_ROUND);
   cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
   double dash[] = {8, 6};
@@ -493,7 +497,29 @@ void draw_shape(cairo_t *c, Doc *d, Shape *s) {
                   b.y - len * sin(angle + .45));
     cairo_stroke(c);
   }
-  if (*s->label) {
+  if (*s->label && !text && bars && !strcmp(s->type, "text")) {
+    counters.placeholders++;
+    /* A placement hint, not a text layout. Keep it inside the saved rectangle.
+     */
+    source(c, label_color(c, s), .35);
+    const char *line = s->label;
+    for (int row = 0; row < 3 && *line; row++) {
+      const char *end = strchr(line, '\n');
+      gsize bytes = end ? (gsize)(end - line) : strlen(line);
+      double y = s->y + s->padding + row * s->font_size * s->line_height;
+      if (y >= s->y + s->h)
+        break;
+      double width = MIN(MAX(0, s->w - 2 * s->padding),
+                         g_utf8_strlen(line, bytes) * s->font_size * .55);
+      cairo_rectangle(c, s->x + s->padding, y, width,
+                      MIN(MAX(min_width, s->font_size * .12), s->y + s->h - y));
+      cairo_fill(c);
+      if (!end)
+        break;
+      line = end + 1;
+    }
+  }
+  if (*s->label && text) {
     TextMetrics m;
     PangoLayout *l = shape_layout(c, d, s, &m);
     source(c, label_color(c, s), 1);
@@ -505,6 +531,7 @@ void draw_shape(cairo_t *c, Doc *d, Shape *s) {
       cairo_clip(c);
     }
     cairo_move_to(c, m.x, m.y);
+    counters.glyph_draws++;
     pango_cairo_show_layout(c, l);
     cairo_restore(c);
     if (m.overflow && box_label) {
@@ -518,6 +545,9 @@ void draw_shape(cairo_t *c, Doc *d, Shape *s) {
     g_object_unref(l);
   }
   cairo_restore(c);
+}
+void draw_shape(cairo_t *c, Doc *d, Shape *s) {
+  draw_shape_detail(c, d, s, TRUE, FALSE, 0);
 }
 void draw_document(cairo_t *c, Doc *d) {
   double left, top, right, bottom;
