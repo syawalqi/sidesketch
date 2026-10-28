@@ -154,6 +154,8 @@ GPtrArray *scene_cache_query(SceneCache *cache, Doc *doc, double x, double y,
 void scene_cache_paint(SceneCache *cache, cairo_t *cr, Doc *doc,
                        GHashTable *hidden, double zoom, double px, double py,
                        int w, int h, gboolean approximate, gboolean grid);
+gboolean scene_cache_step(SceneCache *cache, Doc *doc, gint64 deadline,
+                          gboolean *changed);
 gboolean scene_cache_warm(SceneCache *cache, Doc *doc);
 gsize scene_cache_bytes(SceneCache *cache);
 void scene_cache_end_drag(SceneCache *cache);

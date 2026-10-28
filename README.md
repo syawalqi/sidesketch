@@ -186,10 +186,15 @@ pagination, conflicts, subscription ordering, and examples.
 Large canvases cache painted 512-pixel tiles, including the dot grid, with a
 128 MiB maximum raster-buffer budget. Visible shapes and labels are painted
 together directly into those tiles so they stay aligned at every zoom. Panning
-reuses the pixels; rapid zooming reprojects them and sharpens after a 100 ms pause.
-Moving selections use a transparent image overlay within the same budget.
-Optional border prewarming stops when complete; there is no permanent redraw
-loop. A spatial index speeds up picking; edits and undo retain only changed
+reuses the pixels without expensive bilinear filtering. Rapid zooming keeps
+cached previews moving while newly exposed areas fill progressively. Missing
+and replacement tiles are built in resumable low-priority callbacks, with a
+1.5 ms work budget during navigation and 4 ms afterward (individual Cairo/Pango
+operations can overrun those soft deadlines). Settled refinement begins after
+100 ms without view input. Old previews, unfinished tiles, and moving-selection
+overlays share the same raster budget. Oversized backing stores reduce tile
+resolution when needed to fit the working set. Optional border prewarming stops
+when complete; there is no permanent redraw loop. A spatial index speeds up picking; edits and undo retain only changed
 object copies. Autosave writes revision snapshots in the background, while
 explicit save and close wait for the latest drawing to reach disk. The first
 view of uncached content can take longer. See [validation measurements](VALIDATION.md).
@@ -204,10 +209,12 @@ make test-ui                    # actual native interactions; existing display
 python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
 python3 tests/resources.py       # process memory and 1000-object workload
 python3 tests/usage_resources.py DRAWING --output build/usage.json
-make build/test-large-scene build/test-fullscreen build/test-fullscreen-ui
+make build/test-large-scene build/test-fullscreen build/test-fullscreen-ui build/test-navigation-ui
 build/test-large-scene DRAWING   # warm rendering, picking, and edit benchmark
 build/test-fullscreen DRAWING    # half-width/fullscreen at 1×/2× rendering scale
 python3 tests/fullscreen_ui.py DRAWING --output build/fullscreen-ui.json
+SIDESKETCH_FULLSCREEN_BIN=build/test-navigation-ui python3 tests/fullscreen_ui.py DRAWING --output build/navigation-ui.json
+# Optional --x X --y Y --zoom Z selects the navigation benchmark's starting view.
 python3 tests/large_scene_ui.py DRAWING --binary build/sidesketch --output build/large-ui.json
 make build/test-dialog-resources build/test-font-resources
 python3 tests/dialog_resources.py DRAWING --output build/dialogs.json

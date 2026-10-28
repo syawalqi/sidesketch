@@ -40,6 +40,7 @@ int main(int argc, char **argv) {
     if (i >= 4)
       frames[i - 4] = elapsed;
     cairo_destroy(c);
+    while (scene_cache_warm(cache, d)) {}
   }
   for (int i = 0; i < 40; i++) {
     double start = clock_ms();
@@ -70,6 +71,7 @@ int main(int argc, char **argv) {
     scene_cache_paint(cache, c, d, NULL, .1, -5385.885370685925 * .1,
                       -2281.321032449573 * .1, 764, 751, FALSE, FALSE);
     cairo_destroy(c);
+    while (scene_cache_warm(cache, d)) {}
   }
   double start = clock_ms();
   snapshot = doc_serialize(d, &error);

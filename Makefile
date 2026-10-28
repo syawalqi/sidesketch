@@ -37,6 +37,9 @@ build/test-fullscreen: tests/fullscreen.c src/model.c src/scene.c src/render.c s
 build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) src/ld.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen_ui.c src/model.c src/scene.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
+build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) src/ld.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/navigation_ui.c src/model.c src/scene.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
 SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
 build/test-sanitize: tests/test.c src/model.c src/scene.c src/render.c src/export.c src/ld.h
 	@mkdir -p build

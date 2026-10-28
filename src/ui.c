@@ -177,8 +177,15 @@ static void view_changed(App *a) {
 }
 static gboolean warm_view(gpointer data) {
   App *a = data;
-  if (!a->view_timer && !a->dragging && !a->panning &&
-      scene_cache_warm(a->scene, a->doc))
+  gboolean changed;
+  /* Leave more headroom for GTK presentation while input is arriving. The
+   * deadline is soft because a single Pango/Cairo operation is atomic. */
+  gint64 budget = a->view_timer || a->panning ? 1500 : 4000;
+  gboolean pending = scene_cache_step(a->scene, a->doc,
+                                      g_get_monotonic_time() + budget, &changed);
+  if (changed)
+    gtk_widget_queue_draw(a->area);
+  if (pending)
     return G_SOURCE_CONTINUE;
   a->raster_timer = 0;
   return G_SOURCE_REMOVE;
@@ -394,8 +401,6 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   App *a = data;
   a->width = gtk_widget_get_allocated_width(w);
   a->height = gtk_widget_get_allocated_height(w);
-  cairo_set_source_rgb(c, .098, .118, .149);
-  cairo_paint(c);
   if (!a->scene)
     a->scene = scene_cache_new();
   Doc view = *a->doc;
@@ -447,8 +452,9 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
       }
   }
   scene_cache_paint(a->scene, c, a->doc, hidden, a->zoom, a->pan_x, a->pan_y,
-                    a->width, a->height, a->view_timer || a->panning, a->grid);
-  if (!a->raster_timer && !a->view_timer && !a->dragging && !a->panning)
+                    a->width, a->height, a->view_timer || a->panning || a->dragging,
+                    a->grid);
+  if (!a->raster_timer)
     a->raster_timer = g_idle_add_full(G_PRIORITY_LOW, warm_view, a, NULL);
   cairo_save(c);
   cairo_translate(c, a->pan_x, a->pan_y);

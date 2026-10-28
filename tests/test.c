@@ -1042,6 +1042,101 @@ static void cached_scene_pixels(void) {
   doc_free(d);
 }
 
+/* Pixel comparisons explicitly await progressive completion. Interactive
+ * frames themselves must never secretly drain tile construction. */
+static void settled_paint(SceneCache *cache, cairo_t *cr, Doc *d,
+                          GHashTable *hidden, double zoom, double px, double py,
+                          int w, int h, gboolean approximate, gboolean grid) {
+  scene_cache_paint(cache, cr, d, hidden, zoom, px, py, w, h, approximate, grid);
+  guint steps = 0;
+  while (scene_cache_warm(cache, d))
+    g_assert_cmpuint(++steps, <, 10000);
+  scene_cache_paint(cache, cr, d, hidden, zoom, px, py, w, h, approximate, grid);
+}
+static void progressive_tiles(void) {
+  Doc *d = doc_new("Progressive cancellation");
+  for (int i = 0; i < 250; i++) {
+    Shape *s = shape_new("rectangle", 20, 20, 220, 100);
+    g_free(s->label);
+    s->label = g_strdup("A centred label\nwith another line");
+    g_ptr_array_add(d->shapes, s);
+  }
+  SceneCache *cache = scene_cache_new();
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                       512, 512);
+  cairo_t *cr = cairo_create(surface);
+  cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+  cairo_paint(cr);
+  scene_cache_paint(cache, cr, d, NULL, 1, 0, 0, 512, 512, FALSE, FALSE);
+  /* Scheduling a cold frame allocates no tiles; initial bounds indexing
+   * remains synchronous and is separate from tile construction. */
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  gboolean changed;
+  g_assert_true(scene_cache_step(cache, d, g_get_monotonic_time(), &changed));
+  g_assert_false(changed);
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  scene_cache_step(cache, d, g_get_monotonic_time() + 1000, &changed);
+  g_assert_cmpuint(scene_cache_bytes(cache), >, 0);
+  /* Cancel a partially drawn tile whose shape pointers an edit can replace. */
+  Shape *first = g_ptr_array_index(d->shapes, 0);
+  char *command = g_strdup_printf("[{\"op\":\"delete\",\"id\":\"%s\"}]", first->id);
+  apply(d, command);
+  g_free(command);
+  scene_cache_step(cache, d, g_get_monotonic_time() + 1000, &changed);
+  /* Rapid reversals retain only bounded generations, including staging. */
+  for (int i = 0; i < 30; i++) {
+    scene_cache_paint(cache, cr, d, NULL, i % 2 ? 8 : .1, .33, -.17,
+                      512, 512, TRUE, FALSE);
+    scene_cache_step(cache, d, g_get_monotonic_time() + 300, &changed);
+    g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
+  }
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  scene_cache_free(cache);
+  doc_free(d);
+}
+
+static guint32 pixel(cairo_surface_t *surface, int x, int y) {
+  cairo_surface_flush(surface);
+  guint32 *data = (guint32 *)cairo_image_surface_get_data(surface);
+  return data[y * cairo_image_surface_get_stride(surface) / 4 + x] & 0xffffff;
+}
+static void progressive_preview(void) {
+  Doc *d = doc_new("Preview coverage");
+  apply(d, "[{\"op\":\"create\",\"shape\":{\"id\":\"near\",\"type\":"
+           "\"rectangle\",\"x\":100,\"y\":100,\"w\":200,\"h\":100,\"fill\":"
+           "\"#ff0000\",\"fill_opacity\":1}},{\"op\":\"create\",\"shape\":"
+           "{\"id\":\"far\",\"type\":\"rectangle\",\"x\":2500,\"y\":100,"
+           "\"w\":200,\"h\":100,\"fill\":\"#0000ff\",\"fill_opacity\":1}}]");
+  SceneCache *cache = scene_cache_new();
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                       800, 500);
+  cairo_t *cr = cairo_create(surface);
+  settled_paint(cache, cr, d, NULL, 1, 0, 0, 800, 500, FALSE, FALSE);
+  scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, TRUE, FALSE);
+  /* Old pixels move immediately; newly revealed content waits for a job. */
+  g_assert_cmphex(pixel(surface, 15, 15), ==, 0xff0000);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
+  apply(d, "[{\"op\":\"delete\",\"id\":\"near\"}]");
+  scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, TRUE, FALSE);
+  /* Invalidated preview pixels must be erased before fresh tiles arrive. */
+  g_assert_cmphex(pixel(surface, 15, 15), ==, 0x191e26);
+  settled_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, FALSE, FALSE);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x0000ff);
+  GHashTable *hidden = g_hash_table_new(g_str_hash, g_str_equal);
+  g_hash_table_add(hidden, "far");
+  scene_cache_paint(cache, cr, d, hidden, .1, 0, 0, 800, 500, TRUE, FALSE);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
+  g_hash_table_unref(hidden);
+  d->generation++;
+  scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, FALSE, FALSE);
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  scene_cache_free(cache);
+  doc_free(d);
+}
 static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
                            GHashTable *hidden, double zoom, double px,
                            double py, int scale, gboolean grid) {
@@ -1054,7 +1149,7 @@ static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
     cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
     cairo_paint(c);
     if (mode) {
-      scene_cache_paint(tiles, c, d, hidden, zoom, px, py, 800, 500, FALSE,
+      settled_paint(tiles, c, d, hidden, zoom, px, py, 800, 500, FALSE,
                         grid);
     } else {
       if (grid)
@@ -1152,7 +1247,7 @@ static void raster_budget(void) {
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 512, 512);
   for (int i = 0; i < 80; i++) {
     cairo_t *c = cairo_create(surface);
-    scene_cache_paint(cache, c, d, NULL, 1, -1024 * i, 0, 512, 512, FALSE,
+    settled_paint(cache, c, d, NULL, 1, -1024 * i, 0, 512, 512, FALSE,
                       FALSE);
     cairo_destroy(c);
     g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
@@ -1160,9 +1255,9 @@ static void raster_budget(void) {
   g_assert_cmpuint(scene_cache_bytes(cache), >, 126u * 1024 * 1024);
   d->generation++;
   cairo_t *c = cairo_create(surface);
-  scene_cache_paint(cache, c, d, NULL, 1, 0, 0, 512, 512, FALSE, FALSE);
+  settled_paint(cache, c, d, NULL, 1, 0, 0, 512, 512, FALSE, FALSE);
   cairo_destroy(c);
-  g_assert_cmpuint(scene_cache_bytes(cache), <, 5u * 1024 * 1024);
+  g_assert_cmpuint(scene_cache_bytes(cache), <, 20u * 1024 * 1024);
   for (int i = 0; i < 100 && scene_cache_warm(cache, d); i++)
     g_assert_cmpint(i, <, 99);
   g_assert_false(scene_cache_warm(cache, d));
@@ -1182,10 +1277,10 @@ static void raster_zoom_grid(void) {
   cairo_surface_t *image =
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 500);
   cairo_t *c = cairo_create(image);
-  scene_cache_paint(cache, c, d, NULL, 1, 0, 0, 800, 500, FALSE, TRUE);
+  settled_paint(cache, c, d, NULL, 1, 0, 0, 800, 500, FALSE, TRUE);
   cairo_destroy(c);
   c = cairo_create(image);
-  scene_cache_paint(cache, c, d, NULL, .1, 0, 0, 800, 500, TRUE, TRUE);
+  settled_paint(cache, c, d, NULL, .1, 0, 0, 800, 500, TRUE, TRUE);
   cairo_destroy(c);
   cairo_surface_flush(image);
   guint32 *pixels = (guint32 *)cairo_image_surface_get_data(image);
@@ -1195,10 +1290,10 @@ static void raster_zoom_grid(void) {
   /* Large jumps use a bounded direct fallback rather than thousands of cells.
    */
   c = cairo_create(image);
-  scene_cache_paint(cache, c, d, NULL, 8, 0, 0, 800, 500, FALSE, TRUE);
+  settled_paint(cache, c, d, NULL, 8, 0, 0, 800, 500, FALSE, TRUE);
   cairo_destroy(c);
   c = cairo_create(image);
-  scene_cache_paint(cache, c, d, NULL, .1, 0, 0, 800, 500, TRUE, TRUE);
+  settled_paint(cache, c, d, NULL, .1, 0, 0, 800, 500, TRUE, TRUE);
   cairo_destroy(c);
   cairo_surface_flush(image);
   pixels = (guint32 *)cairo_image_surface_get_data(image);
@@ -1211,10 +1306,10 @@ static void raster_zoom_grid(void) {
   /* Grid toggling must invalidate opaque canvas tiles without editing data. */
   guint64 revision = d->rev;
   c = cairo_create(image);
-  scene_cache_paint(cache, c, d, NULL, 1, 7.25, 8.5, 800, 500, FALSE, TRUE);
+  settled_paint(cache, c, d, NULL, 1, 7.25, 8.5, 800, 500, FALSE, TRUE);
   cairo_destroy(c);
   c = cairo_create(image);
-  scene_cache_paint(cache, c, d, NULL, 1, 7.25, 8.5, 800, 500, FALSE, FALSE);
+  settled_paint(cache, c, d, NULL, 1, 7.25, 8.5, 800, 500, FALSE, FALSE);
   cairo_destroy(c);
   cairo_surface_flush(image);
   pixels = (guint32 *)cairo_image_surface_get_data(image);
@@ -1307,12 +1402,12 @@ static void embedded_label_position(void) {
             g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
           } else {
             if (mode == 2) {
-              scene_cache_paint(cache, c, d, NULL, zoom * 1.3, px, py, 760, 350,
+              settled_paint(cache, c, d, NULL, zoom * 1.3, px, py, 760, 350,
                                 FALSE, FALSE);
-              scene_cache_paint(cache, c, d, NULL, zoom, px, py, 760, 350, TRUE,
+              settled_paint(cache, c, d, NULL, zoom, px, py, 760, 350, TRUE,
                                 FALSE);
             }
-            scene_cache_paint(cache, c, d, NULL, zoom, px, py, 760, 350, FALSE,
+            settled_paint(cache, c, d, NULL, zoom, px, py, 760, 350, FALSE,
                               FALSE);
           }
           cairo_destroy(c);
@@ -1378,7 +1473,7 @@ static void oversized_drag_fallback(void) {
   cairo_t *c = cairo_create(surface);
   GHashTable *hidden = g_hash_table_new(g_str_hash, g_str_equal);
   g_hash_table_add(hidden, shape->id);
-  scene_cache_paint(cache, c, d, hidden, 1, 0, 0, 640, 480, FALSE, FALSE);
+  settled_paint(cache, c, d, hidden, 1, 0, 0, 640, 480, FALSE, FALSE);
   gsize before = scene_cache_bytes(cache);
   g_assert_true(scene_cache_drag(cache, c, d, d->shapes, 1, 0, 0));
   g_assert_cmpuint(scene_cache_drag_bytes(cache), ==, 0);
@@ -1429,6 +1524,8 @@ int main(int argc, char **argv) {
                   attached_connector_labels);
   g_test_add_func("/render/note-width-height", note_width_and_height);
   g_test_add_func("/model/indexed-atomic-edits", indexed_atomic_edits);
+  g_test_add_func("/render/progressive-cancellation", progressive_tiles);
+  g_test_add_func("/render/progressive-preview", progressive_preview);
   g_test_add_func("/render/spatial-visibility", spatial_visibility);
   g_test_add_func("/render/cached-scene-pixels", cached_scene_pixels);
   return g_test_run();

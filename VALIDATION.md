@@ -1,4 +1,105 @@
-# Validation — 2026-10-28: embedded-label alignment
+# Validation — 2026-10-28: fullscreen panning and progressive zoom
+
+Interactive paints now compose cached pixels and schedule missing content;
+there is no synchronous shape/text fallback for zoom holes or large jumps.
+Tile construction resumes between individual shapes in low-priority callbacks,
+using soft deadlines of 1.5 ms during navigation and 4 ms afterward. A complete
+old viewport remains available during rapid zoom reversals, and completed new
+tiles replace it progressively. Expired work is cancelled on target changes,
+edits, document/generation changes, and hidden-selection changes. Invalidation
+covers both generations, including reorder operations. Only complete tiles are
+published. Layout-cache scopes end before yielding to the event loop.
+
+Nearest-neighbour sampling avoids bilinear filtering of the whole backing store
+on fractional pans. The canvas background is painted only where neither bank
+covers it, avoiding a redundant fullscreen memory pass. Shapes and labels still
+share one destination transform and one bitmap. Existing tiles, preview tiles,
+staging, and drag overlays share 127 MiB, with 1 MiB reserved for the grid.
+Oversized backing stores reduce tile resolution to keep the working set bounded.
+
+## On-screen measurements
+
+The earlier tests timed off-screen paints and warmed tiles between timed frames;
+they did not establish actual display cadence and used integer-only pan steps.
+The new optional navigation test drives actual GTK draws through the frame clock,
+records draw durations and work callbacks, and retains completed GDK frame timings
+for backend-reported presentation intervals. It tests fractional diagonal pans,
+continuous zooming, zoom bursts with settling pauses, and repeated fullscreen
+panning. Test windows, config, and drawing files are isolated. The sizing helper
+reapplies asynchronous configure requests before sampling.
+
+A matched 7,403-object copy at 1536 × 817 logical pixels and native 2× backing
+scale measured:
+
+| Scenario / p95 | Previous build | Updated build |
+|---|---:|---:|
+| Fullscreen fractional pan: drawing | 15.6 ms | 5.5 ms |
+| Fullscreen fractional pan: frame-clock interval | 32.4 ms | 16.7 ms |
+| Zoom bursts with pauses: frame-clock interval | 50.0 ms | 20.1 ms |
+| Zoom bursts with pauses: drawing | 34.2 ms | 7.9 ms |
+
+The actual open drawing was rechecked: it now contains **7,616 objects** and has
+a different saved path from the older benchmark. A fresh private copy and its
+current viewport were tested separately. Fullscreen pan drawing p95 was
+5.8–5.9 ms, frame-clock interval p95 16.7 ms, and backend presentation interval
+p95 about 17.7 ms. Rapid zoom scenarios had frame-clock p95 19.0–20.3 ms and
+maximum gaps below 32 ms in that run. Work callbacks peaked around 3.0 ms during
+continuous input and 4.9 ms in the settling scenario. The raster samples were
+30–68 MiB. This supports approximately 60 Hz warmed fullscreen panning on this
+machine; rapid zooming can still miss a refresh. Individual Cairo/Pango calls
+are atomic, so deadlines are not hard real-time limits. Initial spatial-index
+construction also remains synchronous (the cold headless paint can take about
+80 ms on this drawing); it is separate from warmed navigation. Newly exposed regions
+can briefly show background as content fills, and moving previews may pixelate.
+
+## Checks
+
+- All 35 core tests pass, including the prior embedded-label center comparisons
+  at 1×/2×, fractional transforms, positive/negative coordinates, and drag overlays.
+- Progressive regressions cover cold paint without raster generation, expired
+  deadlines, edits interrupting unfinished tiles, rapid 10–800% reversals,
+  retained preview coverage, progressive filling, preview deletion/hiding, and
+  document generation reset. Settled pixel references explicitly await completion.
+- Native UI passes normally, with `GDK_SCALE=2`, and with the toolbar initially
+  hidden. All 19 integration and 13 MCP tests pass.
+- The complete address/undefined/float-cast sanitizer suite passes, including
+  native UI, integration, MCP, model leak checks and protocol leak checks.
+  Dedicated leak-enabled progressive-cancellation, progressive-preview and
+  raster-budget runs also pass.
+- The separate native interaction/resource benchmark passed three fullscreen
+  cycles: final RSS/PSS were about 207/168 MiB, stable between the last two
+  cycles, including its additional full-size off-screen buffer. Retained raster
+  buffers were about 62 MiB. Settled ten-second idle CPU was 0.014% of one core,
+  with zero redraws and no pending save/prewarm. The actual displayed navigation
+  process sampled roughly 114–183 MiB RSS without that extra buffer. These are
+  workload measurements, not universal memory bounds. Native shown/hidden
+  toolbar screenshots were visually checked from the isolated current drawing.
+- The headless benchmark now includes integer and fractional horizontal/diagonal
+  pans. It reports cold paint separately from readiness and includes one bounded
+  construction step inside each pan/zoom sample instead of hiding a full warmup.
+
+Useful commands:
+
+```sh
+make check
+GDK_SCALE=2 python3 tests/run-ui.py
+SIDESKETCH_TEST_TOOLBAR_HIDDEN=1 python3 tests/run-ui.py
+make check-sanitize
+make build/test-navigation-ui build/test-fullscreen build/test-fullscreen-ui
+SIDESKETCH_FULLSCREEN_BIN=build/test-navigation-ui python3 tests/fullscreen_ui.py DRAWING --x X --y Y --zoom Z --output build/navigation.json
+build/test-fullscreen DRAWING
+python3 tests/fullscreen_ui.py DRAWING --output build/fullscreen-ui.json
+```
+
+Local artifacts are `build/progressive-*.log`, `build/progressive-*.json[l]`,
+`build/navigation-presented-{baseline,final}.json`, and
+`build/navigation-current-presented.json`. Private drawings and screenshots are
+not tracked. Measurements below are historical and describe their earlier
+rendering implementation and timing method.
+
+---
+
+# Historical validation — 2026-10-28: embedded-label alignment
 
 The settled interactive renderer could shift a block's geometry relative to its
 label after zooming. On the real drawing's “Tambah” buttons at 43.3838% zoom and
