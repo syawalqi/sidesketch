@@ -45,6 +45,50 @@ char *json_string(JsonNode *n, gboolean pretty) {
 static JsonNode *member(JsonObject *o, const char *k) {
   return json_object_has_member(o, k) ? json_object_get_member(o, k) : NULL;
 }
+/* Parse/validate the complete input, but discard large array payloads as each
+ * element arrives. Used only where callers need metadata, never document data.
+ * String arrays remain available for deleted IDs and selection metadata. */
+static void metadata_element(JsonParser *parser, JsonArray *array, gint index,
+                             gpointer data) {
+  guint length = json_array_get_length(array);
+  if (!length)
+    return;
+  JsonNode *node = json_array_get_element(array, length - 1);
+  if (JSON_NODE_HOLDS_VALUE(node) &&
+      json_node_get_value_type(node) == G_TYPE_STRING)
+    return;
+  GHashTable *revisions = data;
+  if (revisions && JSON_NODE_HOLDS_OBJECT(node)) {
+    JsonObject *o = json_node_get_object(node);
+    if (json_object_has_member(o, "id") &&
+        json_object_has_member(o, "revision")) {
+      JsonNode *id = json_object_get_member(o, "id"),
+               *revision = json_object_get_member(o, "revision");
+      if (JSON_NODE_HOLDS_VALUE(id) &&
+          json_node_get_value_type(id) == G_TYPE_STRING &&
+          JSON_NODE_HOLDS_VALUE(revision) &&
+          (json_node_get_value_type(revision) == G_TYPE_INT64 ||
+           json_node_get_value_type(revision) == G_TYPE_DOUBLE)) {
+        guint64 *value = g_new(guint64, 1);
+        *value = json_node_get_int(revision);
+        g_hash_table_replace(revisions, g_strdup(json_node_get_string(id)),
+                             value);
+      }
+    }
+  }
+  json_array_remove_element(array, length - 1);
+}
+JsonNode *json_parse_metadata(const char *text, GHashTable *revisions,
+                              GError **error) {
+  JsonParser *parser = json_parser_new();
+  g_signal_connect(parser, "array-element", G_CALLBACK(metadata_element),
+                   revisions);
+  JsonNode *result = NULL;
+  if (json_parser_load_from_data(parser, text, -1, error))
+    result = json_node_ref(json_parser_get_root(parser));
+  g_object_unref(parser);
+  return result;
+}
 const char *jstr(JsonObject *o, const char *k, const char *f) {
   JsonNode *n = member(o, k);
   return n && JSON_NODE_HOLDS_VALUE(n) &&
@@ -98,7 +142,7 @@ void shape_free(Shape *s) {
   if (!s)
     return;
   g_free(s->encoded);
-  shape_free(s->encoded_source);
+  g_clear_pointer(&s->encoded_source, g_bytes_unref);
   g_free(s->id);
   g_free(s->type);
   g_free(s->label);
@@ -515,14 +559,78 @@ static gboolean shape_equal(const Shape *a, const Shape *b) {
          (!a->points->len || !memcmp(a->points->data, b->points->data,
                                      a->points->len * sizeof(Point)));
 }
+/* An exact packed snapshot avoids a second Shape, thirteen string allocations
+ * and another GArray per serialized object. Compare without allocating, and
+ * retain direct-mutation detection instead of trusting revision counters. */
+static gboolean snapshot_part(GByteArray *out, const guint8 **cursor,
+                              gsize *remaining, const void *data, gsize size) {
+  if (out) {
+    g_byte_array_append(out, data, size);
+    return TRUE;
+  }
+  if (*remaining < size || memcmp(*cursor, data, size))
+    return FALSE;
+  *cursor += size;
+  *remaining -= size;
+  return TRUE;
+}
+static gboolean shape_snapshot(const Shape *s, GByteArray *out) {
+  gsize remaining = 0;
+  const guint8 *cursor = s->encoded_source
+                             ? g_bytes_get_data(s->encoded_source, &remaining)
+                             : NULL;
+#define PART(k)                                                                \
+  if (!snapshot_part(out, &cursor, &remaining, &s->k, sizeof(s->k)))           \
+  return FALSE
+  PART(x);
+  PART(y);
+  PART(w);
+  PART(h);
+  PART(width);
+  PART(rev);
+  PART(dashed);
+  PART(elbow);
+  PART(font_size);
+  PART(padding);
+  PART(fill_opacity);
+  PART(line_height);
+  PART(bold);
+#undef PART
+#define PART(k)                                                                \
+  if (!snapshot_part(out, &cursor, &remaining, s->k, strlen(s->k) + 1))        \
+  return FALSE
+  PART(id);
+  PART(type);
+  PART(label);
+  PART(stroke);
+  PART(fill);
+  PART(parent);
+  PART(from);
+  PART(to);
+  PART(font);
+  PART(text_color);
+  PART(align);
+  PART(valign);
+  PART(fit);
+#undef PART
+  return snapshot_part(out, &cursor, &remaining, &s->points->len,
+                       sizeof(s->points->len)) &&
+         (!s->points->len ||
+          snapshot_part(out, &cursor, &remaining, s->points->data,
+                        s->points->len * sizeof(Point))) &&
+         (out || !remaining);
+}
+
 static const char *shape_encoded(Shape *shape) {
-  if (!shape->encoded || !shape_equal(shape, shape->encoded_source)) {
+  if (!shape->encoded || !shape_snapshot(shape, NULL)) {
     g_free(shape->encoded);
-    shape_free(shape->encoded_source);
+    g_clear_pointer(&shape->encoded_source, g_bytes_unref);
     JsonNode *node = shape_json(shape);
     shape->encoded = json_string(node, FALSE);
     json_node_free(node);
-    shape->encoded_source = shape_clone(shape);
+    GByteArray *snapshot = g_byte_array_new();
+    shape_snapshot(shape, snapshot);
+    shape->encoded_source = g_byte_array_free_to_bytes(snapshot);
   }
   return shape->encoded;
 }
@@ -695,7 +803,7 @@ gboolean doc_write_snapshot(const char *path, const char *data,
     char *old = NULL;
     gsize len;
     if (g_file_get_contents(path, &old, &len, NULL)) {
-      JsonNode *old_json = json_parse(old, NULL);
+      JsonNode *old_json = json_parse_metadata(old, NULL, NULL);
       if (old_json && JSON_NODE_HOLDS_OBJECT(old_json) &&
           (jnum(json_node_get_object(old_json), "version", 0) == 1 ||
            jnum(json_node_get_object(old_json), "version", 0) == 2))

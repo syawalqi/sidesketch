@@ -51,7 +51,7 @@ build/test-ui-sanitize: tests/ui.c $(SOURCES) src/ld.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/ui.c src/model.c src/scene.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
 check-sanitize: build/test-sanitize build/sidesketch-sanitize build/test-ui-sanitize
-	ASAN_OPTIONS=detect_leaks=0 ./build/test-sanitize
+	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize -p /model
 	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py
 	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/integration.py
@@ -74,6 +74,7 @@ install: build/sidesketch
 	install -Dm644 BRIDGE.md $(HOME)/.local/share/doc/sidesketch/BRIDGE.md
 	install -Dm644 MCP.md $(HOME)/.local/share/doc/sidesketch/MCP.md
 	install -Dm644 VALIDATION.md $(HOME)/.local/share/doc/sidesketch/VALIDATION.md
+	install -Dm644 ram-optimization-results.json $(HOME)/.local/share/doc/sidesketch/ram-optimization-results.json
 	sed -i 's|^Exec=.*|Exec=$(HOME)/.local/bin/sidesketch %f|' $(HOME)/.local/share/applications/sidesketch.desktop
 	rm -f $(HOME)/.local/share/applications/lazydraw-desktop.desktop
 	rm -f $(HOME)/.local/share/icons/hicolor/scalable/apps/lazydraw-desktop.svg

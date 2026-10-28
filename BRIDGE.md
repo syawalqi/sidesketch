@@ -158,10 +158,10 @@ and revisions for stream clients.
 with `text_width`, `text_height`, `effective_font_size`, `overflow`,
 `ellipsized: false`, effective `text_color`, `line_height`, and `fill_opacity`.
 Facts are calculated on request with the same Pango layout as the renderer.
-The native editor retains runtime bounds and bounded interactive raster tiles;
-shapes and labels share a direct drawing transform. Interactive paints compose
-available tiles; resumable low-priority work fills missing regions and sharpens
-zoom previews without changing document data. These previews can temporarily
+The native editor retains runtime bounds and viewport images within a shared
+32 MiB raster pool. Shapes and labels share a direct drawing transform.
+Interactive paints compose available pixels; resumable low-priority work fills
+missing regions and sharpens zoom previews without changing document data. These previews can temporarily
 show incomplete newly exposed regions while navigation remains responsive.
 Fact requests do not retain
 a separate whole-document metric cache or screenshot loop. Colors refer to the
@@ -248,8 +248,9 @@ vector. `render` always produces PNG, capped at one megapixel, and returns a
 preview path: another render replaces it, document switching removes it, and
 normal shutdown removes it. Bridge previews have no retained bitmap cache,
 permanent render loop, or preview helper process. The interactive canvas has a
-separate bounded tile cache; it is not used for preview/export rendering. Startup removes old, owned socket/preview pairs
-only after a refused connection; active and recently created sockets are kept.
+separate bounded viewport cache; it is not used for preview/export rendering.
+Startup removes old, owned socket/preview pairs only after a refused connection;
+active and recently created sockets are kept.
 
 `highlight` outlines one object for three seconds without changing the human
 selection or viewport; omit `--id` to clear it. `viewport --id ID` frames an

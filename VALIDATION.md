@@ -1,4 +1,108 @@
-# Validation — 2026-10-28: fullscreen panning and progressive zoom
+# Validation — 2026-10-28: viewport RAM reduction
+
+The native editor now retains viewport images instead of world-tile banks.
+A combined **32 MiB owned raster pool** covers current/previous images, scratch
+work, moving-selection overlays and the grid. During navigation, previews use
+one quarter of native resolution in each dimension: roughly one sixteenth of
+the pixels. After 100 ms without view input, native-resolution patches replace
+them progressively. Shapes and labels use the same destination transform.
+Integer pixel shifts preserve the sample lattice through fractional pans;
+coarse snapshots are never repeatedly resampled into other coarse snapshots.
+Offscreen pixels are not prewarmed or retained. Anonymous mapped pixel buffers
+return directly to the OS when discarded. Oversized backing stores reduce
+resolution to fit the pool, including at rest when native pixels cannot fit.
+
+Native Cairo window/chrome icons avoid SVG decoder helpers during ordinary
+editing. Serialization uses exact packed snapshots rather than duplicate Shape
+structures and string/point allocations. Backup validation discards array
+payloads while validating the complete JSON syntax. CLI replies preserve the
+complete wire output while parsing only status/pinning/revision metadata;
+full `state` output also avoids a second complete document tree. Drained large
+reply buffers are released. On glibc, unused allocator pages return once the
+editor is quiet; live font/layout caches remain available.
+
+## Measurements
+
+A private copy of the saved **7,616-object**, 2,744,447-byte drawing was used.
+The source remained byte-for-byte unchanged. Baseline `09cb240` and the final
+build used the same native frame-clock test at 1536 × 817 logical pixels with
+2× backing scale. The initial half-window scenario was 764 × 715.
+
+| Measurement | Baseline | Updated |
+|---|---:|---:|
+| Combined navigation peak RSS | 254.9 MB | 128.0 MB |
+| Owned raster pool ceiling | 128 MiB | 32 MiB |
+| Fullscreen pan: frame-clock p95 | 16.7 ms | 16.7 ms |
+| Rapid zoom: frame-clock p95 | 31.3 ms | 17.1 ms |
+| Zoom bursts with pauses: frame-clock p95 | 20.7 ms | 16.9 ms |
+
+All seven navigation scenarios fit the **200 MB test gate**. Moving fullscreen
+pan raster storage was 1.20 MiB; the final sharp viewport was 19.15 MiB.
+Long pans into blank regions also fit the gate (127.9 MB peak); subsequent paused
+zoom there reached 30.6 ms p95. A 184-object drag remained around 30 ms p95.
+The artificial continuous edit/undo/redo scenario measured 48.8 ms p95 versus
+36.9 ms baseline; its cold maximum was 183 ms versus 198 ms. Transactions and
+index rebuilding still include synchronous work. These cases remain limits,
+not a claim of 60 Hz under every workload.
+
+Three repeated edit/undo/redo/render/SVG/PNG/text-export runs measured up to
+184.0 MB combined RSS and a conservative 188.4 MB bound. All passed the retained
+memory gate; final RSS/PSS decreased relative to the first completed cycle.
+A final run extending the workload with full CLI state reads measured 181.8 MB
+RSS / 186.7 MB conservative, also with no retained growth. Samples include the
+editor, its descendants from every thread, and separately launched native CLI
+clients. The conservative bound sums kernel high-water marks of active
+processes. Test runners, compilers, desktop/compositor and agent hosts are outside
+this accounting. MB is decimal; MiB is binary. These are workload measurements,
+not an enforced whole-process limit for arbitrary files, DPI or clients.
+
+Blank editor RSS was about 53.4 MiB. The 1,000-object/8,000-point-stroke workload
+settled around 70 MiB. Two processes each opening eight export dialogs retained
+at most 0.024 MiB RSS after warmup. The older fullscreen test, including its
+extra offscreen test buffer, passed three cycles and settled at 121.5 MiB RSS.
+Its ten-second idle sample used 0.014% of one CPU core with zero redraws and no
+pending save or refinement. The stripped executable is 258,320 bytes; no new
+runtime library or browser engine is installed.
+
+## Verification and reproduction
+
+All **38 core, 20 integration and 13 MCP tests pass**. Native UI passes normally,
+at 2× scale, with the toolbar hidden, and through the accessible native close
+button. Address, undefined and float-cast sanitizer suites pass. All core tests
+run with leak detection enabled, using test-only public Pango/Cairo teardown;
+GTK suites exclude library globals, while protocol tests retain leak detection.
+Regression checks cover exact packed-cache mutation detection, malformed backup
+JSON, streamed full/compact revision tracking, complete nested CLI state output,
+preview-to-sharp pixels, fractional embedded-label centers, cancellation,
+hidden/deleted objects, giant viewports, and the shared raster budget.
+The actual isolated fullscreen window was captured through the compositor and
+visually reviewed after settling.
+
+The initial broader resource gate exposed a 236 MB peak and later a 12 MiB
+retained rise. Both were corrected before installation; the audit preserves
+those failures and the passing results. Raw summarized measurements and commands
+are in [ram-optimization-results.json](ram-optimization-results.json).
+Local detailed logs/screenshots are `build/ram-final-*`,
+`build/ram-navigation-release.*`, `build/ram-longpan-release.*`,
+`build/ram-usage-{release,with-state}.*`, and `build/ram-visible-window.png`.
+
+```sh
+make check
+GDK_SCALE=2 python3 tests/run-ui.py
+SIDESKETCH_TEST_TOOLBAR_HIDDEN=1 python3 tests/run-ui.py
+make check-sanitize
+make build/test-navigation-ui build/test-fullscreen-ui build/test-dialog-resources
+SIDESKETCH_FULLSCREEN_BIN=build/test-navigation-ui python3 tests/fullscreen_ui.py DRAWING --memory-limit-mb 200 --output build/navigation.json
+SIDESKETCH_FULLSCREEN_BIN=build/test-navigation-ui python3 tests/fullscreen_ui.py DRAWING --long-pan --memory-limit-mb 200 --output build/long-pan.json
+python3 tests/usage_resources.py DRAWING --runs 3 --memory-limit-mb 200 --output build/usage.json
+python3 tests/dialog_resources.py DRAWING --runs 2 --output build/dialogs.json
+```
+
+Earlier sections below describe previous cache implementations and budgets.
+
+---
+
+# Historical validation — 2026-10-28: fullscreen panning and progressive zoom
 
 Interactive paints now compose cached pixels and schedule missing content;
 there is no synchronous shape/text fallback for zoom holes or large jumps.

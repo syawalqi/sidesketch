@@ -83,6 +83,19 @@ static GtkWidget *find_type(GtkWidget *w, GType type) {
   }
   return NULL;
 }
+static GtkWidget *find_accessible(GtkWidget *w, const char *name) {
+  const char *actual = atk_object_get_name(gtk_widget_get_accessible(w));
+  if (actual && !strcmp(actual, name)) return w;
+  if (GTK_IS_CONTAINER(w)) {
+    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+    for (GList *l = children; l; l = l->next) {
+      GtkWidget *found = find_accessible(l->data, name);
+      if (found) { g_list_free(children); return found; }
+    }
+    g_list_free(children);
+  }
+  return NULL;
+}
 static gboolean close_export(gpointer data) {
   static int step;
   GList *windows = gtk_window_list_toplevels();
@@ -651,7 +664,9 @@ static gboolean run_scenario(gpointer unused) {
     g_free(st);
     g_free(rect_id);
     g_free(ellipse_id);
-    closing(a->window, NULL, a);
+    GtkWidget *close = find_accessible(a->title_label, "Close");
+    g_assert_nonnull(close);
+    gtk_button_clicked(GTK_BUTTON(close));
     g_print("Native interactions, conflicts, text entry, clipboard, export "
             "controls, zoom, grouping, and rendering passed.\n");
     return G_SOURCE_REMOVE;

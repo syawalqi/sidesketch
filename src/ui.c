@@ -138,11 +138,155 @@ static void save_settings(App *a) {
   g_free(s);
   json_node_free(n);
 }
+/* Keep normal window chrome on Cairo's existing path. Loading just a symbolic
+ * SVG can otherwise start an image-decoder sandbox for the life of the app. */
+typedef struct {
+  App *app;
+  int kind;
+} ChromeIcon;
+static gboolean chrome_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
+  ChromeIcon *icon = data;
+  GdkRGBA color;
+  gtk_style_context_get_color(gtk_widget_get_style_context(w),
+                              gtk_widget_get_state_flags(w), &color);
+  gdk_cairo_set_source_rgba(cr, &color);
+  cairo_set_line_width(cr, 1.7);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  if (icon->kind < 2) {
+    double y = icon->kind ? 10 : 6, other = icon->kind ? 6 : 10;
+    cairo_move_to(cr, 4, y);
+    cairo_line_to(cr, 8, other);
+    cairo_line_to(cr, 12, y);
+  } else if (icon->kind == 2) {
+    cairo_move_to(cr, 4, 4);
+    cairo_line_to(cr, 12, 12);
+    cairo_move_to(cr, 12, 4);
+    cairo_line_to(cr, 4, 12);
+  } else if (icon->kind == 3) {
+    cairo_move_to(cr, 4, 11);
+    cairo_line_to(cr, 12, 11);
+  } else {
+    if (gtk_window_is_maximized(GTK_WINDOW(icon->app->window))) {
+      cairo_rectangle(cr, 6, 3, 7, 7);
+      cairo_rectangle(cr, 3, 6, 7, 7);
+    } else
+      cairo_rectangle(cr, 4, 4, 8, 8);
+  }
+  cairo_stroke(cr);
+  return FALSE;
+}
+static GtkWidget *chrome_icon(App *a, int kind) {
+  GtkWidget *w = gtk_drawing_area_new();
+  ChromeIcon *icon = g_new(ChromeIcon, 1);
+  *icon = (ChromeIcon){a, kind};
+  gtk_widget_set_size_request(w, 16, 16);
+  g_object_set_data_full(G_OBJECT(w), "chrome-icon", icon, g_free);
+  g_signal_connect(w, "draw", G_CALLBACK(chrome_draw), icon);
+  return w;
+}
+static void chrome_clicked(GtkButton *button, gpointer data) {
+  App *a = data;
+  int kind =
+      GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "chrome-kind"));
+  if (kind == 2)
+    gtk_window_close(GTK_WINDOW(a->window));
+  else if (kind == 3)
+    gtk_window_iconify(GTK_WINDOW(a->window));
+  else if (gtk_window_is_maximized(GTK_WINDOW(a->window)))
+    gtk_window_unmaximize(GTK_WINDOW(a->window));
+  else
+    gtk_window_maximize(GTK_WINDOW(a->window));
+}
+static void chrome_controls(App *a) {
+  char *layout = NULL;
+  g_object_get(gtk_settings_get_default(), "gtk-decoration-layout", &layout,
+               NULL);
+  char **sides = g_strsplit(layout ? layout : ":close", ":", 2);
+  for (int side = 0; sides[side]; side++) {
+    char **tokens = g_strsplit(sides[side], ",", -1);
+    int count = g_strv_length(tokens);
+    for (int i = 0; i < count; i++) {
+      const char *name = tokens[side ? count - 1 - i : i];
+      int kind = !strcmp(name, "close")      ? 2
+                 : !strcmp(name, "minimize") ? 3
+                 : !strcmp(name, "maximize") ? 4
+                                             : 0;
+      if (!kind)
+        continue;
+      GtkWidget *b = gtk_button_new();
+      gtk_button_set_image(GTK_BUTTON(b), chrome_icon(a, kind));
+      gtk_style_context_add_class(gtk_widget_get_style_context(b),
+                                  "titlebutton");
+      gtk_style_context_add_class(gtk_widget_get_style_context(b), name);
+      const char *tip = kind == 2   ? "Close"
+                        : kind == 3 ? "Minimize"
+                                    : "Maximize or restore";
+      gtk_widget_set_tooltip_text(b, tip);
+      atk_object_set_name(gtk_widget_get_accessible(b), tip);
+      g_object_set_data(G_OBJECT(b), "chrome-kind", GINT_TO_POINTER(kind));
+      g_signal_connect(b, "clicked", G_CALLBACK(chrome_clicked), a);
+      if (side)
+        gtk_header_bar_pack_end(GTK_HEADER_BAR(a->title_label), b);
+      else
+        gtk_header_bar_pack_start(GTK_HEADER_BAR(a->title_label), b);
+    }
+    g_strfreev(tokens);
+  }
+  g_strfreev(sides);
+  g_free(layout);
+}
+static void icon_round(cairo_t *cr, double x, double y, double w, double h,
+                       double r) {
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x + w - r, y + r, r, -G_PI / 2, 0);
+  cairo_arc(cr, x + w - r, y + h - r, r, 0, G_PI / 2);
+  cairo_arc(cr, x + r, y + h - r, r, G_PI / 2, G_PI);
+  cairo_arc(cr, x + r, y + r, r, G_PI, 3 * G_PI / 2);
+  cairo_close_path(cr);
+}
+static void icon_color(cairo_t *cr, const char *value) {
+  GdkRGBA color;
+  gdk_rgba_parse(&color, value);
+  gdk_cairo_set_source_rgba(cr, &color);
+}
+static void app_icon(App *a) {
+  /* Same paths/colors as icon.svg, rendered into pixels without a decoder. */
+  cairo_surface_t *image =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 128, 128);
+  cairo_t *cr = cairo_create(image);
+  icon_round(cr, 0, 0, 128, 128, 26);
+  icon_color(cr, "#191e26");
+  cairo_fill(cr);
+  cairo_arc(cr, 42, 48, 22, 0, 2 * G_PI);
+  icon_color(cr, "#243950");
+  cairo_fill_preserve(cr);
+  icon_color(cr, "#83baff");
+  cairo_set_line_width(cr, 5);
+  cairo_stroke(cr);
+  icon_round(cr, 70, 67, 37, 37, 7);
+  icon_color(cr, "#233d35");
+  cairo_fill_preserve(cr);
+  icon_color(cr, "#79e3bd");
+  cairo_stroke(cr);
+  cairo_move_to(cr, 58, 63);
+  cairo_line_to(cr, 74, 78);
+  cairo_move_to(cr, 65, 78);
+  cairo_line_to(cr, 74, 78);
+  cairo_line_to(cr, 74, 69);
+  cairo_set_line_width(cr, 4);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  icon_color(cr, "#b5a4ff");
+  cairo_stroke(cr);
+  cairo_destroy(cr);
+  GdkPixbuf *pixels = gdk_pixbuf_get_from_surface(image, 0, 0, 128, 128);
+  gtk_window_set_icon(GTK_WINDOW(a->window), pixels);
+  g_object_unref(pixels);
+  cairo_surface_destroy(image);
+}
 static void toolbar_sync(App *a) {
   gtk_widget_set_visible(a->toolbar, !a->toolbar_hidden);
-  GtkWidget *image = gtk_image_new_from_icon_name(
-      a->toolbar_hidden ? "pan-down-symbolic" : "pan-up-symbolic",
-      GTK_ICON_SIZE_BUTTON);
+  GtkWidget *image = chrome_icon(a, a->toolbar_hidden ? 0 : 1);
   gtk_button_set_image(GTK_BUTTON(a->toolbar_toggle), image);
   gtk_widget_set_tooltip_text(a->toolbar_toggle,
                               a->toolbar_hidden ? "Show toolbar (Ctrl+\\)"
@@ -187,6 +331,10 @@ static gboolean warm_view(gpointer data) {
     gtk_widget_queue_draw(a->area);
   if (pending)
     return G_SOURCE_CONTINUE;
+#ifdef __GLIBC__
+  if (changed && !a->view_timer && !a->panning && !a->dragging)
+    malloc_trim(0); /* once after refinement; preserve all live font caches */
+#endif
   a->raster_timer = 0;
   return G_SOURCE_REMOVE;
 }
@@ -2466,9 +2614,10 @@ static int app_run_full(int argc, char **argv, const char *path,
   gtk_window_set_default_size(GTK_WINDOW(a.window), 1280, 800);
   gtk_widget_set_size_request(a.window, 640, 480);
   gtk_window_set_title(GTK_WINDOW(a.window), "SideSketch");
-  gtk_window_set_icon_name(GTK_WINDOW(a.window), "sidesketch");
+  app_icon(&a);
   a.title_label = gtk_header_bar_new();
-  gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(a.title_label), TRUE);
+  gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(a.title_label), FALSE);
+  chrome_controls(&a);
   gtk_window_set_titlebar(GTK_WINDOW(a.window), a.title_label);
   GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0),
             *overlay = gtk_overlay_new();

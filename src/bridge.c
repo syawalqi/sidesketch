@@ -5,6 +5,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 typedef struct Client Client;
 struct Bridge {
   App *app;
@@ -13,6 +16,8 @@ struct Bridge {
   char *session, *path;
   guint64 sent_revision, sent_generation;
   char *preview_path;
+  guint trim_source;
+  gint64 last_large_reply;
 };
 struct Client {
   Bridge *bridge;
@@ -20,7 +25,7 @@ struct Client {
   GSocket *socket;
   GSource *input, *output;
   GByteArray *pending, *queued;
-  gboolean watching, handling, closing;
+  gboolean watching, handling, closing, large_queue;
   char *actor;
 };
 static void client_close(Client *c) {
@@ -55,8 +60,27 @@ static gboolean flush(Client *c) {
       return FALSE;
     g_byte_array_remove_range(c->queued, 0, n);
   }
+  if (c->large_queue) {
+    g_byte_array_unref(c->queued);
+    c->queued = g_byte_array_new();
+    c->large_queue = FALSE;
+  }
   return TRUE;
 }
+#ifdef __GLIBC__
+static gboolean trim_replies(gpointer data) {
+  Bridge *b = data;
+  App *a = b->app;
+  if (g_get_monotonic_time() - b->last_large_reply < 100000 ||
+      a->view_timer || a->raster_timer || a->panning || a->dragging || a->saving)
+    return G_SOURCE_CONTINUE;
+  /* Large temporary JSON trees can leave free pages in malloc arenas. Return
+   * those pages once the editor is quiet; keep every live model/font cache. */
+  malloc_trim(0);
+  b->trim_source = 0;
+  return G_SOURCE_REMOVE;
+}
+#endif
 static gboolean output_ready(GSocket *socket, GIOCondition condition,
                              gpointer data) {
   Client *c = data;
@@ -81,6 +105,15 @@ static gboolean send_node(Client *c, JsonNode *node) {
   }
   g_byte_array_append(c->queued, (guint8 *)s, len);
   g_byte_array_append(c->queued, (guint8 *)"\n", 1);
+  if (c->queued->len > LD_MAX_REQUEST) {
+    c->large_queue = TRUE;
+#ifdef __GLIBC__
+    c->bridge->last_large_reply = g_get_monotonic_time();
+    if (!c->bridge->trim_source)
+      c->bridge->trim_source = g_timeout_add_full(
+          G_PRIORITY_LOW, 100, trim_replies, c->bridge, NULL);
+#endif
+  }
   g_free(s);
   if (!flush(c))
     return FALSE;
@@ -1024,6 +1057,8 @@ Bridge *bridge_start(App *a, GError **error) {
 void bridge_stop(Bridge *b) {
   if (!b)
     return;
+  if (b->trim_source)
+    g_source_remove(b->trim_source);
   while (b->clients)
     client_close(b->clients->data);
   if (b->service) {
@@ -1194,7 +1229,7 @@ static gboolean link_open(Link *l, const char *path, GError **error) {
   l->out = g_io_stream_get_output_stream(G_IO_STREAM(l->conn));
   return TRUE;
 }
-static JsonNode *request(Link *l, JsonNode *n, GError **error) {
+static char *request_text(Link *l, JsonNode *n, GError **error) {
   char *s = json_string(n, FALSE);
   gsize len = strlen(s);
   if (len > LD_MAX_REQUEST) {
@@ -1216,6 +1251,12 @@ static JsonNode *request(Link *l, JsonNode *n, GError **error) {
                   "before retrying");
     return NULL;
   }
+  return r;
+}
+static JsonNode *request(Link *l, JsonNode *n, GError **error) {
+  char *r = request_text(l, n, error);
+  if (!r)
+    return NULL;
   JsonNode *out = json_parse(r, error);
   g_free(r);
   if (out && !JSON_NODE_HOLDS_OBJECT(out)) {
@@ -1238,6 +1279,62 @@ static void print_json(JsonNode *n) {
   puts(s);
   fflush(stdout);
   g_free(s);
+}
+/* The server emits literal protocol keys. After full JSON validation, locate
+ * its top-level result without constructing a document-sized DOM just to
+ * remove the response envelope for `bridge state`. Strings may contain escaped
+ * quotes, delimiters, and the word "result" at any nesting depth. */
+static const char *wire_string_end(const char *p) {
+  for (p++; *p; p++) {
+    if (*p == '\\' && p[1])
+      p++;
+    else if (*p == '"')
+      return p + 1;
+  }
+  return p;
+}
+static const char *wire_value_end(const char *p) {
+  int depth = 0;
+  while (*p) {
+    if (*p == '"') {
+      p = wire_string_end(p);
+      continue;
+    }
+    if ((*p == ',' || *p == '}' || *p == ']') && !depth)
+      break;
+    if (*p == '{' || *p == '[')
+      depth++;
+    else if (*p == '}' || *p == ']')
+      depth--;
+    p++;
+  }
+  return p;
+}
+static gboolean print_wire_result(const char *p) {
+  int depth = 0;
+  while (*p) {
+    if (*p == '"') {
+      const char *end = wire_string_end(p), *value = end;
+      while (g_ascii_isspace(*value))
+        value++;
+      if (depth == 1 && end - p == 8 && !memcmp(p, "\"result\"", 8) &&
+          *value == ':') {
+        do { value++; } while (g_ascii_isspace(*value));
+        fwrite(value, 1, wire_value_end(value) - value, stdout);
+        putchar('\n');
+        fflush(stdout);
+        return TRUE;
+      }
+      p = end;
+      continue;
+    }
+    if (*p == '{' || *p == '[')
+      depth++;
+    else if (*p == '}' || *p == ']')
+      depth--;
+    p++;
+  }
+  return FALSE;
 }
 
 static const char *methods =
@@ -1317,9 +1414,8 @@ static gboolean cli_number(JsonObject *o, const char *key, const char *value) {
   json_object_set_double_member(o, key, n);
   return TRUE;
 }
-static JsonNode *cli_request(Link *l, const char *method, const char *actor,
-                             JsonObject *options, JsonNode *state,
-                             GError **error) {
+static JsonNode *cli_message(const char *method, const char *actor,
+                            JsonObject *options, JsonNode *state) {
   JsonNode *n = req(method, actor);
   JsonObject *o = json_node_get_object(n);
   GList *keys = json_object_get_members(options);
@@ -1335,8 +1431,33 @@ static JsonNode *cli_request(Link *l, const char *method, const char *actor,
         o, "generation",
         jnum(options, "generation", jnum(st, "generation", 0)));
   }
+  return n;
+}
+static JsonNode *cli_request(Link *l, const char *method, const char *actor,
+                            JsonObject *options, JsonNode *state,
+                            GError **error) {
+  JsonNode *n = cli_message(method, actor, options, state);
   JsonNode *r = request(l, n, error);
   json_node_free(n);
+  return r;
+}
+/* Preserve the complete wire response for stdout without retaining a second
+ * document-sized JSON tree. The CLI only needs status, pinning and revisions. */
+static JsonNode *cli_response(Link *l, const char *method, const char *actor,
+                              JsonObject *options, JsonNode *state,
+                              GHashTable *revisions, char **wire,
+                              GError **error) {
+  JsonNode *n = cli_message(method, actor, options, state);
+  *wire = request_text(l, n, error);
+  json_node_free(n);
+  if (!*wire)
+    return NULL;
+  JsonNode *r = json_parse_metadata(*wire, revisions, error);
+  if (r && !JSON_NODE_HOLDS_OBJECT(r)) {
+    json_node_free(r);
+    r = NULL;
+    fail(error, "Invalid bridge response");
+  }
   return r;
 }
 static void cache_revisions(GHashTable *cache, JsonObject *o, const char *key) {
@@ -1662,21 +1783,25 @@ int bridge_cli(int argc, char **argv) {
         rc = 1;
         break;
       }
-      JsonNode *r = cli_request(&chosen, action, actor, o, state, &error);
+      if (!jbool(o, "compact", FALSE))
+        g_hash_table_remove_all(revisions);
+      char *wire = NULL;
+      JsonNode *r = cli_response(&chosen, action, actor, o, state, revisions,
+                                 &wire, &error);
       if (!r) {
+        g_free(wire);
         rc = 1;
         break;
       }
       gboolean ok = jbool(json_node_get_object(r), "ok", FALSE);
-      if (!quiet || !ok)
-        print_json(r);
+      if (!quiet || !ok) {
+        puts(wire);
+        fflush(stdout);
+      }
+      g_free(wire);
       if (ok) {
         JsonObject *updated =
             json_object_get_object_member(json_node_get_object(r), "result");
-        if (!jbool(o, "compact", FALSE))
-          g_hash_table_remove_all(revisions);
-        cache_revisions(revisions, updated, "objects");
-        cache_revisions(revisions, updated, "revisions");
         if (json_object_has_member(updated, "deleted")) {
           JsonArray *deleted = json_object_get_array_member(updated, "deleted");
           for (guint i = 0; i < json_array_get_length(deleted); i++)
@@ -1697,16 +1822,23 @@ int bridge_cli(int argc, char **argv) {
     }
     g_hash_table_unref(revisions);
   } else {
-    JsonNode *r = cli_request(&chosen, action, actor, o, state, &error);
+    char *wire = NULL;
+    JsonNode *r = cli_response(&chosen, action, actor, o, state, NULL,
+                               &wire, &error);
     if (!r)
       rc = 1;
     else {
       gboolean ok = jbool(json_node_get_object(r), "ok", FALSE);
       if (!quiet || !ok) {
-        if (!strcmp(action, "state") && ok)
-          print_json(json_object_get_member(json_node_get_object(r), "result"));
-        else
-          print_json(r);
+        if (!strcmp(action, "state") && ok) {
+          if (!print_wire_result(wire)) {
+            fail(&error, "Bridge response has no result");
+            rc = 1;
+          }
+        } else {
+          puts(wire);
+          fflush(stdout);
+        }
       }
       if (!ok)
         rc = 1;
@@ -1727,6 +1859,7 @@ int bridge_cli(int argc, char **argv) {
           rc = 1;
       }
     }
+    g_free(wire);
   }
   if (error) {
     g_printerr("%s\n", error->message);

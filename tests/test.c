@@ -941,6 +941,68 @@ static void spatial_visibility(void) {
   scene_cache_free(cache);
   doc_free(d);
 }
+static void metadata_parsing(void) {
+  const char *text =
+      "{\"version\":2,\"objects\":[{\"id\":\"a\",\"revision\":3,"
+      "\"points\":[[1,2],[3,4]],\"extra\":{\"values\":[{},5,null]}},"
+      "{\"id\":\"b\",\"revision\":7}],\"deleted\":[\"old\"],\"result\":{\"ok\":"
+      "true}}";
+  GHashTable *revisions =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+  JsonNode *n = json_parse_metadata(text, revisions, NULL);
+  g_assert_nonnull(n);
+  JsonObject *o = json_node_get_object(n);
+  g_assert_cmpint(jnum(o, "version", 0), ==, 2);
+  g_assert_cmpuint(
+      json_array_get_length(json_object_get_array_member(o, "objects")), ==, 0);
+  g_assert_cmpstr(json_array_get_string_element(
+                      json_object_get_array_member(o, "deleted"), 0),
+                  ==, "old");
+  g_assert_cmpuint(*(guint64 *)g_hash_table_lookup(revisions, "a"), ==, 3);
+  g_assert_cmpuint(*(guint64 *)g_hash_table_lookup(revisions, "b"), ==, 7);
+  json_node_free(n);
+  GError *error = NULL;
+  n = json_parse_metadata("{\"version\":2,\"objects\":[{}, {\"points\":[1,2]]}",
+                          NULL, &error);
+  g_assert_null(n);
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  g_hash_table_unref(revisions);
+}
+static void packed_snapshot_mutations(void) {
+  Doc *d = doc_new("Packed snapshot");
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"ink\",\"type\":\"pen\","
+        "\"x\":0,\"y\":0,\"w\":100,\"h\":100,\"points\":[[0,0],[100,100]]}}]");
+  char *before = doc_serialize(d, NULL);
+  Shape *s = doc_find(d, "ink");
+  /* These changes intentionally bypass revision/transaction bookkeeping. */
+  g_array_index(s->points, Point, 0).x = 7;
+  s->bold = TRUE;
+  s->font_size = 23;
+  g_free(s->font);
+  s->font = g_strdup("Serif");
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, !=, after);
+  JsonNode *n = json_parse(after, NULL);
+  JsonObject *o = json_array_get_object_element(
+      json_object_get_array_member(json_node_get_object(n), "objects"), 0);
+  JsonArray *point = json_array_get_array_element(
+      json_object_get_array_member(o, "points"), 0);
+  g_assert_cmpfloat(json_array_get_double_element(point, 0), ==, 7);
+  g_assert_true(jbool(o, "bold", FALSE));
+  g_assert_cmpfloat(jnum(o, "font_size", 0), ==, 23);
+  g_assert_cmpstr(jstr(o, "font", ""), ==, "Serif");
+  Shape *clone = shape_clone(s);
+  shape_free(clone);
+  char *again = doc_serialize(d, NULL);
+  g_assert_cmpstr(after, ==, again);
+  g_free(before);
+  g_free(after);
+  g_free(again);
+  json_node_free(n);
+  doc_free(d);
+}
 static void cached_scene_pixels(void) {
   Doc *d = fixture();
   SceneCache *cache = scene_cache_new();
@@ -1068,13 +1130,13 @@ static void progressive_tiles(void) {
   cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
   cairo_paint(cr);
   scene_cache_paint(cache, cr, d, NULL, 1, 0, 0, 512, 512, FALSE, FALSE);
-  /* Scheduling a cold frame allocates no tiles; initial bounds indexing
-   * remains synchronous and is separate from tile construction. */
-  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  /* The viewport is mapped lazily; an expired deadline paints no patches. */
+  gsize mapped = scene_cache_bytes(cache);
+  g_assert_cmpuint(mapped, ==, 512u * 512u * 4);
   gboolean changed;
   g_assert_true(scene_cache_step(cache, d, g_get_monotonic_time(), &changed));
   g_assert_false(changed);
-  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, mapped);
   scene_cache_step(cache, d, g_get_monotonic_time() + 1000, &changed);
   g_assert_cmpuint(scene_cache_bytes(cache), >, 0);
   /* Cancel a partially drawn tile whose shape pointers an edit can replace. */
@@ -1088,7 +1150,7 @@ static void progressive_tiles(void) {
     scene_cache_paint(cache, cr, d, NULL, i % 2 ? 8 : .1, .33, -.17,
                       512, 512, TRUE, FALSE);
     scene_cache_step(cache, d, g_get_monotonic_time() + 300, &changed);
-    g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
+    g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
   }
   cairo_destroy(cr);
   cairo_surface_destroy(surface);
@@ -1130,7 +1192,8 @@ static void progressive_preview(void) {
   g_hash_table_unref(hidden);
   d->generation++;
   scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, FALSE, FALSE);
-  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  g_assert_cmpuint(scene_cache_bytes(cache), >=, 800u * 500u * 4);
+  g_assert_cmpuint(scene_cache_bytes(cache), <, 800u * 500u * 4 + 4096);
   g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
   cairo_destroy(cr);
   cairo_surface_destroy(surface);
@@ -1184,6 +1247,32 @@ static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
   g_assert_cmpfloat(error, <, .005);
   cairo_surface_destroy(surfaces[0]);
   cairo_surface_destroy(surfaces[1]);
+}
+static void preview_sharpens(void) {
+  Doc *d = fixture();
+  SceneCache *cache = scene_cache_new(), *reference = scene_cache_new();
+  for (int scale = 1; scale <= 2; scale++) {
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                       800 * scale, 500 * scale);
+    cairo_surface_set_device_scale(image, scale, scale);
+    cairo_t *cr = cairo_create(image);
+    settled_paint(cache, cr, d, NULL, 1, 50.33, 80.125, 800, 500, FALSE, FALSE);
+    gsize sharp = scene_cache_bytes(cache);
+    settled_paint(cache, cr, d, NULL, 1, 50.33, 80.125, 800, 500, TRUE, FALSE);
+    g_assert_cmpuint(scene_cache_bytes(cache), <, sharp / 8 + 4096);
+    double px = 50.33, py = 80.125;
+    for (int i = 0; i < 80; i++) {
+      px -= .8; py += .6;
+      scene_cache_paint(cache, cr, d, NULL, 1, px, py, 800, 500, TRUE, FALSE);
+      gboolean changed;
+      scene_cache_step(cache, d, g_get_monotonic_time() + 500, &changed);
+      g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
+    }
+    cairo_destroy(cr); cairo_surface_destroy(image);
+    /* Native sharpness and positioning must return after the coarse pans. */
+    raster_compare(cache, reference, d, NULL, 1, px, py, scale, FALSE);
+  }
+  scene_cache_free(cache); scene_cache_free(reference); doc_free(d);
 }
 static void raster_invalidation(void) {
   Doc *d = fixture();
@@ -1242,6 +1331,7 @@ static void raster_invalidation(void) {
 }
 static void raster_budget(void) {
   Doc *d = doc_new("Raster budget");
+  g_ptr_array_add(d->shapes, shape_new("rectangle", 0, 0, 200000, 512));
   SceneCache *cache = scene_cache_new();
   cairo_surface_t *surface =
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 512, 512);
@@ -1250,9 +1340,10 @@ static void raster_budget(void) {
     settled_paint(cache, c, d, NULL, 1, -1024 * i, 0, 512, 512, FALSE,
                       FALSE);
     cairo_destroy(c);
-    g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
+    g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
   }
-  g_assert_cmpuint(scene_cache_bytes(cache), >, 126u * 1024 * 1024);
+  /* Moving through eighty separate world regions retains one viewport. */
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, 512u * 512u * 4);
   d->generation++;
   cairo_t *c = cairo_create(surface);
   settled_paint(cache, c, d, NULL, 1, 0, 0, 512, 512, FALSE, FALSE);
@@ -1261,6 +1352,10 @@ static void raster_budget(void) {
   for (int i = 0; i < 100 && scene_cache_warm(cache, d); i++)
     g_assert_cmpint(i, <, 99);
   g_assert_false(scene_cache_warm(cache, d));
+  c = cairo_create(surface);
+  scene_cache_paint(cache, c, d, NULL, 1, -300000, 0, 512, 512, TRUE, FALSE);
+  g_assert_cmpuint(scene_cache_bytes(cache), ==, 0);
+  cairo_destroy(c);
   scene_cache_free(cache);
   cairo_surface_destroy(surface);
   doc_free(d);
@@ -1315,6 +1410,11 @@ static void raster_zoom_grid(void) {
   pixels = (guint32 *)cairo_image_surface_get_data(image);
   g_assert_cmphex(pixels[8 * stride + 7] & 0xffffff, ==, 0x191e26);
   g_assert_cmpuint(d->rev, ==, revision);
+  Doc *empty = doc_new("Empty grid");
+  for (int scale = 1; scale <= 2; scale++)
+    raster_compare(cache, reference, empty, NULL, .43383773466456316,
+                   -37.25, 21.125, scale, TRUE);
+  doc_free(empty);
   scene_cache_free(cache);
   scene_cache_free(reference);
   cairo_surface_destroy(image);
@@ -1399,7 +1499,7 @@ static void embedded_label_position(void) {
             g_assert_true(
                 scene_cache_drag(cache, c, d, d->shapes, zoom, dx, dy));
             g_assert_cmpuint(scene_cache_drag_bytes(cache), >, 0);
-            g_assert_cmpuint(scene_cache_bytes(cache), <=, 128u * 1024 * 1024);
+            g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
           } else {
             if (mode == 2) {
               settled_paint(cache, c, d, NULL, zoom * 1.3, px, py, 760, 350,
@@ -1524,9 +1624,17 @@ int main(int argc, char **argv) {
                   attached_connector_labels);
   g_test_add_func("/render/note-width-height", note_width_and_height);
   g_test_add_func("/model/indexed-atomic-edits", indexed_atomic_edits);
+  g_test_add_func("/model/packed-snapshot-mutations", packed_snapshot_mutations);
+  g_test_add_func("/storage/metadata-parsing", metadata_parsing);
+  g_test_add_func("/render/preview-sharpens", preview_sharpens);
   g_test_add_func("/render/progressive-cancellation", progressive_tiles);
   g_test_add_func("/render/progressive-preview", progressive_preview);
   g_test_add_func("/render/spatial-visibility", spatial_visibility);
   g_test_add_func("/render/cached-scene-pixels", cached_scene_pixels);
-  return g_test_run();
+  int status = g_test_run();
+  /* Headless test teardown only: release library globals before leak checks.
+   * The running application deliberately retains its live font map. */
+  pango_cairo_font_map_set_default(NULL);
+  cairo_debug_reset_static_data();
+  return status;
 }

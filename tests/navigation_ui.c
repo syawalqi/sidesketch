@@ -26,6 +26,32 @@ static GPtrArray *timings;
 static App *app;
 static double origin_x = 10291.532362621145, origin_y = 7372.7023196963728,
               initial_zoom = .43383773466456316;
+static Shape *drag_pick;
+static char *edit_id;
+static guint dragged_objects;
+static void begin_drag(void) {
+  guint best = 0;
+  for (guint i = 0; i < app->doc->shapes->len; i++) {
+    Shape *s = g_ptr_array_index(app->doc->shapes, i);
+    GPtrArray *group = *s->parent ? doc_group(app->doc, s->parent) : NULL;
+    double x = s->x * app->zoom + app->pan_x,
+           y = s->y * app->zoom + app->pan_y;
+    if (group && group->len > best && x > 0 && y > 0 &&
+        x < app->width && y < app->height) {
+      drag_pick = s; best = group->len;
+    }
+  }
+  g_assert_nonnull(drag_pick);
+  select_group(app, drag_pick);
+  app->drag_shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+  GHashTableIter it; gpointer id;
+  g_hash_table_iter_init(&it, app->selection);
+  while (g_hash_table_iter_next(&it, &id, NULL))
+    g_ptr_array_add(app->drag_shapes, shape_clone(doc_find(app->doc, id)));
+  app->drag_kind = 1; app->dragging = TRUE;
+  app->start_x = drag_pick->x; app->start_y = drag_pick->y;
+  dragged_objects = best;
+}
 static int compare(const void *a, const void *b) {
   double x = *(double *)a, y = *(double *)b;
   return (x > y) - (x < y);
@@ -60,9 +86,12 @@ static void after_paint(GdkFrameClock *clock, gpointer data) {
 static void report(void) {
   JsonObject *o = json_object_new();
   const char *names[] = {"half-pan", "fullscreen-pan", "rapid-zoom",
-                         "zoom-with-pauses", "fullscreen-pan-repeat"};
+                         "zoom-with-pauses", "fullscreen-pan-repeat",
+                         "selection-drag", "edits-undo-redo"};
   json_object_set_string_member(o, "scenario", names[stage]);
   json_object_set_int_member(o, "objects", app->doc->shapes->len);
+  if (stage == 5)
+    json_object_set_int_member(o, "dragged_objects", dragged_objects);
   json_object_set_int_member(o, "width", app->width);
   json_object_set_int_member(o, "height", app->height);
   json_object_set_int_member(o, "scale", gtk_widget_get_scale_factor(app->area));
@@ -114,6 +143,8 @@ static gboolean finish(gpointer data) {
   JsonObject *last = json_array_get_object_element(
       reports, json_array_get_length(reports) - 1);
   json_object_set_int_member(last, "idle_draws", idle_draws);
+  json_object_set_double_member(last, "settled_raster_MiB",
+                                scene_cache_bytes(app->scene) / 1048576.);
   JsonNode *n = json_array_node();
   json_node_take_array(n, reports);
   char *out = json_string(n, TRUE);
@@ -122,6 +153,7 @@ static gboolean finish(gpointer data) {
   g_print("%s\n", out);
   g_free(out);
   json_node_free(n);
+  g_free(edit_id);
   g_ptr_array_unref(timings);
   closing(app->window, NULL, app);
   return G_SOURCE_REMOVE;
@@ -135,11 +167,16 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     return G_SOURCE_CONTINUE;
   if (frames == 180) {
     report();
+    if (stage == 5) {
+      edit_id = g_strdup(drag_pick->id);
+      end_gesture(app);
+      g_hash_table_remove_all(app->selection);
+    }
     stage++;
     frames = draws = slice_count = 0;
     previous_tick = 0;
     g_ptr_array_set_size(timings, 0);
-    if (stage == 5) {
+    if (stage == 7) {
       g_timeout_add(100, finish, NULL);
       return G_SOURCE_REMOVE;
     }
@@ -151,19 +188,44 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
       app->pan_y = -origin_y * app->zoom;
       app_refresh(app);
     }
+    if (stage == 5) {
+      app->zoom = .1;
+      app->pan_x = -5385.885370685925 * app->zoom;
+      app->pan_y = -2281.321032449573 * app->zoom;
+      app_refresh(app);
+    }
     ready_at = now + 1500000;
     return G_SOURCE_CONTINUE;
   }
-  if (!frames)
+  if (!frames) {
     draws = slice_count = 0;
+    if (stage == 5) begin_drag();
+  }
   gint64 time = gdk_frame_clock_get_frame_time(clock);
   if (previous_tick)
     intervals[frames - 1] = (time - previous_tick) / 1000.;
   previous_tick = time;
   if (stage == 0 || stage == 1 || stage == 4) {
-    app->pan_x += frames % 80 < 40 ? .8 : -.8;
-    app->pan_y += frames % 80 < 40 ? .6 : -.6;
+    double dx = g_getenv("SIDESKETCH_BENCH_LONG_PAN") ? 32 : .8,
+           dy = g_getenv("SIDESKETCH_BENCH_LONG_PAN") ? 8 : .6;
+    app->pan_x += frames % 80 < 40 ? dx : -dx;
+    app->pan_y += frames % 80 < 40 ? dy : -dy;
     view_changed(app);
+    gtk_widget_queue_draw(app->area);
+  } else if (stage == 5) {
+    GdkEventMotion event = {.x = (app->start_x + frames % 40 * 2) * app->zoom + app->pan_x,
+                            .y = (app->start_y + frames % 40) * app->zoom + app->pan_y};
+    motion(app->area, &event, app);
+  } else if (stage == 6) {
+    if (frames % 12 == 0) {
+      JsonNode *n = json_parse("[{\"op\":\"move\",\"id\":\"placeholder\",\"dx\":1}]",NULL);
+      JsonArray *commands = json_node_get_array(n);
+      json_object_set_string_member(json_array_get_object_element(commands,0),"id",edit_id);
+      commit(app,json_array_ref(commands)); json_node_free(n);
+    } else if (frames % 12 == 4 || frames % 12 == 8) {
+      g_assert_true(doc_undo(app->doc,frames % 12 == 8,NULL));
+      app_changed(app,"human");
+    }
     gtk_widget_queue_draw(app->area);
   } else if (stage == 2 || frames % 16 < 6) {
     double ratio = stage == 2 ? 1.2 : 1.15;

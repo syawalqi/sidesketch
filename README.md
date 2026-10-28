@@ -183,21 +183,26 @@ and `--facts` for actual text dimensions, effective font size, and overflow.
 Pretty-printed JSON and JSONL are both accepted. See `BRIDGE.md` for pinned
 pagination, conflicts, subscription ordering, and examples.
 
-Large canvases cache painted 512-pixel tiles, including the dot grid, with a
-128 MiB maximum raster-buffer budget. Visible shapes and labels are painted
-together directly into those tiles so they stay aligned at every zoom. Panning
-reuses the pixels without expensive bilinear filtering. Rapid zooming keeps
-cached previews moving while newly exposed areas fill progressively. Missing
-and replacement tiles are built in resumable low-priority callbacks, with a
+Large canvases retain pixels only for the visible viewport, with a **32 MiB
+combined raster-buffer budget**. Moving previews use one quarter of the native
+resolution in each dimension (one sixteenth of the pixels). Shapes and labels
+are painted together so they stay aligned. Panning shifts existing pixels;
+rapid zooming keeps a world-anchored preview while newly exposed areas fill.
+Missing regions are built in resumable 512-pixel work patches, with a
 1.5 ms work budget during navigation and 4 ms afterward (individual Cairo/Pango
 operations can overrun those soft deadlines). Settled refinement begins after
-100 ms without view input. Old previews, unfinished tiles, and moving-selection
-overlays share the same raster budget. Oversized backing stores reduce tile
-resolution when needed to fit the working set. Optional border prewarming stops
-when complete; there is no permanent redraw loop. A spatial index speeds up picking; edits and undo retain only changed
-object copies. Autosave writes revision snapshots in the background, while
+100 ms without view input. Previews sharpen at rest. Old previews, unfinished
+patches, the grid, and moving-selection overlays share the same raster budget.
+Very large backing stores reduce resolution to fit that budget. Offscreen
+pixels are not retained or prewarmed; discarded viewport buffers return directly
+to the OS. There is no permanent redraw loop. A spatial index speeds up picking;
+edits and undo retain only changed object copies. Autosave writes revision
+snapshots in the background, while
 explicit save and close wait for the latest drawing to reach disk. The first
-view of uncached content can take longer. See [validation measurements](VALIDATION.md).
+view of uncached content can take longer. Native window icons avoid SVG decoder
+helper processes. Serialized objects retain compact exact snapshots rather than
+duplicate object structures. See [validation measurements](VALIDATION.md) for
+whole-process RAM; the raster budget is only one part of total memory use.
 
 ## Checks
 

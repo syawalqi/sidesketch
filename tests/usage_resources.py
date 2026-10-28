@@ -5,11 +5,13 @@ import json
 from pathlib import Path
 import time
 from integration import RunningApp
+from process_memory import ProcessMemory
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('drawing',type=Path)
 parser.add_argument('--output',type=Path,required=True)
 parser.add_argument('--runs',type=int,default=3)
+parser.add_argument('--memory-limit-mb',type=float,default=0)
 args=parser.parse_args()
 original=args.drawing.read_bytes()
 
@@ -27,6 +29,8 @@ def sample(app):
 report={'input_sha256':hashlib.sha256(original).hexdigest(),'runs':[]}
 for run in range(args.runs):
     app=RunningApp(drawing=args.drawing)
+    monitor=ProcessMemory(app.process.pid)
+    app.memory_monitor=monitor
     try:
         time.sleep(1)
         state=app.state()
@@ -34,6 +38,7 @@ for run in range(args.runs):
         target=next(o for o in state['objects'] if o['type']=='text')
         result={'fresh':sample(app),'cycles':[]}
         for cycle in range(5):
+            monitor.phase='cycle-'+str(cycle+1)
             phases={}
             # Continuous-ish wheel zoom also exercises fractional font transforms.
             for i in range(24):
@@ -58,19 +63,32 @@ for run in range(args.runs):
                 exported=app.cli('export','--format',format,'--output',str(path))
                 assert exported.returncode==0,exported.stderr
             time.sleep(.3);phases['exports']=sample(app)
+            full_state=app.cli('state')
+            assert full_state.returncode==0,full_state.stderr
+            assert len(json.loads(full_state.stdout)['objects'])==report['objects']
             phases['temporary_bytes']=sum(p.stat().st_size for p in app.root.glob('export.*'))
             phases['preview_bytes']=sum(Path(p).stat().st_size for p in paths)
             result['cycles'].append(phases)
         time.sleep(2);result['settled']=sample(app)
+        result['process_tree']=monitor.close()
+        monitor=None
+        # Preserve the measurements even if a resource gate fails.
+        report['runs'].append(result)
+        args.output.write_text(json.dumps(report,indent=2)+'\n')
+        assert not result['process_tree']['unreadable_pids']
+        if args.memory_limit_mb:
+            assert result['process_tree']['conservative_peak_bytes'] <= args.memory_limit_mb*1000000,result['process_tree']
         # First cycle warms font/render caches; compare subsequent identical work.
         base=result['cycles'][0]['exports']
         retained={key:round(result['settled'][key]+result['settled'][swap]-base[key]-base[swap],3)
                   for key,swap in (('Rss','Swap'),('Pss','SwapPss'))}
         result['retained_MiB']=retained
         result['bounded']=all(value<=5 for value in retained.values())
-        report['runs'].append(result)
         print(json.dumps({'run':run,'fresh':result['fresh'],'settled':result['settled'],'retained':retained}),flush=True)
-    finally:app.close()
+    finally:
+        if monitor:
+            monitor.close()
+        app.close()
     assert all(not Path(p).exists() for p in paths)
 assert args.drawing.read_bytes()==original,'Source drawing changed'
 args.output.write_text(json.dumps(report,indent=2)+'\n')

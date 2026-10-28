@@ -11,6 +11,7 @@
 #define LD_MAX_REQUEST (256 * 1024)
 #define LD_MAX_HISTORY (8 * 1024 * 1024)
 #define LD_MAX_DOCUMENT (32 * 1024 * 1024)
+#define LD_MAX_RASTER (32u * 1024 * 1024)
 typedef struct {
   double x, y;
 } Point;
@@ -24,7 +25,7 @@ typedef struct Shape {
   double font_size, padding, fill_opacity, line_height;
   gboolean bold;
   char *encoded;
-  struct Shape *encoded_source;
+  GBytes *encoded_source;
 } Shape;
 typedef struct {
   char *before, *after;
@@ -98,6 +99,8 @@ gboolean fail(GError **error, const char *format, ...) G_GNUC_PRINTF(2, 3);
 JsonNode *json_object_node(void);
 JsonNode *json_array_node(void);
 JsonNode *json_parse(const char *text, GError **error);
+JsonNode *json_parse_metadata(const char *text, GHashTable *revisions,
+                              GError **error);
 char *json_string(JsonNode *node, gboolean pretty);
 const char *jstr(JsonObject *o, const char *key, const char *fallback);
 double jnum(JsonObject *o, const char *key, double fallback);

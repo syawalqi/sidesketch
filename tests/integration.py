@@ -68,6 +68,17 @@ class RunningApp:
         state=self.state()
         return self.connection.request(method='apply',document=state['id'],generation=state['generation'],commands=commands,**overrides)
     def cli(self,*args,input=None):
+        monitor=getattr(self,'memory_monitor',None)
+        if monitor:
+            command=[BIN,'bridge',*args,'--session',self.session]
+            process=subprocess.Popen(command,stdin=subprocess.PIPE if input is not None else None,
+                                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=self.env)
+            monitor.add(process.pid)
+            try:
+                out,err=process.communicate(input=input,timeout=15)
+            except BaseException:
+                process.kill();process.communicate();raise
+            return subprocess.CompletedProcess(command,process.returncode,out,err)
         return subprocess.run([BIN,'bridge',*args,'--session',self.session],input=input,text=True,capture_output=True,timeout=15,env=self.env)
     def close(self):
         if hasattr(self,'connection'):self.connection.close()
@@ -223,6 +234,30 @@ class BridgeTests(unittest.TestCase):
         result=self.app.cli('render');self.assertEqual(result.returncode,0,result.stderr)
         image=json.loads(result.stdout)['result'];self.assertLessEqual(image['width']*image['height'],1000000)
         bad=self.app.apply([{'op':'create','shape':{'type':'rectangle','fill_opacity':2}}]);self.assertFalse(bad['ok'])
+
+    def test_16_full_stream_preserves_output_and_revisions(self):
+        label='quotes " and slash \\ , } ] { [ "result": true'
+        commands=[{'op':'create','shape':{'id':'full-stream','type':'pen',
+                    'label':label,'points':[[0,0],[20,10]]}},
+                  {'op':'move','id':'full-stream','dx':3},
+                  {'op':'move','id':'full-stream','dx':4}]
+        reply=self.app.cli('apply',input='\n'.join(map(json.dumps,commands)))
+        self.assertEqual(reply.returncode,0,reply.stderr)
+        results=[json.loads(line) for line in reply.stdout.splitlines()]
+        self.assertEqual(len(results),3)
+        for i,result in enumerate(results):
+            self.assertTrue(result['ok'],result)
+            obj=next(o for o in result['result']['objects'] if o['id']=='full-stream')
+            dx=[0,3,7][i]
+            self.assertEqual(obj['points'],[[dx,0],[20+dx,10]])
+            self.assertEqual(obj['label'],label)
+            self.assertEqual(obj['x'],dx)
+        state_reply=self.app.cli('state')
+        self.assertEqual(state_reply.returncode,0,state_reply.stderr)
+        state=json.loads(state_reply.stdout)
+        obj=next(o for o in state['objects'] if o['id']=='full-stream')
+        self.assertEqual(obj['points'],[[7,0],[27,10]])
+        self.assertEqual(obj['label'],label)
 
     def test_16_compact_stream_keeps_conflicts(self):
         process=subprocess.Popen([BIN,'bridge','apply','--session',self.app.session,'--compact'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=self.app.env)
