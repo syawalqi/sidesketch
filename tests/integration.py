@@ -32,27 +32,30 @@ class Connection:
         self.file.close();self.socket.close()
 
 class RunningApp:
-    def __init__(self,runtime=None,drawing=None):
+    def __init__(self,runtime=None,drawing=None,binary=None,observe_start=None,startup_timeout=5):
         self.temp=tempfile.TemporaryDirectory(prefix='ld-integration-')
         self.root=Path(self.temp.name)
         self.env=os.environ|{'XDG_CONFIG_HOME':str(self.root/'config'),'XDG_DATA_HOME':str(self.root/'data')}
         self.socket_dir=SOCKET_DIR if runtime is None else Path(runtime)/'sidesketch'
         if runtime is not None:self.env['XDG_RUNTIME_DIR']=str(runtime)
         self.log=open(self.root/'stderr','w+')
-        args=[BIN]
+        self.binary=str(Path(binary or BIN).resolve())
+        args=[self.binary]
         if drawing is not None:
             copy=self.root/'workload.ldv.json'
             shutil.copyfile(drawing,copy)
             args.append(str(copy))
         self.process=subprocess.Popen(args,env=self.env,stdout=subprocess.DEVNULL,stderr=self.log)
         self.path=None
-        for _ in range(100):
+        if observe_start:observe_start(self)
+        deadline=time.monotonic()+startup_timeout
+        while time.monotonic()<deadline:
             if self.process.poll() is not None:
                 self.log.seek(0);raise RuntimeError(self.log.read())
             for path in self.socket_dir.glob('*.sock'):
                 try:
                     c=Connection(path)
-                    r=c.request(method='state');c.close()
+                    r=c.request(method='state',compact=True);c.close()
                     if r['result']['pid']==self.process.pid:
                         self.path=path;self.initial=r['result'];break
                 except (OSError,EOFError,KeyError): pass
@@ -70,7 +73,7 @@ class RunningApp:
     def cli(self,*args,input=None):
         monitor=getattr(self,'memory_monitor',None)
         if monitor:
-            command=[BIN,'bridge',*args,'--session',self.session]
+            command=[self.binary,'bridge',*args,'--session',self.session]
             process=subprocess.Popen(command,stdin=subprocess.PIPE if input is not None else None,
                                      stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env=self.env)
             monitor.add(process.pid)
@@ -79,7 +82,7 @@ class RunningApp:
             except BaseException:
                 process.kill();process.communicate();raise
             return subprocess.CompletedProcess(command,process.returncode,out,err)
-        return subprocess.run([BIN,'bridge',*args,'--session',self.session],input=input,text=True,capture_output=True,timeout=15,env=self.env)
+        return subprocess.run([self.binary,'bridge',*args,'--session',self.session],input=input,text=True,capture_output=True,timeout=15,env=self.env)
     def close(self):
         if hasattr(self,'connection'):self.connection.close()
         if self.process.poll() is None:

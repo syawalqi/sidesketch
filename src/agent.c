@@ -239,7 +239,7 @@ JsonNode *agent_catalog(void) {
       property(s, "name", string_schema(4096), FALSE);
     if (!strcmp(t->name, "inspect_canvas")) {
       property(s, "scope", scope_schema(), FALSE);
-      default_number(s, "offset", numeric("integer", 0, 10000), 0);
+      default_number(s, "offset", numeric("integer", 0, LD_MAX_OBJECTS), 0);
       default_number(s, "limit", numeric("integer", 1, 200), 50);
     }
     if (!strcmp(t->name, "inspect_canvas") ||

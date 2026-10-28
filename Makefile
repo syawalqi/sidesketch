@@ -40,6 +40,16 @@ build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) src/ld.h
 build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) src/ld.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) tests/navigation_ui.c src/model.c src/scene.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
+# Experimental binaries only: never installed by `make install`.
+build/sidesketch-stress20k: $(SOURCES) src/ld.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 $(SOURCES) $(LDLIBS) -o $@
+build/test-navigation-stress20k: tests/navigation_ui.c $(SOURCES) src/ld.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/navigation_ui.c src/model.c src/scene.c src/render.c src/export.c src/agent.c $(LDLIBS) -o $@
+build/test-stress20k: tests/test.c src/model.c src/scene.c src/render.c src/export.c src/ld.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/test.c src/model.c src/scene.c src/render.c src/export.c $(LDLIBS) -o $@
 SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
 build/test-sanitize: tests/test.c src/model.c src/scene.c src/render.c src/export.c src/ld.h
 	@mkdir -p build
@@ -58,6 +68,7 @@ check-sanitize: build/test-sanitize build/sidesketch-sanitize build/test-ui-sani
 	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py
 	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py ProtocolTests
 check: all
+	python3 tests/stress_fixtures.py
 	$(MAKE) test
 	$(MAKE) test-ui
 	python3 tests/integration.py
@@ -76,6 +87,7 @@ install: build/sidesketch
 	install -Dm644 VALIDATION.md $(HOME)/.local/share/doc/sidesketch/VALIDATION.md
 	install -Dm644 ram-optimization-results.json $(HOME)/.local/share/doc/sidesketch/ram-optimization-results.json
 	install -Dm644 ram-031-results.json $(HOME)/.local/share/doc/sidesketch/ram-031-results.json
+	install -Dm644 stress-results.json $(HOME)/.local/share/doc/sidesketch/stress-results.json
 	sed -i 's|^Exec=.*|Exec=$(HOME)/.local/bin/sidesketch %f|' $(HOME)/.local/share/applications/sidesketch.desktop
 	rm -f $(HOME)/.local/share/applications/lazydraw-desktop.desktop
 	rm -f $(HOME)/.local/share/icons/hicolor/scalable/apps/lazydraw-desktop.svg

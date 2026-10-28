@@ -784,7 +784,7 @@ static void load_element(JsonParser *p, JsonArray *array, gint index,
   guint last = json_array_get_length(array) - 1;
   JsonNode *node = json_array_get_element(array, last);
   slot->count++;
-  if (!slot->error && slot->count <= 10000) {
+  if (!slot->error && slot->count <= LD_MAX_OBJECTS) {
     Shape *shape = JSON_NODE_HOLDS_OBJECT(node)
                        ? shape_parse(json_node_get_object(node), &slot->error)
                        : NULL;
@@ -793,7 +793,7 @@ static void load_element(JsonParser *p, JsonArray *array, gint index,
     else if (!slot->error)
       fail(&slot->error, "Invalid shape");
   }
-  if (slot->count > 10000 && !slot->error)
+  if (slot->count > LD_MAX_OBJECTS && !slot->error)
     fail(&slot->error, "Unsupported document version or object count");
   json_array_remove_element(array, last);
 }
@@ -868,7 +868,7 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   JsonNode *on = member(o, "objects");
   if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2) || !on ||
       !JSON_NODE_HOLDS_ARRAY(on) ||
-      json_array_get_length(json_node_get_array(on)) > 10000) {
+      json_array_get_length(json_node_get_array(on)) > LD_MAX_OBJECTS) {
     if (loaded)
       load_array_free(loaded);
     json_node_free(n);
@@ -1078,9 +1078,10 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
     Shape *s = shape_parse(json_node_get_object(n), error);
     if (!s)
       return FALSE;
-    if (doc_find(d, s->id) || d->shapes->len >= 10000) {
+    if (doc_find(d, s->id) || d->shapes->len >= LD_MAX_OBJECTS) {
       shape_free(s);
-      return fail(error, "Duplicate id or 10000-object limit");
+      return fail(error, "Duplicate id or %u-object limit",
+                  (guint)LD_MAX_OBJECTS);
     }
     g_ptr_array_add(d->shapes, s);
     if (d->staged)

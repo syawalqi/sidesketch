@@ -1,3 +1,129 @@
+# Capacity study — 2026-10-29: 7,616 / 10,000 / experimental 20,000 objects
+
+This follow-up tests capacity; it does not install an update or raise the normal
+editor's **10,000-object limit**. The installed version remains **0.3.1**. The
+1,000-shape resource case below is a small baseline; previous navigation and
+heavy-use measurements already used the actual **7,616-object** drawing.
+
+The study uses an immutable private copy of that drawing and exact 10,000- and
+20,000-object fixtures. Complete copies retain geometry, labels, styles and group
+membership, with prefixed IDs/references. Partial copies close connector endpoint
+dependencies. Distributed copies shift horizontally; overlapping copies occupy
+the same coordinates. Counts, unique IDs, reference targets, labels, saved object
+data and reopened data are checked, including pages beyond object 10,000 in the
+experimental build. This retains a realistic mix but repeats content/fonts; it
+does not bound arbitrary unique text, stroke-heavy files, or all objects on screen.
+
+Each of the five cases has three heavy-use runs and six native navigation runs:
+three beginning at 10% overview and three at 100% detail. Each heavy run performs
+three zoom/edit/undo/redo/autosave/render/SVG/PNG/text-export/full-state/save cycles
+and reopens the saved private drawing. Each native run exercises half-window and
+fullscreen pans, rapid and paused zoom, a repeated fullscreen pan, a 184-object
+group drag, and edits/undo/redo. Native measurements use 764 × 715 and 1536 × 817
+logical canvases at 2× backing scale. Visible spatial-index candidates are sampled
+every 30 draws; these are bounding-box candidates, not exact painted-object counts.
+The additional query cost is recorded and included in frame intervals.
+
+Budget failures are distinct from workload completion: conservative combined
+process RAM must stay at or below **200 MB**, the raster pool at **32 MiB**, and
+retained RSS-plus-swap and PSS-plus-swap growth at **5 MiB** between the first and
+third completed heavy cycles. Normal pan median p95 frame-clock **and backend
+presentation** intervals must stay within 10% of the matched real-document control.
+All runs and failed budgets are retained. The 20k target only overrides the object
+limit; request/batch/command/document/history/raster/response-queue limits remain.
+
+Cold first-canvas and raster-completion times, frame/presentation stalls, operation
+latencies and CPU are retained separately from warmed pan p95. Native stage CPU
+uses the process CPU clock; combined CPU samples editor descendants and registered
+CLI processes from `/proc`. The latter can underestimate short-lived client CPU.
+Memory accounting includes editor descendants and CLI clients, excludes test
+runners/compositor/agent hosts, and uses sampled RSS plus the existing conservative
+per-process high-water bound. These measurements describe this workload and machine.
+
+All **15 heavy runs** completed with exact load/page/full-state/save/reopen counts
+and matching saved/reopened object data. No full-state response hit the unchanged
+8 MiB queue limit. The source drawing and installed executable remain unchanged.
+
+| Drawing/layout | Combined peak bound | Maximum retained growth | 200 MB / 5 MiB gates |
+|---|---:|---:|---|
+| Real 7,616 | 168.2 MB | 5.23 MiB | pass / **fail** |
+| 10,000 distributed | 170.5 MB | 6.16 MiB | pass / **fail** |
+| 10,000 overlapping | 172.5 MB | 6.63 MiB | pass / **fail** |
+| Experimental 20,000 distributed | 228.1 MB | 10.41 MiB | **fail / fail** |
+| Experimental 20,000 overlapping | 223.2 MB | 17.78 MiB | **fail / fail** |
+
+The final settled editor RSS was about **130 MB** for the real drawing, **132 MB**
+for 10k, and **171–174 MB** for 20k. Peak bounds also include native CLI clients
+during work. The 20k peaks stayed below the user's 250 MB ceiling in these runs,
+but exceeded the stricter 200 MB study gate. They are not universal bounds.
+Repeated-work retention failed even on the real-document control. Three cycles
+do not distinguish bounded cache warming from a leak; that cause remains open.
+This workload uses a different viewport/zoom sequence and edit target from the
+earlier five-cycle release check below, so those historical retention figures are
+not interchangeable with this study.
+
+The first navigation attempt exposed a **test-harness startup race**: loading 20k
+objects could let the editor's initial fit execute after the benchmark set its
+requested zoom. Those navigation attempts are excluded from timing conclusions
+and retained locally in `build/stress-study-pre-zoom-fix.json`. The harness now
+sets its view after the queued initial fit, records starting/ending zoom, and
+asserts the requested zoom throughout every pan. All **30 corrected navigation
+runs** completed with those assertions; the heavy-use measurements are unaffected.
+
+| Drawing/layout | Fullscreen overview p95 | Fullscreen 100% p95 | Overview candidates sampled | Overview CPU, one core |
+|---|---:|---:|---:|---:|
+| Real 7,616 | 16.696 ms | 16.665 ms | 753–765 | 77.1% |
+| 10,000 distributed | 16.822 ms | 16.665 ms | 1,616–1,623 | 80.5% |
+| 10,000 overlapping | 16.765 ms | 16.668 ms | 753–765 | 78.5% |
+| Experimental 20,000 distributed | **19.692 ms** | 17.225 ms | 3,101–3,121 | 83.0% |
+| Experimental 20,000 overlapping | **18.846 ms** | 17.706 ms | 1,506–1,530 | 82.5% |
+
+Timings are medians of three per-run p95 frame-clock intervals. Both 10k layouts
+pass every half/full/repeated-pan comparison, for both frame clock and backend
+presentation timing. Both 20k layouts pass the 100% detail comparisons but **fail
+the fullscreen overview and repeated-overview comparisons**. The overlapping 10k
+partial copy adds no candidates in this particular view; total count alone is
+not a measure of local density. Inverting p95 intervals does not give average FPS.
+CPU above measures active panning, not idle or whole-machine utilization.
+
+Cold first canvas reached **459 ms** for the real drawing, **559 ms** for 10k and
+**974 ms** for 20k; first raster completion reached **809 / 965 / 1,632 ms**.
+The first paint itself could take **343 ms** at 20k. Worst edit/undo/redo frame
+stalls were **200 / 266 / 551 ms** for real/10k/20k respectively; group-drag p95
+reached **29.9 / 31.8 / 33.6 ms**. Final raster refinement settled within about
+101 ms after the last active stage; save/cleanup completion reached 1.52 seconds.
+Every corrected run passed the sampled raster budget check and recorded zero
+redraws during its final idle observation. Smooth pan p95 does not eliminate cold
+or edit stalls. The 20k experiment is therefore not an overall performance pass.
+
+Measurements were made on an AMD Ryzen 5 5500U (12 logical CPUs, about 7.1 GiB RAM),
+Linux 7.2.5-3-omarchy, GTK 3.24.52, Cairo 1.18.6 and Pango 1.58.2.
+
+Checks pass: **42 core, 3 fixture/report, 21 integration and 13 MCP tests**, normal,
+2× and hidden-toolbar native UI checks, and the default address/undefined/float-cast
+sanitizer suite including core/model/protocol leak checks. The experimental build
+also passes all **42 core, 21 integration and 13 MCP tests**. Boundary regressions
+accept exactly 10,000/20,000 objects and reject one additional object/load without
+changing the existing drawing. MCP catalog offset maxima are 10,000 and 20,000
+for the respective builds. These functional passes do not override the failed
+resource/timing gates above. Original drawing and installed executable SHA-256
+checks match their pre-study values; the installed executable is still 262,544 bytes.
+
+Reproduce without installing either experimental binary:
+
+```sh
+make all build/test build/test-navigation-ui build/sidesketch-stress20k build/test-navigation-stress20k build/test-stress20k
+build/test -p /storage/object-count-limit
+build/test-stress20k -p /storage/object-count-limit
+python3 tests/stress.py DRAWING --output build/stress-study.json --runs 3 --cycles 3 --resume
+```
+
+Raw fixture copies, per-run JSON, logs and any partial stages stay under ignored
+`build/stress-study-artifacts/`. Interrupted runs can resume; `--retry-errors`
+appends retry attempts without removing previous failures.
+The tracked [capacity results](stress-results.json) retain all 45 validated jobs,
+their measurements, binary hashes, per-run gates and the excluded-attempt audit.
+
 # Validation — 2026-10-29: SideSketch 0.3.1
 
 This release adds automatic distant-overview rendering and reduces duplicate

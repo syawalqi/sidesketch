@@ -2,21 +2,45 @@
  * with SIDESKETCH_FULLSCREEN_BIN=build/test-navigation-ui; private files only. */
 #include "../src/ld.h"
 #include <stdio.h>
+#include <time.h>
 #define SAMPLES 2048
+static gint64 launched, first_paint, first_complete, finishing, raster_settled;
+static double first_paint_duration;
+static guint visible_min, visible_max, visible_samples;
+static double query_ms, stage_cpu, stage_wall, stage_zoom;
+static double cpu_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+  return t.tv_sec * 1000. + t.tv_nsec / 1e6;
+}
+static void measured_paint(SceneCache *c, cairo_t *cr, Doc *d,
+                           GHashTable *hidden, double z, double px, double py,
+                           int w, int h, gboolean approx, gboolean grid) {
+  gint64 start = g_get_monotonic_time();
+  scene_cache_paint(c, cr, d, hidden, z, px, py, w, h, approx, grid);
+  if (!first_paint) {
+    first_paint = start;
+    first_paint_duration = (g_get_monotonic_time() - start) / 1000.;
+  }
+}
 static double slices[SAMPLES];
 static guint slice_count;
 static gboolean measured_step(SceneCache *c, Doc *d, gint64 deadline,
                                gboolean *changed) {
   gint64 start = g_get_monotonic_time();
   gboolean pending = scene_cache_step(c, d, deadline, changed);
+  if (!pending && *changed && !first_complete)
+    first_complete = g_get_monotonic_time();
   if (slice_count < SAMPLES)
     slices[slice_count++] = (g_get_monotonic_time() - start) / 1000.;
   return pending;
 }
 #include "../src/bridge.c"
 #define scene_cache_step measured_step
+#define scene_cache_paint measured_paint
 #include "../src/ui.c"
 #undef scene_cache_step
+#undef scene_cache_paint
 static JsonArray *reports;
 static guint stage, frames, draws;
 static double intervals[SAMPLES], durations[SAMPLES];
@@ -74,6 +98,18 @@ static gboolean measured_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
     idle_draws++;
   if (previous_tick && draws < SAMPLES)
     durations[draws++] = (g_get_monotonic_time() - start) / 1000.;
+  if (previous_tick && draws % 30 == 0) {
+    App *a = data;
+    gint64 start = g_get_monotonic_time();
+    GPtrArray *near = scene_cache_query(a->scene, a->doc, -a->pan_x / a->zoom,
+                                        -a->pan_y / a->zoom, a->width / a->zoom,
+                                        a->height / a->zoom);
+    visible_min = MIN(visible_min, near->len);
+    visible_max = MAX(visible_max, near->len);
+    visible_samples++;
+    g_ptr_array_unref(near);
+    query_ms += (g_get_monotonic_time() - start) / 1000.;
+  }
   return result;
 }
 static void after_paint(GdkFrameClock *clock, gpointer data) {
@@ -84,12 +120,32 @@ static void after_paint(GdkFrameClock *clock, gpointer data) {
     g_ptr_array_add(timings, gdk_frame_timings_ref(t));
 }
 static void report(void) {
+  double cpu = cpu_ms() - stage_cpu,
+         wall = g_get_monotonic_time() / 1000. - stage_wall;
   JsonObject *o = json_object_new();
   const char *names[] = {"half-pan", "fullscreen-pan", "rapid-zoom",
                          "zoom-with-pauses", "fullscreen-pan-repeat",
                          "selection-drag", "edits-undo-redo"};
   json_object_set_string_member(o, "scenario", names[stage]);
   json_object_set_int_member(o, "objects", app->doc->shapes->len);
+  json_object_set_int_member(o, "compiled_object_limit", LD_MAX_OBJECTS);
+  json_object_set_double_member(o, "requested_initial_zoom", initial_zoom);
+  json_object_set_double_member(o, "stage_start_zoom", stage_zoom);
+  json_object_set_double_member(o, "stage_end_zoom", app->zoom);
+  json_object_set_int_member(o, "visible_candidates_min_sampled",
+                             visible_samples ? visible_min : 0);
+  json_object_set_int_member(o, "visible_candidates_max_sampled", visible_max);
+  json_object_set_int_member(o, "visibility_samples", visible_samples);
+  json_object_set_double_member(o, "visibility_query_overhead_ms", query_ms);
+  json_object_set_double_member(o, "cpu_percent_one_core",
+                                wall > 0 ? 100 * cpu / wall : 0);
+  json_object_set_double_member(o, "cold_first_canvas_ms",
+                                (first_paint - launched) / 1000.);
+  json_object_set_double_member(o, "cold_first_paint_duration_ms",
+                                first_paint_duration);
+  if (first_complete)
+    json_object_set_double_member(o, "first_raster_completion_ms",
+                                  (first_complete - launched) / 1000.);
   if (stage == 5)
     json_object_set_int_member(o, "dragged_objects", dragged_objects);
   json_object_set_int_member(o, "width", app->width);
@@ -163,9 +219,20 @@ static void report(void) {
   json_object_set_int_member(o, "encoded_cache_bytes", encoded);
   json_object_set_int_member(o, "exact_snapshot_bytes", packed);
   json_array_add_object_element(reports, o);
+  /* Preserve completed stages even if a later workload times out. */
+  JsonNode *partial = json_array_node();
+  json_node_take_array(partial, json_array_ref(reports));
+  char *text = json_string(partial, TRUE);
+  g_assert_true(
+      g_file_set_contents(g_getenv("SIDESKETCH_BENCH_OUTPUT"), text, -1, NULL));
+  g_free(text);
+  json_node_free(partial);
 }
 static gboolean finish(gpointer data) {
-  if (app->raster_timer || app->view_timer || app->saving || app->save_timer)
+  if (!raster_settled && !app->raster_timer && !app->view_timer)
+    raster_settled = g_get_monotonic_time();
+  if (app->raster_timer || app->view_timer || app->saving || app->save_timer ||
+      app->cleanup_timer)
     return G_SOURCE_CONTINUE;
   if (!idle_start) {
     idle_start = g_get_monotonic_time();
@@ -177,6 +244,11 @@ static gboolean finish(gpointer data) {
   JsonObject *last = json_array_get_object_element(
       reports, json_array_get_length(reports) - 1);
   json_object_set_int_member(last, "idle_draws", idle_draws);
+  json_object_set_double_member(last, "final_raster_settle_ms",
+                                (raster_settled - finishing) / 1000.);
+  json_object_set_double_member(last, "final_settle_save_cleanup_ms",
+                                (idle_start - finishing) / 1000.);
+  json_object_set_double_member(last, "process_cpu_seconds", cpu_ms() / 1000.);
   json_object_set_double_member(last, "settled_raster_MiB",
                                 scene_cache_bytes(app->scene) / 1048576.);
   JsonNode *n = json_array_node();
@@ -211,6 +283,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     previous_tick = 0;
     g_ptr_array_set_size(timings, 0);
     if (stage == 7) {
+      finishing = g_get_monotonic_time();
       g_timeout_add(100, finish, NULL);
       return G_SOURCE_REMOVE;
     }
@@ -233,8 +306,16 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   }
   if (!frames) {
     draws = slice_count = 0;
+    visible_min = G_MAXUINT;
+    visible_max = visible_samples = 0;
+    query_ms = 0;
+    stage_cpu = cpu_ms();
+    stage_wall = g_get_monotonic_time() / 1000.;
+    stage_zoom = app->zoom;
     if (stage == 5) begin_drag();
   }
+  if (stage == 0 || stage == 1 || stage == 4)
+    g_assert_cmpfloat_with_epsilon(app->zoom, initial_zoom, 1e-9);
   gint64 time = gdk_frame_clock_get_frame_time(clock);
   if (previous_tick)
     intervals[frames - 1] = (time - previous_tick) / 1000.;
@@ -270,13 +351,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   frames++;
   return G_SOURCE_CONTINUE;
 }
-static gboolean start(gpointer data) {
-  GList *windows = gtk_window_list_toplevels();
-  for (GList *l = windows; l; l = l->next)
-    if ((app = g_object_get_data(G_OBJECT(l->data), "ld-app")))
-      break;
-  g_list_free(windows);
-  g_assert_nonnull(app);
+static gboolean start_measurement(gpointer data) {
   if (g_getenv("SIDESKETCH_BENCH_X"))
     origin_x = g_ascii_strtod(g_getenv("SIDESKETCH_BENCH_X"), NULL);
   if (g_getenv("SIDESKETCH_BENCH_Y"))
@@ -295,7 +370,21 @@ static gboolean start(gpointer data) {
   gtk_widget_add_tick_callback(app->area, tick, NULL, NULL);
   return G_SOURCE_REMOVE;
 }
+static gboolean start(gpointer data) {
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next)
+    if ((app = g_object_get_data(G_OBJECT(l->data), "ld-app")))
+      break;
+  g_list_free(windows);
+  g_assert_nonnull(app);
+  /* Startup schedules first_fit 100 ms after UI construction. On a slow
+   * load the original 1200 ms benchmark timer can run before that callback.
+   * Set the benchmark view only after the already queued initial fit. */
+  g_timeout_add(200, start_measurement, NULL);
+  return G_SOURCE_REMOVE;
+}
 int main(int argc, char **argv) {
+  launched = g_get_monotonic_time();
   g_assert_cmpint(argc, ==, 2);
   reports = json_array_new();
   timings = g_ptr_array_new_with_free_func((GDestroyNotify)gdk_frame_timings_unref);

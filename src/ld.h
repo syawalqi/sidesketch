@@ -12,6 +12,9 @@
 #define LD_MAX_HISTORY (8 * 1024 * 1024)
 #define LD_MAX_DOCUMENT (32 * 1024 * 1024)
 #define LD_MAX_RASTER (32u * 1024 * 1024)
+#ifndef LD_MAX_OBJECTS
+#define LD_MAX_OBJECTS 10000u
+#endif
 typedef struct {
   double x, y;
 } Point;

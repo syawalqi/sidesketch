@@ -1,11 +1,15 @@
 """Linux process-tree RAM sampling for isolated tests, never shipped in the app."""
 from pathlib import Path
 import threading
+import os
+import time
 
 
 class ProcessMemory:
     def __init__(self, pid, interval=.04):
         self.root = pid
+        self.started = time.monotonic()
+        self.cpu_ticks = {}
         self.interval = interval
         self.known = {}
         self.phase = 'startup'
@@ -36,6 +40,7 @@ class ProcessMemory:
                 if pid in self.known and self.known[pid] != birth:
                     continue
                 self.known[pid] = birth
+                self.cpu_ticks[(pid,birth)] = max(self.cpu_ticks.get((pid,birth),0),int(fields[11])+int(fields[12]))
                 # A child may be spawned by any GLib worker thread.
                 for task in (p/'task').iterdir():
                     try:
@@ -93,7 +98,12 @@ class ProcessMemory:
         self.thread.join()
         if self.error:
             raise RuntimeError('Process memory sampling failed') from self.error
-        return {'peak': self.peak, 'peak_pss_bytes': self.peak_pss,
+        seconds=sum(self.cpu_ticks.values())/os.sysconf('SC_CLK_TCK')
+        wall=time.monotonic()-self.started
+        return {'sampled_cpu_seconds':seconds,'wall_seconds':wall,
+                'sampled_cpu_percent_one_core':100*seconds/wall,
+                'cpu_note':'Sampled process CPU from birth; short-lived clients can exit between samples, so this can underestimate total CPU.',
+                'peak': self.peak, 'peak_pss_bytes': self.peak_pss,
                 'conservative_peak_bytes': self.bound, 'samples': self.samples,
                 'phase_peak_rss_bytes': self.phases,
                 'unreadable_pids': sorted(self.unreadable)}

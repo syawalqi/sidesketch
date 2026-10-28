@@ -1691,6 +1691,59 @@ static void overview_detail(void) {
   g_assert_cmpstr(shape->label, ==, "Overview\nlabel");
   doc_free(d);
 }
+static void object_count_limit(void) {
+  Doc *d = doc_new("Object limit");
+  for (guint i = 0; i < LD_MAX_OBJECTS; i++) {
+    Shape *shape = shape_new("rectangle", i % 100, i / 100, 10, 10);
+    shape_string_take(&shape->id, g_strdup_printf("limit-%u", i));
+    g_ptr_array_add(d->shapes, shape);
+  }
+  char *path = NULL;
+  int fd = g_file_open_tmp("ss-object-limit-XXXXXX", &path, NULL);
+  close(fd);
+  g_assert_true(doc_lock(d, path, NULL));
+  g_assert_true(doc_save(d, NULL));
+  doc_free(d);
+  d = doc_new("Loaded limit");
+  g_assert_true(doc_load(d, path, NULL));
+  g_assert_cmpuint(d->shapes->len, ==, LD_MAX_OBJECTS);
+  char *before = doc_serialize(d, NULL);
+  GError *error = NULL;
+  JsonNode *command = json_parse("[{\"op\":\"create\",\"shape\":{\"id\":\"one-"
+                                 "too-many\",\"type\":\"rectangle\"}}]",
+                                 NULL);
+  g_assert_false(
+      doc_apply(d, json_node_get_array(command), "boundary", &error));
+  g_assert_nonnull(error);
+  g_assert_nonnull(strstr(error->message, "limit"));
+  g_clear_error(&error);
+  json_node_free(command);
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(after);
+  g_free(before);
+  /* Deliberately bypass creation only to manufacture an invalid input file. */
+  g_ptr_array_add(d->shapes, shape_new("rectangle", 0, 0, 10, 10));
+  g_assert_true(doc_save(d, NULL));
+  doc_free(d);
+  d = fixture();
+  before = doc_serialize(d, NULL);
+  g_assert_false(doc_load(d, path, &error));
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(before);
+  g_free(after);
+  doc_free(d);
+  const char *suffixes[] = {"", ".lock", ".bak"};
+  for (guint i = 0; i < G_N_ELEMENTS(suffixes); i++) {
+    char *file = g_strconcat(path, suffixes[i], NULL);
+    g_unlink(file);
+    g_free(file);
+  }
+  g_free(path);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/render/embedded-label-position", embedded_label_position);
@@ -1736,6 +1789,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/storage/frozen-lifetime", shared_snapshot_lifetime);
   g_test_add_func("/storage/incremental-atomic", incremental_load_atomic);
   g_test_add_func("/render/overview-detail", overview_detail);
+  g_test_add_func("/storage/object-count-limit", object_count_limit);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

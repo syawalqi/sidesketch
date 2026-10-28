@@ -221,7 +221,7 @@ make check-sanitize             # address/undefined-behavior checks
 make test                       # document/geometry/storage/export tests
 make test-ui                    # actual native interactions; existing display
 python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
-python3 tests/resources.py       # process memory and 1000-object workload
+python3 tests/resources.py       # small baseline: 1000 shapes and a long stroke
 python3 tests/usage_resources.py DRAWING --output build/usage.json
 make build/test-large-scene build/test-fullscreen build/test-fullscreen-ui build/test-navigation-ui
 build/test-large-scene DRAWING   # warm rendering, picking, and edit benchmark
@@ -233,11 +233,26 @@ python3 tests/large_scene_ui.py DRAWING --binary build/sidesketch --output build
 make build/test-dialog-resources build/test-font-resources
 python3 tests/dialog_resources.py DRAWING --output build/dialogs.json
 build/test-font-resources DRAWING # test-only font-cache allocation diagnostic
+# Capacity study: real drawing plus exact 10k/20k copies, three repeats.
+make build/test-navigation-ui build/sidesketch-stress20k build/test-navigation-stress20k build/test-stress20k
+build/test-stress20k -p /storage/object-count-limit
+python3 tests/stress.py DRAWING --output build/stress-study.json --resume
 ```
 
 UI/socket/resource checks use temporary configuration and document directories.
 They open temporary native windows and close them afterward. Python is used for
 development checks only; the installed app and bridge CLI are native binaries.
+
+The normal editor remains limited to **10,000 objects**. The separately named
+`stress20k` binaries allow 20,000 objects only for development measurements;
+`make install` never installs them. Other request, command, history, raster and
+document-byte limits stay the same. The capacity study preserves its input,
+checks exact counts through paginated/full state and save/reopen, and measures
+both distributed and overlapping copies of the real drawing. It records failed
+budgets and partial stages rather than treating completion as a performance pass.
+Use a representative private drawing; cloned content does not cover every font,
+geometry or document layout. See [validation](VALIDATION.md) and the
+[capacity results](stress-results.json) for measured limits and failed budgets.
 
 This release focuses on local drawing and collaboration. It has no cloud
 accounts, image embedding, rotation tools, advanced layer editor, or plugin runtime.

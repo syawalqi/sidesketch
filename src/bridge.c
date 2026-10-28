@@ -273,10 +273,12 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
   }
   return n;
 }
-JsonNode *app_state(App *a) { return state_page(a, 0, 10000, FALSE, FALSE); }
+JsonNode *app_state(App *a) {
+  return state_page(a, 0, LD_MAX_OBJECTS, FALSE, FALSE);
+}
 static JsonNode *reply_state(App *a, JsonObject *request) {
   gboolean compact = jbool(request, "compact", FALSE);
-  JsonNode *n = state_page(a, 0, compact ? 0 : 10000, FALSE, FALSE);
+  JsonNode *n = state_page(a, 0, compact ? 0 : LD_MAX_OBJECTS, FALSE, FALSE);
   const char *method = jstr(request, "method", "");
   if (compact &&
       (!strcmp(method, "apply") || !strcmp(method, "undo") ||
@@ -420,8 +422,8 @@ static gboolean valid_options(JsonObject *o, GError **error) {
     const char *name;
     double min, max;
     gboolean integer;
-  } numbers[] = {{"offset", 0, 10000, TRUE},
-                 {"limit", 0, 10000, TRUE},
+  } numbers[] = {{"offset", 0, LD_MAX_OBJECTS, TRUE},
+                 {"limit", 0, LD_MAX_OBJECTS, TRUE},
                  {"scale", 1, 2, TRUE},
                  {"columns", 40, 240, TRUE},
                  {"x", -1000000, 1000000, FALSE},
@@ -466,9 +468,11 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
       return NULL;
     }
     double offset = jnum(o, "offset", 0),
-           limit = jnum(o, "limit", jbool(o, "compact", FALSE) ? 0 : 10000);
-    if (offset < 0 || offset > 10000 || limit < 0 || limit > 10000 ||
-        floor(offset) != offset || floor(limit) != limit) {
+           limit = jnum(o, "limit",
+                        jbool(o, "compact", FALSE) ? 0 : LD_MAX_OBJECTS);
+    if (offset < 0 || offset > LD_MAX_OBJECTS || limit < 0 ||
+        limit > LD_MAX_OBJECTS || floor(offset) != offset ||
+        floor(limit) != limit) {
       fail(error, "Invalid page bounds");
       return NULL;
     }
@@ -491,7 +495,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
     json_object_set_int_member(r, "max_document_bytes", LD_MAX_DOCUMENT);
     json_object_set_int_member(r, "max_history_bytes", LD_MAX_HISTORY);
     json_object_set_int_member(r, "max_batch_commands", 1000);
-    json_object_set_int_member(r, "max_objects", 10000);
+    json_object_set_int_member(r, "max_objects", LD_MAX_OBJECTS);
     json_object_set_int_member(r, "max_preview_pixels", 1000000);
     json_object_set_string_member(
         r, "methods",
@@ -1443,10 +1447,10 @@ static void bridge_help(const char *action) {
       "--wrapper NAME\n"
       "Viewport: --id ID | --fit | --x X --y Y --zoom Z\n"
       "Highlight: --id ID (omit ID to clear); history: --diff\n"
-      "Limits: 256 KiB/request, 1000 commands/batch, 10000 objects, 32 "
+      "Limits: 256 KiB/request, 1000 commands/batch, %u objects, 32 "
       "MiB/document,\n"
       "  100 undo steps / 8 MiB; preview 1 megapixel, images 24 megapixels.\n",
-      action, methods);
+      action, methods, (guint)LD_MAX_OBJECTS);
 }
 /* Read one complete object/array, without retaining a complete input stream. */
 static JsonNode *read_command(GError **error) {
