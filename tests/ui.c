@@ -382,6 +382,25 @@ static void check_toolbar(App *a) {
   responsive(a->area, &allocation, a);
   gtk_widget_hide(a->appearance);
 }
+
+static void html_native_interactions(App *a) {
+  JsonNode *objects=json_parse("[{\"id\":\"html-ui-a\",\"_html_element\":\"#a\",\"type\":\"rounded\",\"label\":\"Editable\",\"x\":2000,\"y\":2000,\"w\":160,\"h\":60},{\"id\":\"html-ui-b\",\"_html_element\":\"#b\",\"type\":\"text\",\"label\":\"Native text\",\"x\":2000,\"y\":2080,\"w\":160,\"h\":40}]",NULL);
+  HtmlPage *page=html_page_new("ui-page","<html><body>UI test</body></html>",json_node_get_array(objects),2000,2000,360,160,96,NULL);
+  g_assert_nonnull(page);g_assert_true(doc_apply_html(a->doc,page->id,page,json_node_get_array(objects),"agent",FALSE,NULL));app_changed(a,"agent");
+  a->zoom=1;a->pan_x=-1900;a->pan_y=-1900;a->snap=FALSE;g_hash_table_remove_all(a->selection);
+  set_tool(a,"select");mouse(a,2060,2020,1,0);mouse(a,2060,2020,3,0);
+  g_assert_cmpuint(g_hash_table_size(a->selection),==,1);g_assert_true(gtk_widget_get_visible(a->html_status));
+  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a->html_status)),==,"HTML page");
+  drag(a,"select",2060,2020,2080,2030,0);
+  g_assert_true(((HtmlPage*)g_hash_table_lookup(a->doc->html_pages,"ui-page"))->paused);
+  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a->html_status)),==,"HTML paused");
+  action(a,"html-select");g_assert_cmpuint(g_hash_table_size(a->selection),==,2);
+  action(a,"html-detach");g_assert_null(a->doc->html_pages);g_assert_nonnull(doc_find(a->doc,"html-ui-a"));
+  g_assert_false(gtk_widget_get_visible(a->html_status));
+  g_assert_true(doc_undo(a->doc,FALSE,NULL));g_assert_nonnull(a->doc->html_pages);
+  g_assert_true(doc_undo(a->doc,TRUE,NULL));g_assert_null(a->doc->html_pages);app_changed(a,"human");
+  html_page_unref(page);json_node_free(objects);app_fit(a);
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   /* Sanitized startup may reach the timer before the first canvas draw. */
@@ -659,6 +678,7 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_cmpint(tx, >=, 0);
     if (!a->toolbar_hidden)
       g_assert_cmpint(bx + toolbar.width, <=, tx - 4);
+    html_native_interactions(a);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

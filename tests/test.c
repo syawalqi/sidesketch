@@ -1088,11 +1088,13 @@ static void cached_scene_pixels(void) {
 static void settled_paint(SceneCache *cache, cairo_t *cr, Doc *d,
                           GHashTable *hidden, double zoom, double px, double py,
                           int w, int h, gboolean approximate, gboolean grid) {
-  scene_cache_paint(cache, cr, d, hidden, zoom, px, py, w, h, approximate, grid);
+  scene_cache_paint(cache, cr, d, hidden, zoom, px, py, w, h, approximate,
+                    grid);
   guint steps = 0;
   while (scene_cache_warm(cache, d))
     g_assert_cmpuint(++steps, <, 10000);
-  scene_cache_paint(cache, cr, d, hidden, zoom, px, py, w, h, approximate, grid);
+  scene_cache_paint(cache, cr, d, hidden, zoom, px, py, w, h, approximate,
+                    grid);
 }
 static void progressive_tiles(void) {
   Doc *d = doc_new("Progressive cancellation");
@@ -1102,8 +1104,8 @@ static void progressive_tiles(void) {
     g_ptr_array_add(d->shapes, s);
   }
   SceneCache *cache = scene_cache_new();
-  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-                                                       512, 512);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 512, 512);
   cairo_t *cr = cairo_create(surface);
   cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
   cairo_paint(cr);
@@ -1119,14 +1121,15 @@ static void progressive_tiles(void) {
   g_assert_cmpuint(scene_cache_bytes(cache), >, 0);
   /* Cancel a partially drawn tile whose shape pointers an edit can replace. */
   Shape *first = g_ptr_array_index(d->shapes, 0);
-  char *command = g_strdup_printf("[{\"op\":\"delete\",\"id\":\"%s\"}]", first->id);
+  char *command =
+      g_strdup_printf("[{\"op\":\"delete\",\"id\":\"%s\"}]", first->id);
   apply(d, command);
   g_free(command);
   scene_cache_step(cache, d, g_get_monotonic_time() + 1000, &changed);
   /* Rapid reversals retain only bounded generations, including staging. */
   for (int i = 0; i < 30; i++) {
-    scene_cache_paint(cache, cr, d, NULL, i % 2 ? 8 : .1, .33, -.17,
-                      512, 512, TRUE, FALSE);
+    scene_cache_paint(cache, cr, d, NULL, i % 2 ? 8 : .1, .33, -.17, 512, 512,
+                      TRUE, FALSE);
     scene_cache_step(cache, d, g_get_monotonic_time() + 300, &changed);
     g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
   }
@@ -1149,8 +1152,8 @@ static void progressive_preview(void) {
            "{\"id\":\"far\",\"type\":\"rectangle\",\"x\":2500,\"y\":100,"
            "\"w\":200,\"h\":100,\"fill\":\"#0000ff\",\"fill_opacity\":1}}]");
   SceneCache *cache = scene_cache_new();
-  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-                                                       800, 500);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 800, 500);
   cairo_t *cr = cairo_create(surface);
   settled_paint(cache, cr, d, NULL, 1, 0, 0, 800, 500, FALSE, FALSE);
   scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, TRUE, FALSE);
@@ -1190,8 +1193,7 @@ static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
     cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
     cairo_paint(c);
     if (mode) {
-      settled_paint(tiles, c, d, hidden, zoom, px, py, 800, 500, FALSE,
-                        grid);
+      settled_paint(tiles, c, d, hidden, zoom, px, py, 800, 500, FALSE, grid);
     } else {
       if (grid)
         scene_cache_grid(reference, c, 800, 500, zoom, px, py);
@@ -1230,8 +1232,8 @@ static void preview_sharpens(void) {
   Doc *d = fixture();
   SceneCache *cache = scene_cache_new(), *reference = scene_cache_new();
   for (int scale = 1; scale <= 2; scale++) {
-    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
-                                                       800 * scale, 500 * scale);
+    cairo_surface_t *image = cairo_image_surface_create(
+        CAIRO_FORMAT_ARGB32, 800 * scale, 500 * scale);
     cairo_surface_set_device_scale(image, scale, scale);
     cairo_t *cr = cairo_create(image);
     settled_paint(cache, cr, d, NULL, 1, 50.33, 80.125, 800, 500, FALSE, FALSE);
@@ -1240,17 +1242,21 @@ static void preview_sharpens(void) {
     g_assert_cmpuint(scene_cache_bytes(cache), <, sharp / 8 + 4096);
     double px = 50.33, py = 80.125;
     for (int i = 0; i < 80; i++) {
-      px -= .8; py += .6;
+      px -= .8;
+      py += .6;
       scene_cache_paint(cache, cr, d, NULL, 1, px, py, 800, 500, TRUE, FALSE);
       gboolean changed;
       scene_cache_step(cache, d, g_get_monotonic_time() + 500, &changed);
       g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
     }
-    cairo_destroy(cr); cairo_surface_destroy(image);
+    cairo_destroy(cr);
+    cairo_surface_destroy(image);
     /* Native sharpness and positioning must return after the coarse pans. */
     raster_compare(cache, reference, d, NULL, 1, px, py, scale, FALSE);
   }
-  scene_cache_free(cache); scene_cache_free(reference); doc_free(d);
+  scene_cache_free(cache);
+  scene_cache_free(reference);
+  doc_free(d);
 }
 static void raster_invalidation(void) {
   Doc *d = fixture();
@@ -1315,8 +1321,7 @@ static void raster_budget(void) {
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 512, 512);
   for (int i = 0; i < 80; i++) {
     cairo_t *c = cairo_create(surface);
-    settled_paint(cache, c, d, NULL, 1, -1024 * i, 0, 512, 512, FALSE,
-                      FALSE);
+    settled_paint(cache, c, d, NULL, 1, -1024 * i, 0, 512, 512, FALSE, FALSE);
     cairo_destroy(c);
     g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
   }
@@ -1390,8 +1395,8 @@ static void raster_zoom_grid(void) {
   g_assert_cmpuint(d->rev, ==, revision);
   Doc *empty = doc_new("Empty grid");
   for (int scale = 1; scale <= 2; scale++)
-    raster_compare(cache, reference, empty, NULL, .43383773466456316,
-                   -37.25, 21.125, scale, TRUE);
+    raster_compare(cache, reference, empty, NULL, .43383773466456316, -37.25,
+                   21.125, scale, TRUE);
   doc_free(empty);
   scene_cache_free(cache);
   scene_cache_free(reference);
@@ -1476,12 +1481,12 @@ static void embedded_label_position(void) {
           } else {
             if (mode == 2) {
               settled_paint(cache, c, d, NULL, zoom * 1.3, px, py, 760, 350,
-                                FALSE, FALSE);
+                            FALSE, FALSE);
               settled_paint(cache, c, d, NULL, zoom, px, py, 760, 350, TRUE,
-                                FALSE);
+                            FALSE);
             }
             settled_paint(cache, c, d, NULL, zoom, px, py, 760, 350, FALSE,
-                              FALSE);
+                          FALSE);
           }
           cairo_destroy(c);
           cairo_surface_flush(image);
@@ -1631,8 +1636,12 @@ static void overview_detail(void) {
   shape_string_set(&shape->label, "Overview\nlabel");
   shape->font_size = 10;
   g_ptr_array_add(d->shapes, shape);
-  double em=10*pango_cairo_font_map_get_resolution(PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default()))/72.;
-  const double zooms[] = {5/em, 6/em, 5.5/em, 4.9/em, 5.5/em, 6/em, 1};
+  double em = 10 *
+              pango_cairo_font_map_get_resolution(
+                  PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default())) /
+              72.;
+  const double zooms[] = {5 / em,   6 / em, 5.5 / em, 4.9 / em,
+                          5.5 / em, 6 / em, 1};
   const gboolean shown[] = {FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE};
   for (int scale = 1; scale <= 2; scale++) {
     SceneCache *cache = scene_cache_new();
@@ -1744,8 +1753,189 @@ static void object_count_limit(void) {
   }
   g_free(path);
 }
+
+static JsonNode *html_objects(void) {
+  return json_parse(
+      "[{\"id\":\"html-a\",\"_html_element\":\"#a\",\"type\":\"rectangle\","
+      "\"x\":500,\"y\":100,\"w\":200,\"h\":60,\"label\":\"Continue\"},{\"id\":"
+      "\"html-b\",\"_html_element\":\"#b\",\"type\":\"text\",\"x\":500,\"y\":"
+      "180,\"w\":200,\"h\":40,\"label\":\"Saved source\"}]",
+      NULL);
+}
+static HtmlPage *html_test_page(const char *source, JsonNode *objects) {
+  HtmlPage *page = html_page_new("page", source, json_node_get_array(objects),
+                                 500, 100, 360, 300, 96, NULL);
+  g_assert_nonnull(page);
+  return page;
+}
+static void html_model_lifecycle(void) {
+  Doc *d = fixture();
+  JsonNode *n = html_objects();
+  HtmlPage *p = html_test_page("<html><body>First</body></html>", n);
+  guint64 rev = d->rev;
+  guint history = d->undo.length;
+  g_assert_true(doc_apply_html(d, "page", p, json_node_get_array(n), "agent",
+                               TRUE, NULL));
+  g_assert_null(d->html_pages);
+  g_assert_cmpuint(d->rev, ==, rev);
+  g_assert_cmpuint(d->undo.length, ==, history);
+  g_assert_true(doc_apply_html(d, "page", p, json_node_get_array(n), "agent",
+                               FALSE, NULL));
+  g_assert_cmpint(d->format, ==, 3);
+  g_assert_cmpuint(d->shapes->len, ==, 5);
+  g_assert_true(g_hash_table_lookup(d->html_pages, "page") == p);
+  rev = d->rev;
+  g_assert_true(doc_apply_html(d, "page", p, json_node_get_array(n), "agent",
+                               FALSE, NULL));
+  g_assert_cmpuint(d->rev, ==, rev);
+  char *before = doc_serialize(d, NULL);
+  JsonNode *cmd =
+      json_parse("[{\"op\":\"move\",\"id\":\"html-a\",\"dx\":10}]", NULL);
+  g_assert_true(doc_validate(d, json_node_get_array(cmd), "agent", NULL));
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(before);
+  g_free(after);
+  g_assert_true(doc_apply(d, json_node_get_array(cmd), "human", NULL));
+  json_node_free(cmd);
+  g_assert_true(
+      ((HtmlPage *)g_hash_table_lookup(d->html_pages, "page"))->paused);
+  g_assert_false(p->paused); /* immutable history/source snapshot */
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_false(
+      ((HtmlPage *)g_hash_table_lookup(d->html_pages, "page"))->paused);
+  g_assert_cmpfloat(doc_find(d, "html-a")->x, ==, 500);
+  g_assert_true(doc_undo(d, TRUE, NULL));
+  g_assert_true(
+      ((HtmlPage *)g_hash_table_lookup(d->html_pages, "page"))->paused);
+  g_assert_true(doc_apply_html(d, "page", NULL, NULL, "human", FALSE, NULL));
+  g_assert_null(d->html_pages);
+  g_assert_cmpint(d->format, ==, 2);
+  g_assert_nonnull(doc_find(d, "html-a"));
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_true(
+      ((HtmlPage *)g_hash_table_lookup(d->html_pages, "page"))->paused);
+  g_assert_cmpint(d->format, ==, 3);
+  html_page_unref(p);
+  json_node_free(n);
+  doc_free(d);
+}
+static void html_model_updates(void) {
+  Doc *d = fixture();
+  JsonNode *n = html_objects();
+  HtmlPage *p = html_test_page("first", n);
+  g_assert_true(doc_apply_html(d, "page", p, json_node_get_array(n), "agent",
+                               FALSE, NULL));
+  apply(d, "[{\"op\":\"create\",\"shape\":{\"id\":\"external-edge\",\"type\":"
+           "\"arrow\",\"from\":\"html-a\",\"to\":\"box\"}}]");
+  g_assert_false(
+      ((HtmlPage *)g_hash_table_lookup(d->html_pages, "page"))->paused);
+  JsonObject *a = json_array_get_object_element(json_node_get_array(n), 0);
+  json_object_set_string_member(a, "type", "rounded");
+  HtmlPage *next = html_test_page("second", n);
+  g_assert_true(doc_apply_html(d, "page", next, json_node_get_array(n), "agent",
+                               FALSE, NULL));
+  g_assert_true(next->members == p->members);
+  g_assert_cmpstr(doc_find(d, "external-edge")->from, ==, "html-a");
+  g_assert_cmpstr(doc_find(d, "html-a")->type, ==, "rounded");
+  guint64 revision = doc_find(d, "html-a")->rev;
+  HtmlPage *comment = html_test_page("second<!-- source-only change -->", n);
+  g_assert_true(doc_apply_html(d, "page", comment, json_node_get_array(n),
+                               "agent", FALSE, NULL));
+  g_assert_cmpuint(doc_find(d, "html-a")->rev, ==, revision);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpstr(html_page_source(g_hash_table_lookup(d->html_pages, "page")),
+                  ==, "second");
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpstr(doc_find(d, "html-a")->type, ==, "rectangle");
+  g_assert_cmpstr(doc_find(d, "external-edge")->from, ==, "html-a");
+  char *before = doc_serialize(d, NULL);
+  json_object_set_string_member(a, "id", "box");
+  HtmlPage *bad = html_test_page("bad", n);
+  GError *error = NULL;
+  g_assert_false(doc_apply_html(d, "page", bad, json_node_get_array(n), "agent",
+                                FALSE, &error));
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(before);
+  g_free(after);
+  html_page_unref(bad);
+  html_page_unref(comment);
+  html_page_unref(next);
+  html_page_unref(p);
+  json_node_free(n);
+  doc_free(d);
+}
+static void html_storage(void) {
+  Doc *d = fixture();
+  JsonNode *n = html_objects();
+  HtmlPage *p =
+      html_test_page("<html><body>Unicode ☃ \\\" text</body></html>", n);
+  g_assert_true(doc_apply_html(d, "page", p, json_node_get_array(n), "agent",
+                               FALSE, NULL));
+  DocSnapshot *snapshot = doc_snapshot(d, NULL);
+  g_assert_nonnull(snapshot);
+  g_assert_true(doc_apply_html(d, "page", NULL, NULL, "human", FALSE, NULL));
+  char *path = NULL;
+  int fd = g_file_open_tmp("ss-html-storage-XXXXXX", &path, NULL);
+  close(fd);
+  g_assert_true(doc_write_segments(path, snapshot, NULL));
+  doc_snapshot_free(snapshot);
+  Doc *loaded = doc_new("loaded");
+  g_assert_true(doc_load(loaded, path, NULL));
+  HtmlPage *restored = g_hash_table_lookup(loaded->html_pages, "page");
+  g_assert_nonnull(restored);
+  g_assert_cmpstr(html_page_source(restored), ==, html_page_source(p));
+  g_assert_false(restored->paused);
+  g_assert_cmpuint(g_hash_table_size(restored->members), ==, 2);
+  char *copy = g_strconcat(path, "-copy", NULL);
+  g_assert_true(doc_save_as(loaded, copy, NULL));
+  Doc *other = doc_new("other");
+  g_assert_true(doc_load(other, path, NULL));
+  g_assert_nonnull(other->html_pages);
+  doc_free(other);
+  char *before = doc_serialize(d, NULL);
+  gchar *file = NULL;
+  g_file_get_contents(path, &file, NULL, NULL);
+  JsonNode *invalid = json_parse(file, NULL);
+  g_free(file);
+  JsonObject *root = json_node_get_object(invalid);
+  json_object_set_int_member(root, "version", 2);
+  char *bad = json_string(invalid, FALSE);
+  g_file_set_contents(path, bad, -1, NULL);
+  g_free(bad);
+  json_node_free(invalid);
+  GError *error = NULL;
+  g_assert_false(doc_load(d, path, &error));
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(before);
+  g_free(after);
+  doc_free(loaded);
+  doc_free(d);
+  html_page_unref(p);
+  json_node_free(n);
+  const char *suffixes[] = {"", ".lock", ".bak"};
+  for (guint i = 0; i < G_N_ELEMENTS(suffixes); i++) {
+    char *f = g_strconcat(path, suffixes[i], NULL);
+    g_unlink(f);
+    g_free(f);
+    f = g_strconcat(copy, suffixes[i], NULL);
+    g_unlink(f);
+    g_free(f);
+  }
+  g_free(path);
+  g_free(copy);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/html/model-lifecycle", html_model_lifecycle);
+  g_test_add_func("/html/model-updates", html_model_updates);
+  g_test_add_func("/html/storage", html_storage);
   g_test_add_func("/render/embedded-label-position", embedded_label_position);
   g_test_add_func("/render/oversized-drag-fallback", oversized_drag_fallback);
   g_test_add_func("/render/raster-invalidation", raster_invalidation);
@@ -1779,7 +1969,8 @@ int main(int argc, char **argv) {
                   attached_connector_labels);
   g_test_add_func("/render/note-width-height", note_width_and_height);
   g_test_add_func("/model/indexed-atomic-edits", indexed_atomic_edits);
-  g_test_add_func("/model/packed-snapshot-mutations", packed_snapshot_mutations);
+  g_test_add_func("/model/packed-snapshot-mutations",
+                  packed_snapshot_mutations);
   g_test_add_func("/storage/metadata-parsing", metadata_parsing);
   g_test_add_func("/render/preview-sharpens", preview_sharpens);
   g_test_add_func("/render/progressive-cancellation", progressive_tiles);

@@ -4,7 +4,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.3.1"
+#define LD_VERSION "0.4.0"
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"
@@ -15,6 +15,16 @@
 #ifndef LD_MAX_OBJECTS
 #define LD_MAX_OBJECTS 10000u
 #endif
+#define LD_MAX_HTML_SOURCE 65536u
+#define LD_MAX_HTML_TOTAL (1024u * 1024)
+typedef struct HtmlPage {
+  gint refs;
+  char *id, *hash;
+  GBytes *source;
+  GHashTable *members; /* immutable native ID -> source element key */
+  double x, y, width, height, dpi;
+  gboolean paused;
+} HtmlPage;
 typedef struct {
   double x, y;
 } Point;
@@ -40,6 +50,7 @@ typedef struct {
   gsize bytes;
   gint64 timestamp;
   guint64 revision_before, revision_after;
+  GHashTable *html_before, *html_after;
 } History;
 typedef struct Doc {
   char *id, *name, *path, *created;
@@ -58,6 +69,7 @@ typedef struct Doc {
   GPtrArray *indexed_shapes;
   guint indexed_count;
   GHashTable *staged, *reordered;
+  GHashTable *html_pages; /* lazy; absent for ordinary native drawings */
 } Doc;
 typedef struct {
   double width, height, font_size, x, y;
@@ -78,7 +90,7 @@ typedef struct SceneCache SceneCache;
 typedef struct SaveJob SaveJob;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
-      *popover;
+      *popover, *html_status;
   GtkWidget *stroke_row, *fill_row, *title_label, *toolbar_toggle;
   Doc *doc;
   Bridge *bridge;
@@ -146,6 +158,29 @@ gboolean doc_apply(Doc *d, JsonArray *commands, const char *actor,
 gboolean doc_undo(Doc *d, gboolean redo, GError **error);
 gboolean doc_validate(Doc *d, JsonArray *commands, const char *actor,
                       GError **error);
+HtmlPage *html_page_ref(HtmlPage *p);
+void html_page_unref(HtmlPage *p);
+const char *html_page_source(HtmlPage *p);
+HtmlPage *html_page_new(const char *id, const char *source, JsonArray *objects,
+                        double x, double y, double width, double height,
+                        double dpi, GError **error);
+HtmlPage *html_page_pause(HtmlPage *p);
+void html_page_share(HtmlPage *p, HtmlPage *previous);
+HtmlPage *html_page_for_shape(Doc *d, const char *id);
+guint html_page_count(Doc *d, HtmlPage *p);
+gboolean html_page_equal(HtmlPage *a, HtmlPage *b);
+GHashTable *html_pages_copy(GHashTable *pages);
+GHashTable *html_pages_delta(GHashTable *a, GHashTable *b);
+void html_pages_restore(Doc *d, GHashTable *changes);
+gsize html_pages_bytes(GHashTable *pages);
+gsize html_pages_shared_bytes(GHashTable *before, GHashTable *after);
+JsonNode *html_page_json(HtmlPage *p, gboolean source);
+JsonNode *html_pages_json(GHashTable *pages, gboolean source);
+JsonNode *html_pages_summary(Doc *d);
+gboolean html_pages_parse(JsonNode *node, GHashTable **out, GError **error);
+gboolean doc_apply_html(Doc *d, const char *id, HtmlPage *page,
+                        JsonArray *objects, const char *actor, gboolean dry_run,
+                        GError **error);
 gboolean doc_save_as(Doc *d, const char *path, GError **error);
 JsonNode *command_create(Shape *s);
 JsonNode *command_update(Shape *s);

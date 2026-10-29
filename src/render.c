@@ -1,4 +1,5 @@
 #include "ld.h"
+#include "text.h"
 static void source(cairo_t *c, const char *hex, double alpha) {
   GdkRGBA color;
   if (!gdk_rgba_parse(&color, hex))
@@ -319,18 +320,9 @@ PangoLayout *shape_layout(cairo_t *c, Doc *d, Shape *s, TextMetrics *m) {
                       !strcmp(s->type, "pen");
   double box_width = floating ? MAX(80, fabs(s->w)) : s->w;
   PangoLayout *l = canvas_text_layout(c);
-  PangoFontDescription *f = pango_font_description_new();
-  pango_font_description_set_family(f, s->font);
-  pango_font_description_set_weight(f, s->bold ? PANGO_WEIGHT_BOLD
-                                               : PANGO_WEIGHT_NORMAL);
-  pango_layout_set_text(l, s->label, -1);
-  pango_layout_set_width(l, MAX(1, box_width - 2 * s->padding) * PANGO_SCALE);
-  pango_layout_set_wrap(l, PANGO_WRAP_WORD);
-  pango_layout_set_alignment(l, !strcmp(s->align, "left") ? PANGO_ALIGN_LEFT
-                                : !strcmp(s->align, "right")
-                                    ? PANGO_ALIGN_RIGHT
-                                    : PANGO_ALIGN_CENTER);
-  pango_layout_set_line_spacing(l, s->line_height);
+  PangoFontDescription *f = native_text_setup(l, s->label, s->font,
+      s->font_size, s->bold, s->align, s->line_height,
+      MAX(1, box_width - 2 * s->padding));
   double size = s->font_size;
   PangoRectangle ink, logical;
   double w = MAX(1, box_width - 2 * s->padding),

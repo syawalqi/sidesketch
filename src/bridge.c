@@ -6,6 +6,10 @@
 #include <time.h>
 #include <unistd.h>
 typedef struct Client Client;
+typedef struct NativeHtmlJob NativeHtmlJob;
+static void html_job_cancel(NativeHtmlJob *job);
+static JsonNode *html_page_action(Client *c, const char *tool, JsonObject *args,
+                                  GError **error);
 struct Bridge {
   App *app;
   GSocketService *service;
@@ -15,6 +19,7 @@ struct Bridge {
   char *preview_path;
   GHashTable *frozen_arrays;
   gboolean freeze_state;
+  NativeHtmlJob *html_job;
 };
 struct Client {
   Bridge *bridge;
@@ -26,8 +31,11 @@ struct Client {
   gsize queued_bytes, offset;
   gboolean watching, handling, closing;
   char *actor;
+  NativeHtmlJob *html_job;
 };
+static void html_client_cancel(Client *c);
 static void client_close(Client *c) {
+  html_client_cancel(c);
   Bridge *b = c->bridge;
   b->clients = g_list_remove(b->clients, c);
   if (c->input) {
@@ -191,6 +199,7 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
                             gboolean revisions_only) {
   Doc header = *a->doc;
   header.shapes = g_ptr_array_new();
+  header.html_pages = NULL;
   JsonNode *n = doc_json(&header);
   g_ptr_array_unref(header.shapes);
   JsonArray *objects =
@@ -221,6 +230,8 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
     json_array_add_element(objects, sn);
   }
   JsonObject *o = json_node_get_object(n);
+  if (a->doc->html_pages)
+    json_object_set_member(o, "html_pages", html_pages_summary(a->doc));
   json_object_set_int_member(o, "object_count", a->doc->shapes->len);
   json_object_set_int_member(o, "offset", offset);
   json_object_set_int_member(
@@ -360,6 +371,32 @@ static JsonNode *history_state(App *a, JsonObject *request) {
       json_object_set_int_member(o, "revision_before", h->revision_before);
       json_object_set_int_member(o, "revision_after", h->revision_after);
       json_object_set_int_member(o, "bytes", h->bytes);
+      if (h->html_before || h->html_after) {
+        JsonArray *pages = json_array_new();
+        GHashTable *changes = h->html_after ? h->html_after : h->html_before;
+        GHashTableIter it;
+        gpointer id;
+        g_hash_table_iter_init(&it, changes);
+        while (g_hash_table_iter_next(&it, &id, NULL)) {
+          JsonObject *page = json_object_new();
+          json_object_set_string_member(page, "id", id);
+          HtmlPage *before =
+              h->html_before ? g_hash_table_lookup(h->html_before, id) : NULL;
+          HtmlPage *after =
+              h->html_after ? g_hash_table_lookup(h->html_after, id) : NULL;
+          if (before)
+            json_object_set_member(page, "before",
+                                   html_page_json(before, FALSE));
+          else
+            json_object_set_null_member(page, "before");
+          if (after)
+            json_object_set_member(page, "after", html_page_json(after, FALSE));
+          else
+            json_object_set_null_member(page, "after");
+          json_array_add_object_element(pages, page);
+        }
+        json_object_set_array_member(o, "html_changes", pages);
+      }
       if (diff) {
         json_object_set_member(o, "before", json_parse(h->before, NULL));
         json_object_set_member(o, "after", json_parse(h->after, NULL));
@@ -452,7 +489,8 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
   if (!valid_options(o, error))
     return NULL;
   const char *method = jstr(o, "method", "");
-  if (!strcmp(method, "agent")) return agent_handle(c, o, error);
+  if (!strcmp(method, "agent"))
+    return agent_handle(c, o, error);
   const char *actor = jstr(o, "actor", "agent");
   if (strlen(actor) > 64) {
     fail(error, "Actor name exceeds 64 characters");
@@ -496,6 +534,14 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
     json_object_set_int_member(r, "max_history_bytes", LD_MAX_HISTORY);
     json_object_set_int_member(r, "max_batch_commands", 1000);
     json_object_set_int_member(r, "max_objects", LD_MAX_OBJECTS);
+    json_object_set_string_member(r, "html_profile", "native-1");
+    json_object_set_int_member(r, "max_html_source_bytes", LD_MAX_HTML_SOURCE);
+    json_object_set_int_member(r, "max_html_total_bytes", LD_MAX_HTML_TOTAL);
+    json_object_set_int_member(r, "max_html_pages", 32);
+    json_object_set_int_member(r, "max_html_nodes", 2048);
+    json_object_set_int_member(r, "max_html_depth", 32);
+    json_object_set_int_member(r, "max_html_css_rules", 256);
+    json_object_set_int_member(r, "html_timeout_ms", 10000);
     json_object_set_int_member(r, "max_preview_pixels", 1000000);
     json_object_set_string_member(
         r, "methods",
@@ -800,6 +846,9 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
       return NULL;
     }
   }
+  if (!strcmp(tool, "inspect_html") || !strcmp(tool, "detach_html") ||
+      !strcmp(tool, "compose_html"))
+    return html_page_action(c, tool, args, error);
   if (!c->bridge->preview_path)
     c->bridge->preview_path =
         g_strconcat(c->bridge->path, ".preview.png", NULL);
@@ -833,10 +882,15 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
       return NULL;
     }
     json_object_set_array_member(o, "commands", commands);
-    char *expanded=json_string(base,FALSE);
-    gboolean oversized=strlen(expanded)>LD_MAX_REQUEST;
+    char *expanded = json_string(base, FALSE);
+    gboolean oversized = strlen(expanded) > LD_MAX_REQUEST;
     g_free(expanded);
-    if(oversized){json_node_free(base);fail(error,"Expanded action exceeds 256 KiB; split into explicit transactions");return NULL;}
+    if (oversized) {
+      json_node_free(base);
+      fail(error,
+           "Expanded action exceeds 256 KiB; split into explicit transactions");
+      return NULL;
+    }
     method = "apply";
   } else if (history)
     method = "history";
@@ -885,25 +939,26 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
   json_node_free(base);
   if (!result)
     return NULL;
-  if(edit && before==a->doc->rev) {
-    JsonObject *ro=json_node_get_object(result);
-    json_object_set_array_member(ro,"revisions",json_array_new());
-    json_object_set_array_member(ro,"deleted",json_array_new());
+  if (edit && before == a->doc->rev) {
+    JsonObject *ro = json_node_get_object(result);
+    json_object_set_array_member(ro, "revisions", json_array_new());
+    json_object_set_array_member(ro, "deleted", json_array_new());
   }
   if (history) {
     JsonArray *entries = json_node_get_array(result);
-    gsize diff_bytes=0;
+    gsize diff_bytes = 0;
     for (guint i = 0; i < json_array_get_length(entries); i++) {
       JsonNode *item = json_array_get_element(entries, i);
       char *encoded = json_string(item, FALSE);
       gsize length = strlen(encoded);
       g_free(encoded);
-      if (length+diff_bytes > 512 * 1024) {
+      if (length + diff_bytes > 512 * 1024) {
         JsonObject *entry = json_node_get_object(item);
         json_object_remove_member(entry, "before");
         json_object_remove_member(entry, "after");
         json_object_set_boolean_member(entry, "diff_omitted", TRUE);
-      } else diff_bytes+=length;
+      } else
+        diff_bytes += length;
     }
     return result;
   }
@@ -927,6 +982,14 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
   json_object_set_member(so, "result", result);
   return snapshot;
 }
+#include "html_bridge.inc"
+static void html_client_cancel(Client *c) {
+  if (c->html_job) {
+    c->html_job->client = NULL;
+    html_job_cancel(c->html_job);
+    c->html_job = NULL;
+  }
+}
 static gboolean process_line(Client *c, const char *line) {
   c->handling = TRUE;
   GError *error = NULL;
@@ -947,7 +1010,14 @@ static gboolean process_line(Client *c, const char *line) {
         c->bridge->frozen_arrays = g_hash_table_new_full(
             g_direct_hash, g_direct_equal, (GDestroyNotify)json_array_unref,
             (GDestroyNotify)g_ptr_array_unref);
-      result = handle(c, o, &error);
+      if (!strcmp(method, "agent") &&
+          !strcmp(jstr(o, "tool", ""), "compose_html")) {
+        if (html_start(c, request, &result, &error)) {
+          c->handling = FALSE;
+          return TRUE; /* the compiler job owns request */
+        }
+      } else
+        result = handle(c, o, &error);
       c->bridge->freeze_state = FALSE;
     } else
       fail(&error, "Request needs a string id of at most 64 characters");
@@ -1148,6 +1218,10 @@ void bridge_stop(Bridge *b) {
     return;
   while (b->clients)
     client_close(b->clients->data);
+  if (b->html_job)
+    html_job_cancel(b->html_job);
+  while (b->html_job)
+    g_main_context_iteration(NULL, TRUE);
   if (b->service) {
     g_socket_service_stop(b->service);
     g_socket_listener_close(G_SOCKET_LISTENER(b->service));
@@ -1173,6 +1247,10 @@ static JsonObject *find_json(JsonArray *a, const char *id) {
 void bridge_changed(Bridge *b, const char *event, const char *actor) {
   if (!b)
     return;
+  if (b->html_job && (strcmp(b->html_job->document, b->app->doc->id) ||
+                      b->html_job->generation != b->app->doc->generation ||
+                      b->html_job->revision != b->app->doc->rev))
+    html_job_cancel(b->html_job);
   gboolean watching = FALSE;
   for (GList *l = b->clients; l; l = l->next)
     if (((Client *)l->data)->watching) {
@@ -1203,6 +1281,8 @@ void bridge_changed(Bridge *b, const char *event, const char *actor) {
   if (reset && b->preview_path)
     g_unlink(b->preview_path);
   json_object_set_string_member(o, "name", d->name);
+  json_object_set_int_member(o, "version", d->format);
+  json_object_set_member(o, "html_pages", html_pages_summary(d));
   if (!reset && d->last_change && d->change_revision == d->rev &&
       b->sent_revision != d->rev && !strcmp(event, "changed")) {
     History *h = d->last_change;
@@ -1292,7 +1372,7 @@ typedef struct {
   GOutputStream *out;
 } Link;
 static GPrivate client_cancel = G_PRIVATE_INIT(NULL);
-void bridge_client_cancel(GCancellable *c) { g_private_set(&client_cancel,c); }
+void bridge_client_cancel(GCancellable *c) { g_private_set(&client_cancel, c); }
 static void link_close(Link *l) {
   if (l->in)
     g_object_unref(l->in);
@@ -1306,7 +1386,8 @@ static gboolean link_open(Link *l, const char *path, GError **error) {
   GSocketClient *c = g_socket_client_new();
   g_socket_client_set_timeout(c, 5);
   GSocketAddress *addr = g_unix_socket_address_new(path);
-  l->conn = g_socket_client_connect(c, G_SOCKET_CONNECTABLE(addr), g_private_get(&client_cancel), error);
+  l->conn = g_socket_client_connect(c, G_SOCKET_CONNECTABLE(addr),
+                                    g_private_get(&client_cancel), error);
   g_object_unref(addr);
   g_object_unref(c);
   if (!l->conn)
@@ -1326,12 +1407,13 @@ static char *request_text(Link *l, JsonNode *n, GError **error) {
   }
   char *line = g_strconcat(s, "\n", NULL);
   g_free(s);
-  gboolean ok =
-      g_output_stream_write_all(l->out, line, strlen(line), NULL, g_private_get(&client_cancel), error);
+  gboolean ok = g_output_stream_write_all(l->out, line, strlen(line), NULL,
+                                          g_private_get(&client_cancel), error);
   g_free(line);
   if (!ok)
     return NULL;
-  char *r = g_data_input_stream_read_line_utf8(l->in, &len, g_private_get(&client_cancel), error);
+  char *r = g_data_input_stream_read_line_utf8(
+      l->in, &len, g_private_get(&client_cancel), error);
   if (!r) {
     if (!error || !*error)
       fail(error, "Disconnected: last edit may have committed; inspect state "
@@ -1406,7 +1488,9 @@ static gboolean print_wire_result(const char *p) {
         value++;
       if (depth == 1 && end - p == 8 && !memcmp(p, "\"result\"", 8) &&
           *value == ':') {
-        do { value++; } while (g_ascii_isspace(*value));
+        do {
+          value++;
+        } while (g_ascii_isspace(*value));
         fwrite(value, 1, wire_value_end(value) - value, stdout);
         putchar('\n');
         fflush(stdout);
@@ -1502,7 +1586,7 @@ static gboolean cli_number(JsonObject *o, const char *key, const char *value) {
   return TRUE;
 }
 static JsonNode *cli_message(const char *method, const char *actor,
-                            JsonObject *options, JsonNode *state) {
+                             JsonObject *options, JsonNode *state) {
   JsonNode *n = req(method, actor);
   JsonObject *o = json_node_get_object(n);
   GList *keys = json_object_get_members(options);
@@ -1521,15 +1605,16 @@ static JsonNode *cli_message(const char *method, const char *actor,
   return n;
 }
 static JsonNode *cli_request(Link *l, const char *method, const char *actor,
-                            JsonObject *options, JsonNode *state,
-                            GError **error) {
+                             JsonObject *options, JsonNode *state,
+                             GError **error) {
   JsonNode *n = cli_message(method, actor, options, state);
   JsonNode *r = request(l, n, error);
   json_node_free(n);
   return r;
 }
 /* Preserve the complete wire response for stdout without retaining a second
- * document-sized JSON tree. The CLI only needs status, pinning and revisions. */
+ * document-sized JSON tree. The CLI only needs status, pinning and revisions.
+ */
 static JsonNode *cli_response(Link *l, const char *method, const char *actor,
                               JsonObject *options, JsonNode *state,
                               GHashTable *revisions, char **wire,
@@ -1594,7 +1679,9 @@ int bridge_cli(int argc, char **argv) {
   }
 
   if (!strcmp(helper, "inspect") || !strcmp(helper, "compose") ||
-      !strcmp(helper, "arrange") || !strcmp(helper, "style")) {
+      !strcmp(helper, "arrange") || !strcmp(helper, "style") ||
+      !strcmp(helper, "compose-html") || !strcmp(helper, "inspect-html") ||
+      !strcmp(helper, "detach-html")) {
     if (argc > 1) {
       g_print("sidesketch bridge %s < arguments.json (same arguments as the "
               "MCP tool; canvas reference required)\n",
@@ -1604,9 +1691,12 @@ int bridge_cli(int argc, char **argv) {
     GError *e = NULL;
     JsonNode *input = read_command(&e), *result = NULL;
     if (input && JSON_NODE_HOLDS_OBJECT(input))
-      result =
-          agent_remote(!strcmp(helper, "inspect") ? "inspect_canvas" : helper,
-                       json_node_get_object(input), &e);
+      result = agent_remote(!strcmp(helper, "compose-html")   ? "compose_html"
+                            : !strcmp(helper, "inspect-html") ? "inspect_html"
+                            : !strcmp(helper, "detach-html")  ? "detach_html"
+                            : !strcmp(helper, "inspect")      ? "inspect_canvas"
+                                                              : helper,
+                            json_node_get_object(input), &e);
     else if (!e)
       fail(&e, "Helper requires one JSON arguments object");
     if (result) {
@@ -1910,8 +2000,8 @@ int bridge_cli(int argc, char **argv) {
     g_hash_table_unref(revisions);
   } else {
     char *wire = NULL;
-    JsonNode *r = cli_response(&chosen, action, actor, o, state, NULL,
-                               &wire, &error);
+    JsonNode *r =
+        cli_response(&chosen, action, actor, o, state, NULL, &wire, &error);
     if (!r)
       rc = 1;
     else {
@@ -2097,7 +2187,9 @@ JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error) {
   JsonNode *r = bridge_call(jstr(canvas, "session", ""), n, error);
   json_node_free(n);
   if (!r) {
-    if(error&&*error)g_prefix_error(error,"DISCONNECTED: inspect the canvas before retrying; an edit may have committed. ");
+    if (error && *error)
+      g_prefix_error(error, "DISCONNECTED: inspect the canvas before retrying; "
+                            "an edit may have committed. ");
     return NULL;
   }
   JsonObject *response = json_node_get_object(r);
@@ -2106,8 +2198,9 @@ JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error) {
     out = json_node_copy(json_object_get_member(response, "result"));
   else {
     const char *message = jstr(response, "error", "Bridge operation failed");
-    if (strstr(message, "Unknown bridge method"))
-      fail(error, "UPGRADE_REQUIRED: Reopen this canvas with SideSketch 0.3 to "
+    if (strstr(message, "Unknown bridge method") ||
+        (strstr(tool, "html") && strstr(message, "Unknown tool")))
+      fail(error, "UPGRADE_REQUIRED: Reopen this canvas with SideSketch 0.4 to "
                   "use MCP tools");
     else
       fail(error, "%s: %s", jstr(response, "code", "INVALID"), message);

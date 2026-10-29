@@ -438,6 +438,8 @@ static void history_free(History *h) {
   g_free(h->before);
   g_free(h->after);
   g_free(h->actor);
+  g_clear_pointer(&h->html_before, g_hash_table_unref);
+  g_clear_pointer(&h->html_after, g_hash_table_unref);
   g_free(h);
 }
 static void clear_queue(GQueue *q) {
@@ -466,6 +468,7 @@ void doc_free(Doc *d) {
   g_free(d->name);
   g_free(d->path);
   g_free(d->created);
+  g_clear_pointer(&d->html_pages, g_hash_table_unref);
   if (d->staged)
     g_hash_table_unref(d->staged);
   if (d->reordered)
@@ -720,6 +723,9 @@ JsonNode *doc_json(Doc *d) {
   for (guint i = 0; i < d->shapes->len; i++)
     json_array_add_element(a, shape_json(g_ptr_array_index(d->shapes, i)));
   json_object_set_array_member(o, "objects", a);
+  if (d->html_pages)
+    json_object_set_member(o, "html_pages",
+                           html_pages_json(d->html_pages, TRUE));
   return n;
 }
 gboolean doc_lock(Doc *d, const char *path, GError **error) {
@@ -866,8 +872,9 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   }
   JsonObject *o = json_node_get_object(n);
   JsonNode *on = member(o, "objects");
-  if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2) || !on ||
-      !JSON_NODE_HOLDS_ARRAY(on) ||
+  if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2 &&
+       jnum(o, "version", 0) != 3) ||
+      !on || !JSON_NODE_HOLDS_ARRAY(on) ||
       json_array_get_length(json_node_get_array(on)) > LD_MAX_OBJECTS) {
     if (loaded)
       load_array_free(loaded);
@@ -911,13 +918,50 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
     }
   }
   g_hash_table_unref(ids);
+  GHashTable *pages = NULL;
+  JsonNode *page_node = member(o, "html_pages");
+  if ((page_node && jnum(o, "version", 0) != 3) ||
+      !html_pages_parse(page_node, &pages, error)) {
+    g_ptr_array_unref(a);
+    json_node_free(n);
+    if (!error || !*error)
+      fail(error, "HTML metadata requires drawing version 3");
+    return FALSE;
+  }
+  if (pages) {
+    GHashTable *present = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < a->len; i++)
+      g_hash_table_add(present, ((Shape *)a->pdata[i])->id);
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, pages);
+    while (g_hash_table_iter_next(&it, NULL, &value)) {
+      HtmlPage *page = value;
+      GHashTableIter members;
+      gpointer id;
+      g_hash_table_iter_init(&members, page->members);
+      while (g_hash_table_iter_next(&members, &id, NULL))
+        if (!page->paused && !g_hash_table_contains(present, id)) {
+          g_hash_table_unref(present);
+          g_hash_table_unref(pages);
+          g_ptr_array_unref(a);
+          json_node_free(n);
+          return fail(error,
+                      "Synchronized HTML page references a missing object");
+        }
+    }
+    g_hash_table_unref(present);
+  }
   if (!doc_lock(d, path, error)) {
+    g_clear_pointer(&pages, g_hash_table_unref);
     g_ptr_array_unref(a);
     json_node_free(n);
     return FALSE;
   }
   g_ptr_array_unref(d->shapes);
   d->shapes = a;
+  g_clear_pointer(&d->html_pages, g_hash_table_unref);
+  d->html_pages = pages;
   g_free(d->id);
   d->id = g_strdup(jstr(o, "id", "document"));
   g_free(d->name);
@@ -1220,12 +1264,151 @@ static JsonNode *diff_side(Doc *a, Doc *b, GHashTable *reordered) {
   }
   return n;
 }
-gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
+static gboolean html_stage(Doc *copy, Doc *d, const char *id, HtmlPage *page,
+                           JsonArray *objects, GError **error) {
+  HtmlPage *old = d->html_pages ? g_hash_table_lookup(d->html_pages, id) : NULL;
+  html_page_share(page, old);
+  if (page && d->html_pages) {
+    GHashTableIter pages;
+    gpointer value;
+    g_hash_table_iter_init(&pages, d->html_pages);
+    while (g_hash_table_iter_next(&pages, NULL, &value))
+      html_page_share(page, value);
+  }
+  if (objects) {
+    GHashTable *wanted = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < json_array_get_length(objects); i++) {
+      JsonNode *node = json_array_get_element(objects, i);
+      if (!JSON_NODE_HOLDS_OBJECT(node)) {
+        g_hash_table_unref(wanted);
+        return fail(error, "Invalid compiled object");
+      }
+      const char *key = jstr(json_node_get_object(node), "id", "");
+      if (!*key || g_hash_table_contains(wanted, key) ||
+          (doc_find(d, key) &&
+           (!old || !g_hash_table_contains(old->members, key)))) {
+        g_hash_table_unref(wanted);
+        return fail(error, "HTML ID collides with another object");
+      }
+      g_hash_table_add(wanted, (gpointer)key);
+    }
+    guint anchor = d->shapes->len;
+    if (old) {
+      for (guint i = 0; i < d->shapes->len; i++)
+        if (g_hash_table_contains(old->members,
+                                  ((Shape *)d->shapes->pdata[i])->id)) {
+          anchor = i;
+          break;
+        }
+      GHashTableIter it;
+      gpointer key;
+      g_hash_table_iter_init(&it, old->members);
+      while (g_hash_table_iter_next(&it, &key, NULL))
+        if (!g_hash_table_contains(wanted, key) && doc_find(copy, key)) {
+          JsonNode *cmd = json_object_node();
+          JsonObject *o = json_node_get_object(cmd);
+          json_object_set_string_member(o, "op", "delete");
+          json_object_set_string_member(o, "id", key);
+          gboolean ok = execute(copy, o, error);
+          json_node_free(cmd);
+          if (!ok) {
+            g_hash_table_unref(wanted);
+            return FALSE;
+          }
+        }
+    }
+    for (guint i = 0; i < json_array_get_length(objects); i++) {
+      Shape *next =
+          shape_parse(json_array_get_object_element(objects, i), error);
+      if (!next) {
+        g_hash_table_unref(wanted);
+        return FALSE;
+      }
+      Shape *previous = doc_find(copy, next->id);
+      if (previous) {
+        next->rev = previous->rev;
+        if (shape_equal(next, previous)) {
+          shape_free(next);
+          continue;
+        }
+        for (guint j = 0; j < copy->shapes->len; j++)
+          if (copy->shapes->pdata[j] == previous) {
+            stage_replace(copy, j, next);
+            break;
+          }
+      } else {
+        if (copy->shapes->len >= LD_MAX_OBJECTS) {
+          shape_free(next);
+          g_hash_table_unref(wanted);
+          return fail(error, "HTML page exceeds object limit");
+        }
+        g_ptr_array_add(copy->shapes, next);
+        g_hash_table_insert(copy->staged, g_strdup(next->id), next);
+        copy->indexed_count = 0;
+      }
+    }
+    GPtrArray *ordered = g_ptr_array_new();
+    guint outside = 0;
+    gboolean inserted = FALSE;
+    for (guint i = 0; i < copy->shapes->len; i++) {
+      Shape *shape = copy->shapes->pdata[i];
+      if (g_hash_table_contains(wanted, shape->id))
+        continue;
+      if (!inserted && outside >= anchor) {
+        for (guint j = 0; j < json_array_get_length(objects); j++)
+          g_ptr_array_add(
+              ordered,
+              doc_find(copy, jstr(json_array_get_object_element(objects, j),
+                                  "id", "")));
+        inserted = TRUE;
+      }
+      g_ptr_array_add(ordered, shape);
+      outside++;
+    }
+    if (!inserted)
+      for (guint j = 0; j < json_array_get_length(objects); j++)
+        g_ptr_array_add(
+            ordered,
+            doc_find(copy, jstr(json_array_get_object_element(objects, j), "id",
+                                "")));
+    g_ptr_array_unref(copy->shapes);
+    copy->shapes = ordered;
+    copy->indexed_count = 0;
+    GHashTableIter it;
+    gpointer key;
+    g_hash_table_iter_init(&it, wanted);
+    while (g_hash_table_iter_next(&it, &key, NULL))
+      g_hash_table_add(copy->reordered, g_strdup(key));
+    g_hash_table_unref(wanted);
+  }
+  GHashTable *change = g_hash_table_new(g_str_hash, g_str_equal);
+  g_hash_table_insert(change, (gpointer)id, page);
+  html_pages_restore(copy, change);
+  g_hash_table_unref(change);
+  if (copy->html_pages) {
+    if (g_hash_table_size(copy->html_pages) > 32)
+      return fail(error, "HTML page limit is 32");
+    gsize total = 0;
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, copy->html_pages);
+    while (g_hash_table_iter_next(&it, NULL, &value))
+      total += g_bytes_get_size(((HtmlPage *)value)->source) - 1;
+    if (total > LD_MAX_HTML_TOTAL)
+      return fail(error, "HTML sources exceed 1 MiB total");
+  }
+  return TRUE;
+}
+static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
+                                   const char *html_id, HtmlPage *html_page,
+                                   JsonArray *desired, gboolean dry_run,
+                                   GError **error) {
   if (json_array_get_length(cmds) > 10000)
     return fail(error, "Edit exceeds 10000 commands");
   Doc *copy = doc_new(d->name);
   g_ptr_array_unref(copy->shapes);
   copy->shapes = g_ptr_array_new();
+  copy->html_pages = html_pages_copy(d->html_pages);
   copy->staged = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                        (GDestroyNotify)shape_free);
   copy->reordered =
@@ -1242,6 +1425,38 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
         g_prefix_error(error, "command[%u]: ", i);
       doc_free(copy);
       return FALSE;
+    }
+  }
+  if (html_id) {
+    if (!html_stage(copy, d, html_id, html_page, desired, error)) {
+      doc_free(copy);
+      return FALSE;
+    }
+  } else if (d->html_pages) {
+    GHashTableIter it;
+    gpointer key, value;
+    g_hash_table_iter_init(&it, d->html_pages);
+    while (g_hash_table_iter_next(&it, &key, &value)) {
+      HtmlPage *page = value;
+      if (page->paused)
+        continue;
+      gboolean changed = FALSE;
+      GHashTableIter members;
+      gpointer id;
+      g_hash_table_iter_init(&members, page->members);
+      while (g_hash_table_iter_next(&members, &id, NULL)) {
+        Shape *before = doc_find(d, id), *after = doc_find(copy, id);
+        if (!shape_equal(before, after) ||
+            (g_hash_table_contains(copy->reordered, id) &&
+             g_hash_table_lookup(d->positions, id) !=
+                 g_hash_table_lookup(copy->positions, id))) {
+          changed = TRUE;
+          break;
+        }
+      }
+      if (changed)
+        g_hash_table_replace(copy->html_pages, g_strdup(key),
+                             html_page_pause(page));
     }
   }
   for (guint i = 0; i < copy->shapes->len; i++) {
@@ -1268,8 +1483,31 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
   }
   JsonNode *before = diff_side(d, copy, copy->reordered),
            *after = diff_side(copy, d, copy->reordered);
+  GHashTable *html_before = html_pages_delta(d->html_pages, copy->html_pages),
+             *html_after = html_pages_delta(copy->html_pages, d->html_pages);
+  if (html_id) {
+    GHashTable *changes = g_hash_table_new(g_str_hash, g_str_equal);
+    JsonArray *sides[] = {json_node_get_array(before),
+                          json_node_get_array(after)};
+    for (guint j = 0; j < 2; j++)
+      for (guint i = 0; i < json_array_get_length(sides[j]); i++)
+        g_hash_table_add(
+            changes, (gpointer)jstr(json_array_get_object_element(sides[j], i),
+                                    "id", ""));
+    gboolean too_many = g_hash_table_size(changes) > 1000;
+    g_hash_table_unref(changes);
+    if (too_many) {
+      g_clear_pointer(&html_before, g_hash_table_unref);
+      g_clear_pointer(&html_after, g_hash_table_unref);
+      json_node_free(before);
+      json_node_free(after);
+      doc_free(copy);
+      return fail(error, "Expanded HTML action exceeds 1000 changed objects");
+    }
+  }
   if (!json_array_get_length(json_node_get_array(before)) &&
-      !json_array_get_length(json_node_get_array(after))) {
+      !json_array_get_length(json_node_get_array(after)) && !html_before &&
+      !html_after) {
     json_node_free(before);
     json_node_free(after);
     doc_free(copy);
@@ -1291,9 +1529,12 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
   Doc measure = *d;
   measure.shapes = copy->shapes;
   measure.rev = d->rev + 1;
-  measure.format = 2;
+  measure.html_pages = copy->html_pages;
+  measure.format = copy->html_pages ? 3 : 2;
   DocSnapshot *serialized = doc_snapshot(&measure, error);
   if (!serialized) {
+    g_clear_pointer(&html_before, g_hash_table_unref);
+    g_clear_pointer(&html_after, g_hash_table_unref);
     json_node_free(before);
     json_node_free(after);
     doc_free(copy);
@@ -1301,6 +1542,8 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
   }
   doc_snapshot_free(serialized);
   History *h = g_new0(History, 1);
+  h->html_before = html_before;
+  h->html_after = html_after;
   h->before = json_string(before, FALSE);
   h->after = json_string(after, FALSE);
   json_node_free(before);
@@ -1309,14 +1552,21 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
   h->timestamp = g_get_real_time();
   h->revision_before = d->rev;
   h->revision_after = d->rev + 1;
-  h->bytes =
-      strlen(h->before) + strlen(h->after) + strlen(h->actor) + sizeof(*h) + 3;
+  h->bytes = strlen(h->before) + strlen(h->after) + strlen(h->actor) +
+             sizeof(*h) + 3 + html_pages_bytes(h->html_before) +
+             html_pages_bytes(h->html_after) -
+             html_pages_shared_bytes(h->html_before, h->html_after);
   if (h->bytes > LD_MAX_HISTORY) {
     history_free(h);
     doc_free(copy);
     return fail(
         error,
         "Edit exceeds the 8 MiB undo budget; split it into smaller edits");
+  }
+  if (dry_run) {
+    history_free(h);
+    doc_free(copy);
+    return TRUE;
   }
   for (GList *l = d->redo.head; l; l = l->next)
     d->history_bytes -= ((History *)l->data)->bytes;
@@ -1345,15 +1595,53 @@ gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
     g_free(key);
   }
   g_ptr_array_unref(previous);
+  g_clear_pointer(&d->html_pages, g_hash_table_unref);
+  d->html_pages = copy->html_pages;
+  copy->html_pages = NULL;
   doc_free(copy);
   doc_reindex(d);
   d->rev++;
-  d->format = 2;
+  d->format = d->html_pages ? 3 : 2;
   d->change_revision = d->rev;
   d->last_change = h;
   d->last_reverse = FALSE;
   d->dirty = TRUE;
   return TRUE;
+}
+gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
+  return doc_apply_internal(d, cmds, actor, NULL, NULL, NULL, FALSE, error);
+}
+gboolean doc_apply_html(Doc *d, const char *id, HtmlPage *page,
+                        JsonArray *objects, const char *actor, gboolean dry_run,
+                        GError **error) {
+  if (!id || !*id || strlen(id) > 128 || (page && strcmp(page->id, id)))
+    return fail(error, "Invalid HTML page identity");
+  if (objects && (!page || json_array_get_length(objects) !=
+                               g_hash_table_size(page->members)))
+    return fail(error, "HTML objects and member registry differ");
+  if (objects)
+    for (guint i = 0; i < json_array_get_length(objects); i++) {
+      JsonNode *node = json_array_get_element(objects, i);
+      if (!JSON_NODE_HOLDS_OBJECT(node) ||
+          !g_hash_table_contains(page->members,
+                                 jstr(json_node_get_object(node), "id", "")))
+        return fail(error, "HTML member is missing from registry");
+    }
+  if (objects) {
+    JsonNode *n = json_node_new(JSON_NODE_ARRAY);
+    json_node_set_array(n, objects);
+    char *encoded = json_string(n, FALSE);
+    gboolean large = strlen(encoded) > LD_MAX_REQUEST;
+    g_free(encoded);
+    json_node_free(n);
+    if (large)
+      return fail(error, "Expanded HTML page exceeds 256 KiB");
+  }
+  JsonArray *empty = json_array_new();
+  gboolean ok =
+      doc_apply_internal(d, empty, actor, id, page, objects, dry_run, error);
+  json_array_unref(empty);
+  return ok;
 }
 gboolean doc_undo(Doc *d, gboolean redo, GError **error) {
   GQueue *src = redo ? &d->redo : &d->undo, *dst = redo ? &d->undo : &d->redo;
@@ -1372,6 +1660,7 @@ gboolean doc_undo(Doc *d, gboolean redo, GError **error) {
     guint index = MIN(d->shapes->len, (guint)jnum(o, "_index", d->shapes->len));
     g_ptr_array_insert(d->shapes, index, s);
   }
+  html_pages_restore(d, redo ? h->html_after : h->html_before);
   doc_reindex(d);
   json_node_free(bn);
   json_node_free(an);
@@ -1379,7 +1668,7 @@ gboolean doc_undo(Doc *d, gboolean redo, GError **error) {
   d->change_revision = d->rev;
   d->last_change = h;
   d->last_reverse = !redo;
-  d->format = 2;
+  d->format = d->html_pages ? 3 : 2;
   d->rev++;
   d->change_revision = d->rev;
   d->dirty = TRUE;
@@ -1445,6 +1734,7 @@ gboolean doc_save_as(Doc *d, const char *path, GError **error) {
   copy->created = g_strdup(d->created);
   copy->rev = d->rev;
   copy->format = d->format;
+  copy->html_pages = html_pages_copy(d->html_pages);
   for (guint i = 0; i < d->shapes->len; i++) {
     Shape *s = shape_clone(g_ptr_array_index(d->shapes, i));
     copy->rev = MAX(copy->rev, s->rev);
@@ -1469,11 +1759,5 @@ gboolean doc_save_as(Doc *d, const char *path, GError **error) {
 }
 gboolean doc_validate(Doc *d, JsonArray *commands, const char *actor,
                       GError **error) {
-  Doc *copy = doc_new(d->name);
-  copy->rev = d->rev;
-  for (guint i = 0; i < d->shapes->len; i++)
-    g_ptr_array_add(copy->shapes, shape_clone(g_ptr_array_index(d->shapes, i)));
-  gboolean ok = doc_apply(copy, commands, actor, error);
-  doc_free(copy);
-  return ok;
+  return doc_apply_internal(d, commands, actor, NULL, NULL, NULL, TRUE, error);
 }

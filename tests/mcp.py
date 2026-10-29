@@ -20,10 +20,11 @@ META={'io.modelcontextprotocol/protocolVersion':'2026-07-28',
       'io.modelcontextprotocol/clientCapabilities':{}}
 
 class MCP:
-    def __init__(self,env=None,version='2025-11-25'):
+    def __init__(self,env=None,version='2025-11-25',observe_start=None):
         self.temp=tempfile.TemporaryDirectory(prefix='ss-mcp-')
         self.log=open(Path(self.temp.name)/'stderr','w+')
         self.process=subprocess.Popen([BIN,'mcp'],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=self.log)
+        if observe_start:observe_start(self)
         self.buffer=b'';self.sequence=0;self.modern=version=='2026-07-28'
         if self.modern:
             result=self.rpc('server/discover',{})
@@ -77,8 +78,8 @@ class ProtocolTests(unittest.TestCase):
                 client=MCP(env,version)
                 try:
                     catalog=client.rpc('tools/list',{})['result']['tools']
-                    self.assertEqual(len(catalog),13)
-                    self.assertEqual(len({t['name'] for t in catalog}),13)
+                    self.assertEqual(len(catalog),16)
+                    self.assertEqual(len({t['name'] for t in catalog}),16)
                     for tool in catalog:
                         self.assertFalse(tool['inputSchema']['additionalProperties'])
                     self.assertEqual(client.data('list_canvases')['items'],[])
@@ -128,7 +129,7 @@ class ProtocolTests(unittest.TestCase):
                         client.write({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':'slow'}})
                         self.assertEqual(client.rpc('ping',{})['result'],{})
                         time.sleep(.1)
-                        self.assertEqual(len(client.rpc('tools/list',{})['result']['tools']),13)
+                        self.assertEqual(len(client.rpc('tools/list',{})['result']['tools']),16)
                     thread.join(timeout=3);self.assertFalse(thread.is_alive());self.assertEqual(len(received),1)
                 finally:client.close();server.close()
 

@@ -115,7 +115,8 @@ static JsonNode *canvas_schema(void) {
 }
 static JsonNode *scope_schema(void) {
   JsonNode *n = object_schema();
-  property(n, "kind", enum_schema("document viewport object group region"),
+  property(n, "kind",
+           enum_schema("document viewport object group region html_page"),
            TRUE);
   property(n, "id", string_schema(128), FALSE);
   property(n, "x", numeric("number", -1000000, 1000000), FALSE);
@@ -167,6 +168,23 @@ typedef struct {
   gboolean mutation;
 } Tool;
 static const Tool tools[] = {
+    {"compose_html",
+     "Create/update editable native shapes from native-1 HTML/CSS. Source is "
+     "saved with the page. Requires width,x,y on creation; retains placement "
+     "on update. Native edits pause replacement: inspect first, use ordinary "
+     "edits to preserve revisions, or explicitly resume. No "
+     "browser/JavaScript/assets. One undo step; source limit 64 KiB. Include "
+     "images only for review.",
+     TRUE},
+    {"inspect_html",
+     "Read one HTML page's saved source, element-to-native-ID mapping, "
+     "placement and paused state. Inspect native objects/images with "
+     "inspect_canvas scope html_page.",
+     FALSE},
+    {"detach_html",
+     "Remove a page's HTML association while keeping every native shape "
+     "unchanged. Undoable; source remains in bounded history until eviction.",
+     TRUE},
     {"list_canvases",
      "Discover open canvases, their identities, counts, and editor versions. "
      "Works before any canvas is open.",
@@ -237,6 +255,18 @@ JsonNode *agent_catalog(void) {
     }
     if (!strcmp(t->name, "create_canvas"))
       property(s, "name", string_schema(4096), FALSE);
+    if (!strcmp(t->name, "compose_html") || !strcmp(t->name, "inspect_html") ||
+        !strcmp(t->name, "detach_html"))
+      property(s, "page_id", string_schema(128),
+               strcmp(t->name, "compose_html") != 0);
+    if (!strcmp(t->name, "compose_html")) {
+      property(s, "html", string_schema(LD_MAX_HTML_SOURCE), TRUE);
+      property(s, "x", numeric("number", -1000000, 1000000), FALSE);
+      property(s, "y", numeric("number", -1000000, 1000000), FALSE);
+      property(s, "width", numeric("number", 1, 10000), FALSE);
+      property(s, "resume", schema("boolean"), FALSE);
+      property(s, "dry_run", schema("boolean"), FALSE);
+    }
     if (!strcmp(t->name, "inspect_canvas")) {
       property(s, "scope", scope_schema(), FALSE);
       default_number(s, "offset", numeric("integer", 0, LD_MAX_OBJECTS), 0);
@@ -314,6 +344,20 @@ JsonNode *agent_catalog(void) {
     }
     if (!strcmp(t->name, "create_canvas"))
       json_object_set_string_member(example_args, "name", "Design draft");
+    if (!strcmp(t->name, "compose_html")) {
+      json_object_set_string_member(
+          example_args, "html",
+          "<html><body style=\"background:#ffffff;padding:24px\"><h1 "
+          "id=\"title\">Design draft</h1><button id=\"submit\" "
+          "style=\"background:#2563eb;color:#ffffff;height:48px;border-radius:"
+          "16px\">Continue</button></body></html>");
+      json_object_set_double_member(example_args, "x", 0);
+      json_object_set_double_member(example_args, "y", 0);
+      json_object_set_double_member(example_args, "width", 360);
+    }
+    if (!strcmp(t->name, "inspect_html") || !strcmp(t->name, "detach_html"))
+      json_object_set_string_member(example_args, "page_id",
+                                    "PAGE_ID_FROM_COMPOSITION");
     if (!strcmp(t->name, "compose")) {
       JsonNode *items = json_parse(
           "[{\"id\":\"email\",\"kind\":\"input\",\"label\":\"Email\"},{\"id\":"
@@ -900,7 +944,13 @@ static gboolean scope_bounds(App *app, JsonObject *args, ExportOptions *options,
     gboolean first = TRUE;
     for (guint i = 0; i < app->doc->shapes->len; i++) {
       Shape *s = g_ptr_array_index(app->doc->shapes, i);
-      if (strcmp(!strcmp(kind, "group") ? s->parent : s->id, id))
+      if (!strcmp(kind, "html_page")) {
+        HtmlPage *p = app->doc->html_pages
+                          ? g_hash_table_lookup(app->doc->html_pages, id)
+                          : NULL;
+        if (!p || !g_hash_table_contains(p->members, s->id))
+          continue;
+      } else if (strcmp(!strcmp(kind, "group") ? s->parent : s->id, id))
         continue;
       double x, y, w, h;
       shape_bounds(app->doc, s, &x, &y, &w, &h);
@@ -937,6 +987,13 @@ gboolean agent_scope(App *app, JsonObject *args, ExportOptions *options,
 static gboolean in_scope(App *a, Shape *s, JsonObject *scope,
                          ExportOptions *opts) {
   const char *kind = scope ? jstr(scope, "kind", "document") : "document";
+  if (!strcmp(kind, "html_page")) {
+    HtmlPage *page =
+        a->doc->html_pages
+            ? g_hash_table_lookup(a->doc->html_pages, jstr(scope, "id", ""))
+            : NULL;
+    return page && g_hash_table_contains(page->members, s->id);
+  }
   if (!strcmp(kind, "group"))
     return !strcmp(s->parent, jstr(scope, "id", ""));
   if (!strcmp(kind, "object"))

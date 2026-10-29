@@ -1,4 +1,4 @@
-# SideSketch MCP (0.3)
+# SideSketch MCP (0.4)
 
 SideSketch exposes local tools through `sidesketch mcp`. The executable speaks
 JSON-RPC on stdin/stdout and uses the existing private Unix-socket bridge to the
@@ -41,8 +41,9 @@ different configuration structures; prefer their native add commands above.
 ```
 
 The adapter can discover tools without a display or an open canvas. Creating a
-window requires desktop access. Older running SideSketch windows report
-`UPGRADE_REQUIRED`; save and reopen them with the installed 0.3 executable.
+window requires desktop access. HTML composition requires a 0.4 editor and the
+updated adapter catalog. Existing running windows remain on their loaded version;
+preserve the user's session and use a separate new canvas when testing an upgrade.
 
 ## Agent workflow
 
@@ -75,6 +76,9 @@ Undo remains chronological across authors, so inspect history before using it.
 | `inspect_canvas` | Read objects, text facts, group bounds and a PNG |
 | `apply_edits` | Batch native create/update/move/resize/connect/group/reorder/delete commands |
 | `compose` | Create primitives and recipes with an optional row/column/grid layout |
+| `compose_html` | Generate/update native objects from saved native-1 HTML/CSS; canvas revisions pause replacement |
+| `inspect_html` | Read one page's saved source, element mapping and paused state |
+| `detach_html` | Keep native objects and remove their source association, undoably |
 | `arrange` | Arrange existing objects/groups without resizing them |
 | `style` | Apply a shared visual patch to objects/groups |
 | `get_history` | Read retained history and optionally bounded diffs |
@@ -88,6 +92,15 @@ Scopes use `{"kind":"document"}`, `{"kind":"viewport"}`,
 `{"kind":"region","x":0,"y":0,"w":800,"h":600}`. Region previews/exports
 include all overlapping canvas content. Object/group scopes crop to their bounds
 with 24 units of context. Group bounds include every member of that group.
+HTML pages additionally support `{"kind":"html_page","id":"PAGE_ID"}` for
+inspection, export bounds and framing. Page ownership is independent of flat groups.
+
+HTML tools return compact metadata by default; request images explicitly when
+reviewing. See [HTML.md](HTML.md) for source/profile limits, examples and the
+pause/resume workflow. Source is returned only by explicit `inspect_html`; normal
+state and change events contain summaries. Failed optional previews do not undo
+a successful composition. `compose_html` also reports compiler resource data;
+identical synchronized requests skip compilation.
 
 Inspection defaults to 50 objects (maximum 200) and a 1 MiB object-data budget.
 Use `next_offset` until it is -1. Warnings describe returned objects; group summaries

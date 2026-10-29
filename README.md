@@ -2,9 +2,10 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
-Version 0.3.1 keeps the same installed libraries and event-driven architecture.
-GTK, Cairo, Pango, GLib/GIO, JSON-GLib, and the C build tools were already installed
-on this machine. Nothing is downloaded by the build.
+Version 0.4 adds agent-authored HTML/CSS pages while keeping the native canvas
+and event-driven architecture. GTK, Cairo, Pango, GLib/GIO, JSON-GLib, libxml2 and
+the C build tools were already installed on this machine. Nothing is downloaded
+by the build; only the short-lived HTML compiler directly links libxml2.
 
 ```sh
 make
@@ -32,6 +33,15 @@ The same operations are available through the CLI, with schemas from
 The adapter runs only while a host is connected; it initializes no GTK window and
 adds no runtime libraries or network listener. `sidesketch --new NAME` opens a
 separate empty drawing without reopening the last document.
+
+Agents can also use `compose_html` to turn a supported HTML/CSS document into
+editable native objects. Source stays with the drawing; canvas revisions pause
+HTML replacement so an agent cannot silently overwrite them. There is no browser,
+JavaScript, code editor or background file watcher. See [HTML.md](HTML.md) for the
+supported `native-1` profile, examples, limits and CLI fallback. The small compiler
+at `~/.local/libexec/sidesketch-html` runs only during a composition request.
+The [0.4 validation](VALIDATION.md) and [raw results](html-results.json) include
+matched native/HTML runs at 10k and experimental 20k objects.
 
 The portable [SideSketch skill](skills/sidesketch/SKILL.md) teaches agents to open
 a visible canvas, compose editable diagrams and wireframes, and review spacing,
@@ -221,6 +231,7 @@ make check-sanitize             # address/undefined-behavior checks
 make test                       # document/geometry/storage/export tests
 make test-ui                    # actual native interactions; existing display
 python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
+python3 tests/html.py            # compiler, source persistence and cancellation
 python3 tests/resources.py       # small baseline: 1000 shapes and a long stroke
 python3 tests/usage_resources.py DRAWING --output build/usage.json
 make build/test-large-scene build/test-fullscreen build/test-fullscreen-ui build/test-navigation-ui
@@ -237,6 +248,8 @@ build/test-font-resources DRAWING # test-only font-cache allocation diagnostic
 make build/test-navigation-ui build/sidesketch-stress20k build/test-navigation-stress20k build/test-stress20k
 build/test-stress20k -p /storage/object-count-limit
 python3 tests/stress.py DRAWING --output build/stress-study.json --resume
+make build/test-html-resource build/test-html-resource20k
+python3 tests/html_resources.py DRAWING --output build/html-study.json --resume
 ```
 
 UI/socket/resource checks use temporary configuration and document directories.

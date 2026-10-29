@@ -39,6 +39,9 @@ established, report the blocker instead of silently substituting a static image.
   [diagrams.md](references/diagrams.md).
 - Screens, forms, dashboards, and UI wireframes:
   [wireframes.md](references/wireframes.md).
+- Agent-authored HTML/CSS for editable UI pages (SideSketch 0.4+):
+  [html.md](references/html.md). Read it when using the HTML workflow; native
+  revisions pause HTML replacement and must be preserved.
 
 Inspect the existing composition or supplied reference first. Establish a small
 set of text, spacing, surface, border, and accent roles before building. Reuse

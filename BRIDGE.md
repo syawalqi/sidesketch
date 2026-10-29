@@ -1,5 +1,12 @@
 # Local agent interface, version 1
 
+SideSketch 0.4 adds agent HTML operations without changing the wire protocol.
+See [HTML.md](HTML.md). `bridge compose-html`, `inspect-html`, and `detach-html`
+accept the corresponding MCP JSON arguments. Source-containing files use drawing
+format 3; native-only saves remain compatible with formats 1/2. Ordinary state
+and change events expose HTML page summaries, never complete sources. Change
+events include the drawing format and an empty page map after the final detach.
+
 Use the same executable's `bridge` subcommand. It initializes GIO and JSON-GLib
 without initializing GTK or opening a window. The shared libraries are dynamically
 linked; the short-lived CLI's peak RSS is measured separately from the editor.

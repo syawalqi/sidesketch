@@ -486,6 +486,16 @@ static void commit(App *a, JsonArray *cmds) {
 }
 static void style_sync(App *a);
 static gboolean presence_expired(gpointer data);
+static HtmlPage *selected_html(App *a) {
+  HtmlPage *page=NULL;GHashTableIter it;gpointer id;g_hash_table_iter_init(&it,a->selection);
+  while(g_hash_table_iter_next(&it,&id,NULL)) {
+    if(!doc_find(a->doc,id))continue;
+    HtmlPage *found=html_page_for_shape(a->doc,id);
+    if(found&&page&&found!=page)return NULL;
+    if(found)page=found;
+  }
+  return page;
+}
 void app_refresh(App *a) {
   if (a->agent_actor && !a->presence_timer &&
       g_get_monotonic_time() - a->last_presence < 3000000)
@@ -501,6 +511,11 @@ void app_refresh(App *a) {
       a->last_actor ? " · " : "", a->last_actor ? a->last_actor : "");
   gtk_label_set_text(GTK_LABEL(a->status), s);
   g_free(s);
+  if(a->html_status) {
+    HtmlPage *page=selected_html(a);
+    gtk_widget_set_visible(a->html_status,page!=NULL);
+    if(page)gtk_button_set_label(GTK_BUTTON(a->html_status),page->paused ? "HTML paused" : "HTML page");
+  }
   s = g_strdup_printf("%.0f%%", a->zoom * 100);
   gtk_label_set_text(GTK_LABEL(a->zoom_label), s);
   g_free(s);
@@ -1963,6 +1978,7 @@ static void history_dialog(App *a) {
                              "–%" G_GUINT64_FORMAT "  (%zu bytes)\n",
                              stamp, k ? "redo" : "undo", h->actor,
                              h->revision_before, h->revision_after, h->bytes);
+      if(h->html_before||h->html_after)g_string_append(text,"    HTML source / page state changed\n");
       g_free(stamp);
     }
   gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
@@ -1979,6 +1995,20 @@ static void history_dialog(App *a) {
 static void action(App *a, const char *name) {
   if (a->popover)
     gtk_widget_hide(a->popover);
+  if (!strcmp(name,"html-select") || !strcmp(name,"html-detach")) {
+    HtmlPage *page=selected_html(a);if(!page||a->dragging||g_hash_table_size(a->locked))return;
+    if(a->html_status)gtk_popover_popdown(gtk_menu_button_get_popover(GTK_MENU_BUTTON(a->html_status)));
+    if(!strcmp(name,"html-select")) {
+      g_hash_table_remove_all(a->selection);GHashTableIter it;gpointer id;g_hash_table_iter_init(&it,page->members);
+      while(g_hash_table_iter_next(&it,&id,NULL))if(doc_find(a->doc,id))selection_add(a,id);
+      app_refresh(a);
+    } else {
+      GError *e=NULL;char *id=g_strdup(page->id);
+      if(doc_apply_html(a->doc,id,NULL,NULL,"human",FALSE,&e))app_changed(a,"human");else report_error(a,e);
+      g_free(id);app_schedule_cleanup(a);
+    }
+    return;
+  }
   if (!strcmp(name, "toggle-toolbar")) {
     toggle_toolbar(a);
     return;
@@ -2742,6 +2772,17 @@ static int app_run_full(int argc, char **argv, const char *path,
   a.status = label_new("", NULL);
   gtk_label_set_ellipsize(GTK_LABEL(a.status), PANGO_ELLIPSIZE_END);
   box_add(bar, a.status, TRUE);
+  a.html_status=gtk_menu_button_new();
+  gtk_button_set_label(GTK_BUTTON(a.html_status),"HTML page");
+  gtk_widget_set_no_show_all(a.html_status,TRUE);
+  GtkWidget *html_popover=gtk_popover_new(a.html_status), *html_actions=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
+  gtk_container_set_border_width(GTK_CONTAINER(html_actions),12);
+  box_add(html_actions,label_new("Canvas revisions pause HTML replacement.","muted"),FALSE);
+  box_add(html_actions,button(&a,"Select page","html-select",NULL),FALSE);
+  box_add(html_actions,button(&a,"Keep shapes, detach HTML","html-detach",NULL),FALSE);
+  gtk_container_add(GTK_CONTAINER(html_popover),html_actions);gtk_widget_show_all(html_actions);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(a.html_status),html_popover);
+  box_add(bar,a.html_status,FALSE);
   box_add(bar, button(&a, "−", "out", "Zoom out"), FALSE);
   a.zoom_label = gtk_label_new("100%");
   gtk_widget_set_size_request(a.zoom_label, 55, -1);
@@ -2793,8 +2834,8 @@ static int app_run_full(int argc, char **argv, const char *path,
   g_source_remove(sigint);
   if (a.saving)
     app_save(&a);
-  scene_cache_free(a.scene);
   bridge_stop(a.bridge);
+  scene_cache_free(a.scene);
   a.bridge = NULL;
   gtk_widget_destroy(a.window);
   doc_free(a.doc);

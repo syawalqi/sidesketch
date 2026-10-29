@@ -1,3 +1,113 @@
+# Validation — 2026-10-29: SideSketch 0.4.0
+
+This release adds agent-authored [native-1 HTML/CSS](HTML.md). A bounded,
+short-lived native compiler produces ordinary editable shapes; it exits before
+committing them. The editor retains immutable source and element mappings,
+shared with history/saves. Native revisions pause HTML replacement. Source,
+shapes and paused state undo together; detachment keeps the shapes. The normal
+10,000-object limit remains. There is no total-process 250 MB ceiling.
+
+Checks pass: **45 core, 3 fixture/report, 21 integration, 13 MCP and 15 HTML
+checks**, normal/2×/hidden-toolbar native UI, and the address/undefined/float-cast
+sanitizer suite, including core/model/protocol and valid-helper leak checks.
+The experimental 20k build passes all 45 core checks. HTML checks cover typography
+at 96/144 DPI, supported layout/cascade, diagnostics, stable IDs, source persistence,
+pause/resume/detach, native connectors, source-only history, dry-run/atomic failure,
+CLI/MCP/scoped exports, responsiveness, cancellation, disconnect and shutdown.
+Mobile, desktop and long-page native exports were visually reviewed.
+
+## Matched resource study
+
+All **24 runs** completed: fresh 363 objects, a private 7,616-object drawing
+snapshot plus the same page (7,979 total), exactly 10,000 and experimental 20,000.
+Each has three native controls and three HTML variants with identical resulting
+native objects. Every run performs **20 revisions**, half-window/fullscreen
+navigation at 10/25/100/60% zoom, undo/redo, full state, render, SVG/PNG/text export,
+save and reopen. Loaded, paginated, saved and reopened object data/counts match;
+HTML source is recovered exactly. Source/original drawing hashes remain unchanged.
+
+Memory includes editor descendants, one MCP adapter and registered CLI clients,
+excluding test runners, compositor and agent hosts. MB below means 1,000,000 bytes;
+MiB means 1,048,576 bytes. Peak columns are maxima over three runs. PSS apportions
+shared mappings; RSS sums count them more than once. Sampling can miss short-lived
+processes. The conservative bound also includes compiler-reported high-water RSS
+plus editor/MCP high-water values around compilation. These can come from different
+times and include launch high-water values; that bound is not observed simultaneous
+physical memory and should not be presented as the compiler's added RAM cost.
+
+| Final objects | Native observed RSS | HTML observed RSS | HTML observed PSS | HTML conservative bound | Released RSS delta |
+|---|---:|---:|---:|---:|---:|
+| Fresh 363 | 121.3 MB | 129.3 MB | 78.7 MB | 146.0 MB | +0.20 MiB |
+| Snapshot + page: 7,979 | 198.0 MB | 196.9 MB | 146.2 MB | 273.2 MB | -2.76 MiB |
+| 10,000 | 207.1 MB | 205.4 MB | 153.7 MB | 285.5 MB | -3.16 MiB |
+| Experimental 20,000 | 261.7 MB | 257.1 MB | 205.5 MB | 343.5 MB | -6.25 MiB |
+
+Unused HTML support adds **120 KiB RSS / 80 KiB PSS** in the median of three
+matched blank-editor comparisons against the preserved pre-feature executable,
+passing the ≤1 MiB target. For every resource case, median RSS/PSS after detachment
+and history eviction stays within **2 MiB** of its native control. Release is
+measured in the same process that performed all imports, after 101 ordinary edits;
+reopening is checked separately. Sources/member maps are shared between unchanged
+revisions. The test page adds 37,499 saved bytes for source/mappings.
+
+End-to-end HTML update p95 (median over three runs) is **101 / 144 / 147 / 192 ms**
+for fresh/7,979/10k/20k, versus **25 / 44 / 50 / 75 ms** for a direct native label
+update. The HTML path includes MCP transport, compilation and a whole-page
+transaction; these are not isolated compiler timings. Identical synchronized
+source/options skip the helper. CPU sampling includes process births but can
+underestimate very short-lived clients. Navigation CPU below uses the editor's
+process CPU clock instead.
+
+## Matched displayed navigation
+
+All **36 native navigation runs** completed: three repetitions × two starting
+zooms × two variants × three larger cases. Saved native/HTML object data is
+identical except revision counters. Each run measures half-window/fullscreen pans,
+rapid and paused zoom, repeated fullscreen pan, 184-object group dragging and
+edit/undo/redo. Canvases are 764 × 715 and 1536 × 817 logical pixels at 2× backing
+scale. All **18 comparisons** pass the ≤10% median-p95 regression target for both
+frame clock and backend presentation intervals. Every run remains under the 32 MiB
+raster budget and records zero final idle redraws. This measures incremental HTML
+metadata overhead on matched scenes, not a universal smoothness claim at 20k.
+
+| Final objects | Overview fullscreen p95, native / HTML | Detail fullscreen p95, native / HTML | HTML overview CPU, one core |
+|---|---:|---:|---:|
+| Snapshot + page: 7,979 | 16.668 / 16.668 ms | 16.669 / 16.670 ms | 65.3% |
+| 10,000 | 16.668 / 16.669 ms | 16.667 / 16.668 ms | 66.3% |
+| Experimental 20,000 | 16.667 / 16.666 ms | 16.667 / 16.673 ms | 72.7% |
+
+P95 intervals are not average FPS. The original real-drawing HTML paused-zoom run
+had one **1,049 ms frame gap**, with an 8.1 ms maximum draw, no text layouts and
+0.001 ms maximum work slice in that stage. Its cause remains unattributed. A paired
+native/HTML rerun did not reproduce it (paused-zoom maxima **16.7 / 32.1 ms**).
+Both original and recheck data remain in the report; the original was not excluded.
+HTML edit/undo worst frame gaps still reach **117 / 148 / 320 ms** for 7,979/10k/20k.
+Cold first-canvas maxima are **289 / 309 / 507 ms**. Historical retention and dense
+20k limitations below remain open. The HTML-overhead passes do not erase them.
+
+The [complete machine-readable report](html-results.json) retains all final runs,
+source/binary hashes, rechecks, budgets and excluded-harness-attempt reasons.
+Measurements describe this Ryzen 5 5500U machine and workload, which repeats
+content/fonts from one real drawing snapshot. They do not bound arbitrary files.
+
+```sh
+make check check-sanitize
+make build/test-html-resource build/test-html-resource20k build/test-navigation-ui build/test-navigation-stress20k
+python3 tests/html_resources.py DRAWING --output build/html-study.json --runs 3 --cycles 20 --resume
+python3 tests/html_navigation.py build/html-study.json --output build/html-navigation.json --resume
+```
+
+The first pilot lacked CLI dispatch in its test driver and was excluded. A later
+attempt correctly failed because the nominal half-window was 1,100px wide; the
+harness now explicitly sizes and verifies the pinned test window. Corrected final
+runs verify both sizes. Raw private drawing copies, logs and exports stay in ignored
+`build/`; user drawings are not committed or installed.
+
+---
+
+The sections below are historical studies recorded before 0.4. Their references to
+installed versions, ceilings and unchanged executables describe those study dates.
+
 # Capacity study — 2026-10-29: 7,616 / 10,000 / experimental 20,000 objects
 
 This follow-up tests capacity; it does not install an update or raise the normal
