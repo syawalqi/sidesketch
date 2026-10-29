@@ -1,6 +1,6 @@
 ---
 name: sidesketch
-description: "Use SideSketch to create, inspect, or improve editable diagrams and UI wireframes in a visible native canvas. Trigger on requests to use SideSketch, draw or design there, or tidy an existing SideSketch canvas. Exclude tasks only about its source code, builds, installation, or MCP configuration."
+description: "Use SideSketch to create, inspect, or improve editable diagrams and UI designs in a visible native canvas, including agent-authored HTML/CSS pages. Trigger on requests to use SideSketch, draw or design there, preview HTML/CSS there, or tidy an existing SideSketch canvas. Exclude tasks only about its source code, builds, installation, or MCP configuration."
 ---
 
 # SideSketch
@@ -32,6 +32,9 @@ a visible editor, read [connection.md](references/connection.md) for the native
 CLI fallback and desktop-environment checks. Confirm a real window is available
 before claiming the shared-canvas workflow is ready. If desktop access cannot be
 established, report the blocker instead of silently substituting a static image.
+An adapter started before an app upgrade can have stale tools or a deleted
+executable path. Use the installed CLI as described in that reference; preserve
+the user's editors and connections.
 
 ## Choose the design path
 
@@ -42,6 +45,10 @@ established, report the blocker instead of silently substituting a static image.
 - Agent-authored HTML/CSS for editable UI pages (SideSketch 0.4+):
   [html.md](references/html.md). Read it when using the HTML workflow; native
   revisions pause HTML replacement and must be preserved.
+
+When the user asks to try HTML in SideSketch, create the page through
+`compose_html` (or `bridge compose-html`). Ordinary shape composition alone does
+not demonstrate HTML authoring. Source is saved inside the drawing.
 
 Inspect the existing composition or supplied reference first. Establish a small
 set of text, spacing, surface, border, and accent roles before building. Reuse

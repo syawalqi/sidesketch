@@ -24,6 +24,14 @@ guess a display socket, run the editor as root, or invent a headless desktop.
 If desktop access is missing, explain what is unavailable and stop before
 claiming that a visible canvas exists.
 
+An adapter can outlive an app update. A launch error referring to
+`sidesketch (deleted)`, or missing HTML tools despite an installed 0.4+ executable,
+indicates stale adapter state. First discover canvases again to check whether a
+window was created. Use the installed executable's CLI for creation/HTML calls;
+existing adapter tools can still inspect, save and edit a new canvas if they work.
+Do not restart connections or reinstall the app as part of drawing. If the CLI
+also fails, report that actual failure instead of repeatedly launching windows.
+
 ## Native tool calls
 
 The CLI and MCP share schemas and revision protection. Read the relevant entries
