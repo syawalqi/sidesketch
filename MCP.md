@@ -1,4 +1,4 @@
-# SideSketch MCP (0.4)
+# SideSketch MCP (0.5)
 
 SideSketch exposes local tools through `sidesketch mcp`. The executable speaks
 JSON-RPC on stdin/stdout and uses the existing private Unix-socket bridge to the
@@ -76,7 +76,7 @@ Undo remains chronological across authors, so inspect history before using it.
 | `inspect_canvas` | Read objects, text facts, group bounds and a PNG |
 | `apply_edits` | Batch native create/update/move/resize/connect/group/reorder/delete commands |
 | `compose` | Create primitives and recipes with an optional row/column/grid layout |
-| `compose_html` | Generate/update native objects from saved native-1 HTML/CSS; canvas revisions pause replacement |
+| `compose_html` | Generate/update native objects from saved native-2 HTML/CSS; canvas revisions pause replacement |
 | `inspect_html` | Read one page's saved source, element mapping and paused state |
 | `detach_html` | Keep native objects and remove their source association, undoably |
 | `arrange` | Arrange existing objects/groups without resizing them |
@@ -197,3 +197,5 @@ python3 tests/mcp_resources.py
 Tests use temporary canvases/settings, real subprocess pipes, modern/legacy MCP,
 and inline-image decoding. Python is a development dependency only. Client
 registration and measured resource results are recorded in `VALIDATION.md`.
+
+Native paint/vector fields and HTML profile migration are documented in [HTML.md](HTML.md). Tool count remains 16; `bridge tools` is the authoritative schema.

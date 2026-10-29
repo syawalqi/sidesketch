@@ -35,6 +35,7 @@ HtmlPage *html_page_new(const char *id, const char *source, JsonArray *objects,
   }
   HtmlPage *p = g_new0(HtmlPage, 1);
   p->refs = 1;
+  p->profile = 1;
   p->id = g_strdup(id);
   p->source = g_bytes_new(source, strlen(source) + 1);
   p->hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, source, -1);
@@ -120,10 +121,10 @@ guint html_page_count(Doc *d, HtmlPage *p) {
 gboolean html_page_equal(HtmlPage *a, HtmlPage *b) {
   if (a == b)
     return TRUE;
-  if (!a || !b || a->paused != b->paused || a->x != b->x || a->y != b->y ||
-      a->width != b->width || a->height != b->height || a->dpi != b->dpi ||
-      strcmp(a->id, b->id) || strcmp(a->hash, b->hash) ||
-      !g_bytes_equal(a->source, b->source) ||
+  if (!a || !b || a->paused != b->paused || a->profile != b->profile ||
+      a->x != b->x || a->y != b->y || a->width != b->width ||
+      a->height != b->height || a->dpi != b->dpi || strcmp(a->id, b->id) ||
+      strcmp(a->hash, b->hash) || !g_bytes_equal(a->source, b->source) ||
       g_hash_table_size(a->members) != g_hash_table_size(b->members))
     return FALSE;
   GHashTableIter it;
@@ -235,7 +236,8 @@ JsonNode *html_page_json(HtmlPage *p, gboolean source) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
   json_object_set_string_member(o, "id", p->id);
-  json_object_set_string_member(o, "profile", "native-1");
+  json_object_set_string_member(o, "profile",
+                                p->profile == 2 ? "native-2" : "native-1");
   json_object_set_string_member(o, "source_hash", p->hash);
   json_object_set_boolean_member(o, "paused", p->paused);
   json_object_set_double_member(o, "x", p->x);
@@ -305,8 +307,10 @@ gboolean html_pages_parse(JsonNode *node, GHashTable **out, GError **error) {
     JsonNode *mn = json_object_has_member(p, "members")
                        ? json_object_get_member(p, "members")
                        : NULL;
-    if (strcmp(jstr(p, "profile", ""), "native-1") || !mn ||
-        !JSON_NODE_HOLDS_OBJECT(mn) || strcmp(jstr(p, "id", ""), l->data))
+    if ((strcmp(jstr(p, "profile", ""), "native-1") &&
+         strcmp(jstr(p, "profile", ""), "native-2")) ||
+        !mn || !JSON_NODE_HOLDS_OBJECT(mn) ||
+        strcmp(jstr(p, "id", ""), l->data))
       goto invalid;
     JsonArray *objects = json_array_new();
     JsonObject *members = json_node_get_object(mn);
@@ -326,6 +330,7 @@ gboolean html_pages_parse(JsonNode *node, GHashTable **out, GError **error) {
     json_array_unref(objects);
     if (!page)
       goto invalid;
+    page->profile = !strcmp(jstr(p, "profile", ""), "native-2") ? 2 : 1;
     page->paused = jbool(p, "paused", FALSE);
     total += g_bytes_get_size(page->source) - 1;
     if (total > LD_MAX_HTML_TOTAL) {

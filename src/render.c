@@ -7,6 +7,10 @@ static void source(cairo_t *c, const char *hex, double alpha) {
   cairo_set_source_rgba(c, color.red, color.green, color.blue, alpha);
 }
 static Point anchor(Shape *s, Point toward) {
+  Point vector;
+  if (visual_vector_anchor(s->visual, s->x, s->y, s->w, s->h, toward.x,
+                           toward.y, &vector.x, &vector.y))
+    return vector;
   double cx = s->x + s->w / 2, cy = s->y + s->h / 2, dx = toward.x - cx,
          dy = toward.y - cy;
   double rw = MAX(1, s->w / 2), rh = MAX(1, s->h / 2), scale;
@@ -47,9 +51,12 @@ static Point anchor(Shape *s, Point toward) {
     if (nearest < G_MAXDOUBLE)
       scale = nearest;
   }
-  if (!strcmp(s->type, "rounded")) {
-    double radius = MIN(16, MIN(s->w, s->h) / 2), px = cx + dx * scale,
-           py = cy + dy * scale;
+  if (!strcmp(s->type, "rounded") ||
+      (!strcmp(s->type, "rectangle") && visual_radius(s->visual, 0) > 0)) {
+    double radius = MIN(
+               visual_radius(s->visual, !strcmp(s->type, "rounded") ? 16 : 0),
+               MIN(s->w, s->h) / 2),
+           px = cx + dx * scale, py = cy + dy * scale;
     if ((px < s->x + radius || px > s->x + s->w - radius) &&
         (py < s->y + radius || py > s->y + s->h - radius)) {
       double kx = px < cx ? s->x + radius : s->x + s->w - radius,
@@ -97,8 +104,10 @@ static void shape_path(cairo_t *c, Doc *d, Shape *s) {
     cairo_scale(c, MAX(.01, w / 2), MAX(.01, h / 2));
     cairo_arc(c, 0, 0, 1, 0, 2 * G_PI);
     cairo_restore(c);
-  } else if (!strcmp(s->type, "rounded"))
-    rounded(c, x, y, w, h, 16);
+  } else if (!strcmp(s->type, "rounded") ||
+             (!strcmp(s->type, "rectangle") && visual_radius(s->visual, 0) > 0))
+    rounded(c, x, y, w, h,
+            visual_radius(s->visual, !strcmp(s->type, "rounded") ? 16 : 0));
   else if (!strcmp(s->type, "triangle")) {
     cairo_move_to(c, x + w / 2, y);
     cairo_line_to(c, x + w, y + h);
@@ -139,6 +148,9 @@ static void shape_path(cairo_t *c, Doc *d, Shape *s) {
     cairo_rectangle(c, x, y, w, h);
 }
 gboolean shape_hit(Doc *d, Shape *s, double x, double y, double tolerance) {
+  if (visual_has_vector(s->visual))
+    return visual_vector_hit(s->visual, s->x, s->y, s->w, s->h, x, y,
+                             tolerance);
   cairo_surface_t *surface =
       cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
   cairo_t *c = cairo_create(surface);
@@ -188,7 +200,13 @@ static const char *label_color(cairo_t *c, Shape *s) {
     background = "#191e26";
   GdkRGBA bg, fill;
   gdk_rgba_parse(&bg, background);
-  if (strcmp(s->fill, "none") && gdk_rgba_parse(&fill, s->fill)) {
+  if (visual_has_gradient(s->visual)) {
+    VisualColor c = visual_center_color(s->visual);
+    double alpha = c.a * s->fill_opacity;
+    bg.red = bg.red * (1 - alpha) + c.r * alpha;
+    bg.green = bg.green * (1 - alpha) + c.g * alpha;
+    bg.blue = bg.blue * (1 - alpha) + c.b * alpha;
+  } else if (strcmp(s->fill, "none") && gdk_rgba_parse(&fill, s->fill)) {
     bg.red = bg.red * (1 - s->fill_opacity) + fill.red * s->fill_opacity;
     bg.green = bg.green * (1 - s->fill_opacity) + fill.green * s->fill_opacity;
     bg.blue = bg.blue * (1 - s->fill_opacity) + fill.blue * s->fill_opacity;
@@ -320,9 +338,9 @@ PangoLayout *shape_layout(cairo_t *c, Doc *d, Shape *s, TextMetrics *m) {
                       !strcmp(s->type, "pen");
   double box_width = floating ? MAX(80, fabs(s->w)) : s->w;
   PangoLayout *l = canvas_text_layout(c);
-  PangoFontDescription *f = native_text_setup(l, s->label, s->font,
-      s->font_size, s->bold, s->align, s->line_height,
-      MAX(1, box_width - 2 * s->padding));
+  PangoFontDescription *f =
+      native_text_setup(l, s->label, s->font, s->font_size, s->bold, s->align,
+                        s->line_height, MAX(1, box_width - 2 * s->padding));
   double size = s->font_size;
   PangoRectangle ink, logical;
   double w = MAX(1, box_width - 2 * s->padding),
@@ -414,6 +432,10 @@ void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
   *y = MIN(s->y, s->y + s->h);
   *w = fabs(s->w);
   *h = fabs(s->h);
+  if (visual_has_vector(s->visual)) {
+    visual_vector_bounds(s->visual, s->x, s->y, s->w, s->h, x, y, w, h);
+    return;
+  }
   if (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")) {
     Point a, b;
     shape_endpoints(d, s, &a, &b);
@@ -459,6 +481,11 @@ void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
 void draw_shape_detail(cairo_t *c, Doc *d, Shape *s, gboolean text,
                        gboolean bars, double min_width) {
   cairo_save(c);
+  if (visual_has_vector(s->visual)) {
+    visual_vector_draw(s->visual, c, s->x, s->y, s->w, s->h, s->fill_opacity);
+    cairo_restore(c);
+    return;
+  }
   cairo_new_path(c);
   shape_path(c, d, s);
   cairo_set_line_width(c, MAX(s->width, min_width));
@@ -467,12 +494,14 @@ void draw_shape_detail(cairo_t *c, Doc *d, Shape *s, gboolean text,
   double dash[] = {8, 6};
   if (s->dashed)
     cairo_set_dash(c, dash, 2, 0);
-  if (strcmp(s->fill, "none") && strcmp(s->type, "line") &&
-      strcmp(s->type, "arrow") && strcmp(s->type, "pen")) {
+  if (visual_has_gradient(s->visual))
+    visual_fill(s->visual, c, s->x, s->y, s->w, s->h, s->fill_opacity);
+  else if (strcmp(s->fill, "none") && strcmp(s->type, "line") &&
+           strcmp(s->type, "arrow") && strcmp(s->type, "pen")) {
     source(c, s->fill, s->fill_opacity);
     cairo_fill_preserve(c);
   }
-  source(c, s->stroke, 1);
+  source(c, s->stroke, visual_stroke_opacity(s->visual));
   cairo_stroke(c);
   if (!strcmp(s->type, "arrow")) {
     Point a, b;

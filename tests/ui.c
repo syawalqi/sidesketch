@@ -383,6 +383,91 @@ static void check_toolbar(App *a) {
   gtk_widget_hide(a->appearance);
 }
 
+static gboolean set_visual(gpointer data) {
+  App *a = data;
+  g_assert_cmpuint(g_hash_table_size(a->locked), >, 0);
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next)
+    if (GTK_IS_DIALOG(l->data) && gtk_widget_get_visible(l->data)) {
+      GtkWidget *grid = find_type(l->data, GTK_TYPE_GRID);
+      g_assert_nonnull(grid);
+      gtk_spin_button_set_value(
+          GTK_SPIN_BUTTON(gtk_grid_get_child_at(GTK_GRID(grid), 1, 0)), 24);
+      gtk_toggle_button_set_active(
+          GTK_TOGGLE_BUTTON(gtk_grid_get_child_at(GTK_GRID(grid), 0, 5)), TRUE);
+      gtk_dialog_response(l->data, GTK_RESPONSE_OK);
+      break;
+    }
+  g_list_free(windows);
+  return G_SOURCE_REMOVE;
+}
+static void visual_native_interactions(App *a) {
+  JsonNode *reply =
+      agent(a,
+            "[{\"op\":\"create\",\"shape\":{\"id\":\"visual-ui-box\",\"type\":"
+            "\"rounded\",\"x\":3000,\"y\":3000,\"w\":180,\"h\":60}},{\"op\":"
+            "\"create\",\"shape\":{\"id\":\"visual-ui-icon\",\"type\":"
+            "\"vector\",\"x\":3200,\"y\":3000,\"w\":48,\"h\":48,\"vector\":{"
+            "\"view_box\":[0,0,24,24],\"paths\":[{\"commands\":[[\"M\",2,2],["
+            "\"L\",22,22]],\"stroke\":\"#00ff00\",\"stroke_width\":2}]}}},{"
+            "\"op\":\"create\",\"shape\":{\"id\":\"visual-ui-edge\",\"type\":"
+            "\"arrow\",\"from\":\"visual-ui-box\",\"to\":\"visual-ui-icon\"}}]",
+            NULL);
+  g_assert_nonnull(reply);
+  json_node_free(reply);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "visual-ui-box");
+  g_timeout_add(50, set_visual, a);
+  visual_dialog(a);
+  Shape *box = doc_find(a->doc, "visual-ui-box");
+  g_assert_true(visual_has_gradient(box->visual));
+  g_assert_cmpfloat(visual_radius(box->visual, 0), ==, 24);
+  g_timeout_add(50, set_typography, a);
+  typography_dialog(a);
+  g_assert_true(visual_has_gradient(doc_find(a->doc, "visual-ui-box")->visual));
+  selection_add(a, "visual-ui-icon");
+  selection_add(a, "visual-ui-edge");
+  copy_selection(a, FALSE);
+  GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  GtkSelectionData *data = gtk_clipboard_wait_for_contents(
+      cb, gdk_atom_intern_static_string(SHAPE_MIME));
+  g_assert_nonnull(data);
+  g_assert_cmpint(gtk_selection_data_get_length(data), >, 0);
+  gtk_selection_data_free(data);
+  char *legacy = gtk_clipboard_wait_for_text(cb);
+  g_assert_nonnull(legacy);
+  g_assert_null(strstr(legacy, "fill_gradient"));
+  g_assert_null(strstr(legacy, "\"vector\""));
+  g_free(legacy);
+  guint before = a->doc->shapes->len;
+  paste_selection(a);
+  gint64 deadline = g_get_monotonic_time() + 2000000;
+  while (a->doc->shapes->len == before && g_get_monotonic_time() < deadline)
+    g_main_context_iteration(NULL, FALSE);
+  g_assert_cmpuint(a->doc->shapes->len, ==, before + 3);
+  Shape *edge = NULL;
+  guint vectors = 0, gradients = 0;
+  for (guint i = before; i < a->doc->shapes->len; i++) {
+    Shape *s = a->doc->shapes->pdata[i];
+    if (!strcmp(s->type, "arrow"))
+      edge = s;
+    if (visual_has_vector(s->visual))
+      vectors++;
+    if (visual_has_gradient(s->visual))
+      gradients++;
+  }
+  g_assert_cmpuint(vectors, ==, 1);
+  g_assert_cmpuint(gradients, ==, 1);
+  g_assert_nonnull(edge);
+  g_assert_cmpstr(edge->from, !=, "visual-ui-box");
+  g_assert_nonnull(doc_find(a->doc, edge->from));
+  g_assert_nonnull(doc_find(a->doc, edge->to));
+  g_assert_true(doc_undo(a->doc, FALSE, NULL));
+  g_assert_cmpuint(a->doc->shapes->len, ==, before);
+  g_assert_true(doc_undo(a->doc, TRUE, NULL));
+  gtk_clipboard_clear(cb);
+  app_changed(a, "human");
+}
 static void html_native_interactions(App *a) {
   JsonNode *objects=json_parse("[{\"id\":\"html-ui-a\",\"_html_element\":\"#a\",\"type\":\"rounded\",\"label\":\"Editable\",\"x\":2000,\"y\":2000,\"w\":160,\"h\":60},{\"id\":\"html-ui-b\",\"_html_element\":\"#b\",\"type\":\"text\",\"label\":\"Native text\",\"x\":2000,\"y\":2080,\"w\":160,\"h\":40}]",NULL);
   HtmlPage *page=html_page_new("ui-page","<html><body>UI test</body></html>",json_node_get_array(objects),2000,2000,360,160,96,NULL);
@@ -679,6 +764,7 @@ static gboolean run_scenario(gpointer unused) {
     if (!a->toolbar_hidden)
       g_assert_cmpint(bx + toolbar.width, <=, tx - 4);
     html_native_interactions(a);
+    visual_native_interactions(a);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

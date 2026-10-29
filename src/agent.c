@@ -52,6 +52,49 @@ static JsonNode *array_schema(JsonNode *items, int max) {
   json_object_set_int_member(json_node_get_object(n), "maxItems", max);
   return n;
 }
+static JsonNode *either(JsonNode *a, JsonNode *b) {
+  JsonNode *n = json_object_node();
+  JsonArray *choices = json_array_new();
+  json_array_add_element(choices, a);
+  json_array_add_element(choices, b);
+  json_object_set_array_member(json_node_get_object(n), "anyOf", choices);
+  return n;
+}
+static JsonNode *gradient_schema(void) {
+  JsonNode *n = object_schema(), *stop = object_schema();
+  property(stop, "offset", numeric("number", 0, 1), TRUE);
+  property(stop, "color", string_schema(64), TRUE);
+  property(n, "angle", numeric("number", -360000, 360000), TRUE);
+  JsonNode *stops = array_schema(stop, 8);
+  json_object_set_int_member(json_node_get_object(stops), "minItems", 2);
+  property(n, "stops", stops, TRUE);
+  return either(n, schema("null"));
+}
+static JsonNode *vector_schema(void) {
+  JsonNode *n = object_schema(), *part = object_schema();
+  JsonNode *box = array_schema(numeric("number", -1000000, 1000000), 4);
+  json_object_set_int_member(json_node_get_object(box), "minItems", 4);
+  property(n, "view_box", box, TRUE);
+  JsonNode *command = array_schema(
+      either(enum_schema("M L C Z"), numeric("number", -1000000, 1000000)), 7);
+  json_object_set_int_member(json_node_get_object(command), "minItems", 1);
+  JsonNode *commands = array_schema(command, 4096);
+  json_object_set_int_member(json_node_get_object(commands), "minItems", 1);
+  property(part, "commands", commands, TRUE);
+  property(part, "fill", string_schema(64), FALSE);
+  property(part, "stroke", string_schema(64), FALSE);
+  property(part, "stroke_width", numeric("number", 0, 10000), TRUE);
+  property(part, "fill_rule", enum_schema("nonzero evenodd"), FALSE);
+  property(part, "line_cap", enum_schema("butt round square"), FALSE);
+  property(part, "line_join", enum_schema("miter round bevel"), FALSE);
+  JsonNode *matrix = array_schema(numeric("number", -1000000, 1000000), 6);
+  json_object_set_int_member(json_node_get_object(matrix), "minItems", 6);
+  property(part, "transform", matrix, FALSE);
+  JsonNode *paths = array_schema(part, 128);
+  json_object_set_int_member(json_node_get_object(paths), "minItems", 1);
+  property(n, "paths", paths, TRUE);
+  return n;
+}
 static void default_number(JsonNode *n, const char *key, JsonNode *value,
                            double number) {
   json_object_set_double_member(json_node_get_object(value), "default", number);
@@ -73,6 +116,10 @@ static JsonNode *visual_schema(void) {
   property(n, "font_size", numeric("number", 10, 200), FALSE);
   property(n, "padding", numeric("number", 0, 100), FALSE);
   property(n, "fill_opacity", numeric("number", 0, 1), FALSE);
+  property(n, "corner_radius", numeric("number", 0, 10000), FALSE);
+  property(n, "stroke_opacity", numeric("number", 0, 1), FALSE);
+  property(n, "fill_gradient", gradient_schema(), FALSE);
+  property(n, "icon_color", string_schema(64), FALSE);
   property(n, "line_height", numeric("number", .5, 4), FALSE);
   property(n, "width", numeric("number", .5, 32), FALSE);
   property(n, "bold", schema("boolean"), FALSE);
@@ -88,10 +135,11 @@ static JsonNode *shape_schema(gboolean complete) {
     property(n, "id", string_schema(128), FALSE);
     property(n, "type",
              enum_schema("rectangle rounded ellipse triangle diamond hexagon "
-                         "line arrow pen text"),
+                         "line arrow pen text vector"),
              TRUE);
     property(n, "revision", numeric("integer", 1, 9007199254740991.), FALSE);
   }
+  property(n, "vector", vector_schema(), FALSE);
   property(n, "label", string_schema(16384), FALSE);
   const char *coords[] = {"x", "y", "w", "h", NULL};
   for (int i = 0; coords[i]; i++)
@@ -169,7 +217,8 @@ typedef struct {
 } Tool;
 static const Tool tools[] = {
     {"compose_html",
-     "Create/update editable native shapes from native-1 HTML/CSS. Source is "
+     "Create/update editable native shapes from native-2 HTML/CSS (native-1 "
+     "preserved on existing pages). Source is "
      "saved with the page. Requires width,x,y on creation; retains placement "
      "on update. Native edits pause replacement: inspect first, use ordinary "
      "edits to preserve revisions, or explicitly resume. No "
@@ -261,6 +310,7 @@ JsonNode *agent_catalog(void) {
                strcmp(t->name, "compose_html") != 0);
     if (!strcmp(t->name, "compose_html")) {
       property(s, "html", string_schema(LD_MAX_HTML_SOURCE), TRUE);
+      property(s, "profile", enum_schema("native-1 native-2"), FALSE);
       property(s, "x", numeric("number", -1000000, 1000000), FALSE);
       property(s, "y", numeric("number", -1000000, 1000000), FALSE);
       property(s, "width", numeric("number", 1, 10000), FALSE);
@@ -407,7 +457,22 @@ JsonNode *agent_catalog(void) {
 }
 static gboolean validate_value(JsonNode *n, JsonObject *s, const char *path,
                                GError **error) {
+  if (json_object_has_member(s, "anyOf")) {
+    JsonArray *choices = json_object_get_array_member(s, "anyOf");
+    for (guint i = 0; i < json_array_get_length(choices); i++) {
+      GError *candidate = NULL;
+      gboolean ok = validate_value(n, json_array_get_object_element(choices, i),
+                                   path, &candidate);
+      g_clear_error(&candidate);
+      if (ok)
+        return TRUE;
+    }
+    return fail(error, "%s does not match an accepted value", path);
+  }
   const char *type = jstr(s, "type", "");
+  if (!strcmp(type, "null"))
+    return JSON_NODE_HOLDS_NULL(n) ? TRUE
+                                   : fail(error, "%s must be null", path);
   GType actual =
       JSON_NODE_HOLDS_VALUE(n) ? json_node_get_value_type(n) : G_TYPE_INVALID;
   gboolean num = actual == G_TYPE_INT64 || actual == G_TYPE_DOUBLE;

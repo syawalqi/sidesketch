@@ -20,7 +20,7 @@ h1{font-size:28px}button{height:48px;background:#2563eb;color:#ffffff;border-rad
 
 def compile_html(source, **options):
     return subprocess.run([HELPER], input=json.dumps({'source': source, 'page_id': 'test',
-        'width': 360, 'dpi': 96, **options}), text=True, capture_output=True, timeout=15)
+        'width': 360, 'dpi': 96, 'profile':'native-1', **options}), text=True, capture_output=True, timeout=15)
 
 
 class CompilerTests(unittest.TestCase):
@@ -108,6 +108,60 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(result.stdout, '')
 
 
+RICH_SOURCE = '''<html><body style="background:#f8fafc;padding:24px;display:flex;flex-direction:column;gap:16px">
+<button id="pill" style="height:48px;background:linear-gradient(90deg,#2563eb,#7c3aed 60%,#db2777);border-radius:24px;color:#ffffff">Continue</button>
+<div id="circle" style="width:48px;height:48px;background:rgba(255,0,0,0.5);border-radius:50%"></div>
+<svg id="icon" viewBox="0 0 24 24" width="48" height="48" style="color:#2563eb"><g transform="translate(2 2)"><path d="M0 0h20v20h-20z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M4 10l4 4 8-8" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round"/></g></svg>
+</body></html>'''
+
+class Native2Tests(unittest.TestCase):
+    def test_legacy_helper_requests_preserve_native1_default(self):
+        request={'source':SOURCE,'page_id':'old-editor','width':360,'dpi':96}
+        result=subprocess.run([HELPER],input=json.dumps(request),text=True,capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr)
+        output=json.loads(result.stdout);self.assertEqual(output['profile'],'native-1')
+        self.assertTrue(all('stroke_opacity' not in o for o in output['objects']))
+
+    def test_paints_shapes_and_single_svg_object(self):
+        r=compile_html(RICH_SOURCE,profile='native-2');self.assertEqual(r.returncode,0,r.stderr)
+        data=json.loads(r.stdout);self.assertEqual(data['profile'],'native-2')
+        objects={o['_html_element']:o for o in data['objects']}
+        self.assertEqual(len(objects),4)
+        pill=objects['#pill'];self.assertEqual(pill['corner_radius'],24);self.assertEqual(pill['stroke_opacity'],0)
+        self.assertEqual(pill['fill_gradient']['angle'],90)
+        circle=objects['#circle'];self.assertEqual(circle['type'],'ellipse');self.assertAlmostEqual(circle['fill_opacity'],.5)
+        icon=objects['#icon'];self.assertEqual(icon['type'],'vector');self.assertEqual(len(icon['vector']['paths']),2)
+        self.assertEqual((icon['w'],icon['h']),(48,48))
+        self.assertEqual(icon['vector']['paths'][0]['stroke'],'#2563ebff')
+        old=compile_html(RICH_SOURCE,profile='native-1');self.assertNotEqual(old.returncode,0)
+
+    def test_paint_and_radius_cascade_reset_previous_values(self):
+        for declarations,kind in [('border-radius:50%;border-radius:24px','rounded'),('border-radius:24px;border-radius:50%','ellipse')]:
+            result=compile_html('<html><body><div style="width:48px;height:48px;background:#ff000080;background:linear-gradient(#ffffff,#000000);'+declarations+'"></div></body></html>',profile='native-2')
+            self.assertEqual(result.returncode,0,result.stderr);obj=json.loads(result.stdout)['objects'][1]
+            self.assertEqual(obj['type'],kind);self.assertEqual(obj['fill_opacity'],1)
+            if kind=='ellipse':self.assertNotIn('corner_radius',obj)
+        result=compile_html('<html><body><div style="height:48px;background:linear-gradient(#ffffff,#000000);background:#ff000080"></div></body></html>',profile='native-2')
+        self.assertEqual(result.returncode,0,result.stderr);obj=json.loads(result.stdout)['objects'][1]
+        self.assertNotIn('fill_gradient',obj);self.assertAlmostEqual(obj['fill_opacity'],128/255)
+
+    def test_native2_rejects_unsupported_svg_and_css(self):
+        cases=['<svg viewBox="0 0 24 24"><image href="https://example.com/x"/></svg>',
+            '<svg viewBox="0 0 24 24"><path d="M0 0L2 2" filter="url(#x)"/></svg>',
+            '<svg viewBox="0 0 24 24"><text>Hello</text></svg>',
+            '<svg viewBox="0 0 24 24"><g opacity="0.5"><circle r="5"/></g></svg>',
+            '<svg viewBox="0 0 24 24" style="background:#ffffff"><circle r="5"/></svg>',
+            '<style>path{color:#ffffff}</style><svg viewBox="0 0 24 24"><path d="M0 0L2 2"/></svg>',
+            '<div style="background:radial-gradient(#fff,#000)"></div>',
+            '<div style="opacity:0.5"></div>',
+            '<div style="border-radius:10px 20px"></div>',
+            '<div style="background:linear-gradient(#fff -1%,#000)"></div>']
+        for source in cases:
+            with self.subTest(source=source):
+                r=compile_html('<html><body>'+source+'</body></html>',profile='native-2')
+                self.assertNotEqual(r.returncode,0,r.stdout);self.assertIn('native-2',r.stderr)
+
+
 class EditorTests(unittest.TestCase):
     def setUp(self):
         self.app = RunningApp()
@@ -128,10 +182,58 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(reply['ok'], reply)
         return reply['result']['html_page']['id']
 
+    def test_profile_migration_is_explicit_and_undoable(self):
+        page=self.create(profile='native-1')
+        self.assertEqual(self.app.state()['version'],3)
+        self.assertEqual(self.app.state()['html_pages'][page]['profile'],'native-1')
+        changed=self.call('compose_html',page_id=page,html=SOURCE.replace('Continue','Next'))
+        self.assertTrue(changed['ok'],changed)
+        self.assertEqual(changed['result']['html_page']['profile'],'native-1')
+        before=self.app.state()
+        dry=self.call('compose_html',page_id=page,html=SOURCE.replace('Continue','Next'),profile='native-2',dry_run=True)
+        self.assertTrue(dry['ok'],dry);self.assertEqual(before,self.app.state())
+        upgrade=self.call('compose_html',page_id=page,html=SOURCE.replace('Continue','Next'),profile='native-2')
+        self.assertTrue(upgrade['ok'],upgrade);self.assertTrue(upgrade['result']['changed'])
+        self.assertEqual(self.app.state()['version'],4)
+        self.assertEqual(self.app.cli('undo','--compact').returncode,0)
+        self.assertEqual(self.app.state()['html_pages'][page]['profile'],'native-1')
+        self.assertEqual(self.app.state()['version'],3)
+
+    def test_native2_edit_recolor_save_reopen_and_exports(self):
+        client=MCP(self.app.env)
+        try:
+            result=client.data('compose_html',canvas=self.ref(),html=RICH_SOURCE,x=0,y=0,width=360)
+            page=result['html_page']['id'];self.assertEqual(result['html_page']['profile'],'native-2')
+            state=self.app.state();icon=next(o for o in state['objects'] if o['type']=='vector')
+            # The same public schema accepts editable native vector geometry.
+            clone={k:v for k,v in icon.items() if k not in ('revision','id')};clone.update(id='native-icon',x=500)
+            client.data('apply_edits',canvas=self.ref(),commands=[{'op':'create','shape':clone}])
+            styled=client.data('style',canvas=self.ref(),targets=[{'id':icon['id']}],changes={'icon_color':'#ff000080'})
+            self.assertTrue(self.app.state()['html_pages'][page]['paused'])
+            edited=next(o for o in self.app.state()['objects'] if o['id']==icon['id']);self.assertEqual(edited['icon_color'],'#ff000080')
+            client.data('style',canvas=self.ref(),targets=[{'id':icon['id']}],changes={'icon_color':'original'})
+            restored=next(o for o in self.app.state()['objects'] if o['id']==icon['id']);self.assertNotIn('icon_color',restored)
+            view=client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'html_page','id':page},include_image=True,limit=200)
+            self.assertFalse(view['warnings'],view['warnings'])
+            for fmt in ('png','svg','text'):
+                out=self.app.root/('visual.'+fmt);r=self.app.cli('export','--format',fmt,'--output',str(out));self.assertEqual(r.returncode,0,r.stderr)
+                if fmt=='svg':
+                    text=out.read_text();self.assertIn('linearGradient',text);self.assertNotIn('<image',text)
+            self.assertEqual(self.app.cli('save','--compact').returncode,0)
+            saved=Path(self.app.state()['path']).read_bytes();self.assertEqual(json.loads(saved)['version'],4)
+            with tempfile.TemporaryDirectory() as root:
+                path=Path(root)/'native2.ldv.json';path.write_bytes(saved)
+                client.close();client=None;self.app.close();self.app=RunningApp(drawing=path)
+                found=next(o for o in self.app.state()['objects'] if o['id']==icon['id'])
+                self.assertEqual(found['vector'],restored['vector'])
+                self.assertTrue(self.app.state()['html_pages'][page]['paused'])
+        finally:
+            if client:client.close()
+
     def test_source_persistence_pause_resume_and_detach(self):
         page = self.create()
         state = self.app.state()
-        self.assertEqual(state['version'], 3)
+        self.assertEqual(state['version'], 4)
         self.assertNotIn('source', state['html_pages'][page])
         read = self.call('inspect_html', page_id=page)['result']['html_page']
         self.assertEqual(read['source'], SOURCE)

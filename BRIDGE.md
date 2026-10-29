@@ -1,9 +1,9 @@
 # Local agent interface, version 1
 
-SideSketch 0.4 adds agent HTML operations without changing the wire protocol.
+SideSketch 0.5 extends native paint and agent HTML operations without changing the wire protocol.
 See [HTML.md](HTML.md). `bridge compose-html`, `inspect-html`, and `detach-html`
 accept the corresponding MCP JSON arguments. Source-containing files use drawing
-format 3; native-only saves remain compatible with formats 1/2. Ordinary state
+format 3; native-2 pages and new paint/vector fields use format 4. Plain legacy geometry stays compatible with format 2. Ordinary state
 and change events expose HTML page summaries, never complete sources. Change
 events include the drawing format and an empty page map after the final detach.
 
@@ -18,7 +18,7 @@ Any coding agent able to execute local commands can use this interface.
 snapshot, including document `id`, `generation`, `revision`, `objects`, `selection`,
 `locked` object IDs, `preview`, `tool`, `viewport`, `zoom`, dirty/save status,
 and undo/redo availability/authors. `protocol: 1` identifies the bridge version;
-`version: 1` or `version: 2` identifies the drawing format. The bridge protocol
+`version: 1` through `version: 4` identifies the drawing format. The bridge protocol
 remains version 1 with additive options; the new CLI can still use old methods
 against an older running editor. New methods require the 0.2 editor.
 

@@ -1,6 +1,6 @@
-# HTML/CSS authoring — native-1
+# HTML/CSS authoring — native-2
 
-SideSketch 0.4 lets agents author a static UI using a small HTML/CSS profile.
+SideSketch 0.5 lets agents author a static UI using a small HTML/CSS profile.
 The result is normal editable shapes and text on the visible native canvas.
 There is no browser, JavaScript runtime, web server, code editor or background
 file watcher. Buttons and inputs are visual designs, not running form controls.
@@ -49,6 +49,13 @@ explicitly with `focus_canvas`; composition preserves the human viewport.
 `dry_run: true` performs the same validation without saving source, changing
 objects, or adding history. Its optional image shows the current canvas.
 
+New pages default to `native-2`. The editor always passes a profile to the helper;
+legacy helper requests without one retain `native-1` for already-running older
+editors. Existing pages keep their stored `native-1`
+profile when it is omitted. To upgrade, inspect source and native revisions,
+then pass `"profile":"native-2"` explicitly. This is undoable and participates in
+no-op/dry-run checks. A paused page still requires reconciled source and `resume`.
+
 ## Protect native revisions
 
 An ordinary edit to a generated object pauses replacement from HTML. This applies
@@ -83,9 +90,35 @@ can retain its source until eviction. Copy/paste produces ordinary unlinked shap
   Everything uses border-box sizing. Flex rows accept fixed/percentage-width
   children and equal remaining shares with `flex:1`. Column flex growth and
   wrapping are unsupported. Basic `align-items` and `justify-content` apply.
-- Appearance: opaque `background`/`background-color`, `color`, and solid
-  `border` using `#RRGGBB`; transparent/none background; `border:none|0`;
-  `border-radius:0|16px`. Native rounded corners clamp to half the smaller side.
+- Appearance: `background`/`background-color` accepts solid `#RGB`, `#RGBA`,
+  `#RRGGBB`, `#RRGGBBAA`, `rgba(r,g,b,a)`, `transparent`, `none`, or a bounded
+  `linear-gradient(...)`. Alpha affects the background, not text or descendants.
+  Text color and solid borders use `#RRGGBB`; `border:none|0` removes the outline.
+- Uniform `border-radius` accepts 0–10,000px, clamped to half the smaller side.
+  `50%` creates a native ellipse (a circle with equal width and height).
+  Per-corner/elliptical radius syntax is unsupported.
+- Linear gradients accept 2–8 RGBA stops, an optional angle (`deg`, `turn`, `rad`,
+  `grad`) or cardinal `to top|right|bottom|left`, and optional 0–100% positions.
+  The default angle is 180 degrees. Missing endpoints become 0/100%; missing
+  interior positions are distributed between their neighbors, and decreasing
+  explicit positions clamp to the previous stop. Equal positions make hard
+  transitions. Repeating, radial, conic, diagonal keyword directions, color-space
+  selection, lengths and out-of-range positions are unsupported.
+- Inline `<svg viewBox="0 0 24 24" width="24" height="24">…</svg>` becomes one
+  native vector object. Supported elements are `g`, `path`, `rect`, `circle`,
+  `ellipse`, `line`, `polyline`, `polygon`. Path commands M/L/H/V/C/S/Q/T/A/Z
+  (including relative forms) normalize to bounded M/L/C/Z commands. Groups inherit
+  solid fill/stroke, `none`, `currentColor`, fill/stroke opacity, fill rule,
+  cap/join and transforms (`matrix`, `translate`, `scale`, `rotate`). Strokes use
+  miter limit 4. Geometry preserves xMidYMid meet aspect ratio. Root CSS supports
+  dimensions, layout/margin and color; place decorated backgrounds in a container.
+  Use presentation attributes inside SVG; child CSS, SVG stylesheets, scripts,
+  external references, images, filters, masks, clipping and SVG text are rejected.
+  SVG geometry can overflow its viewBox; native bounds and exports include its ink.
+
+The preserved `native-1` profile accepts only opaque six-digit backgrounds,
+transparent/none, radius 0 or 16px, and no inline SVG. Its original rendering stays
+available for existing saved sources.
 - Typography: one installed `font-family` or `sans-serif`, px `font-size` that
   converts to the native 10–200 point range, `font-weight:normal|400|bold|700`,
   `text-align:left|center|right`, and unitless native/Pango `line-height` 0.5–4.
@@ -112,15 +145,46 @@ depth 32, 256 CSS rules, and a 10-second compilation timeout. Expanded pages/act
 must fit the existing 256 KiB / 1,000-object action bounds, 10,000-object document
 limit, 32 MiB file limit and 100-step/8 MiB history. Oversized actions fail atomically;
 split complex designs into separately authored sections/pages. Capabilities expose
-the profile and source limits. Composition reports compiler resource measurements;
+the profiles and source limits. Icons are limited to 128 paths, 4,096 normalized
+commands and 64 KiB serialized geometry, within the same action/page limits. Composition reports compiler resource measurements;
 an identical synchronized request skips the helper.
 
-Source-containing drawings use format 3. New versions still read formats 1/2;
-older versions reject format 3 rather than silently discarding source. Detaching
-all sources returns subsequent saves to format 2. SVG/PNG/text exports always
+`native-2` pages or new visual properties use format 4. The app reads formats
+1–4. A `native-1` page without new visual properties uses format 3; ordinary
+legacy geometry uses format 2. Older versions reject newer formats. Detaching
+source retains visual properties, so a drawing with gradients/icons still needs
+format 4. Files claiming an older format while containing new features are rejected.
+Version 2 rich clipboard data preserves geometry and paint; a simpler legacy JSON
+text target is supplied for older apps. Legacy clipboard data remains readable. SVG/PNG/text exports always
 render complete native content, independent of distant canvas detail reduction.
 
 There is no total-process 250 MB cap. Resource validation compares equivalent
 native and HTML-generated content, including editor, compiler, CLI and MCP clients.
 See [VALIDATION.md](VALIDATION.md) and the [complete results](html-results.json)
 for measured overhead, peak-accounting definitions and remaining limitations.
+
+A complete native-2 UI example is in [examples/native2-showcase.html](examples/native2-showcase.html).
+
+## Native editing
+
+Appearance → **Shape and paint…** exposes radius, fill/outline opacity, gradient
+angle and 2–8 color/position stops, icon recolor, and original icon colors. Plain
+fill changes replace an existing gradient. Icons move/resize/copy as one object;
+there is no path-point editor in this release. Recolor preserves each part's alpha
+and unpainted parts, and original colors remain recoverable. Use separate native
+text objects for icon labels.
+
+CLI/MCP `apply_edits` and `style` accept `corner_radius`, `stroke_opacity`,
+`fill_gradient: {"angle":90,"stops":[{"offset":0,"color":"#2563ebff"},
+{"offset":1,"color":"#7c3aed80"}]}` (`null` removes it), and
+`icon_color:"#RRGGBBAA"|"original"`. `type:"vector"` requires a `vector` payload
+with `view_box:[x,y,w,h]` and `paths`. Each path has bounded `commands` arrays
+(`["M",x,y]`, `["L",x,y]`, `["C",x1,y1,x2,y2,x,y]`, `["Z"]`), solid `fill`/`stroke`,
+required `stroke_width`, optional `fill_rule`, `line_cap`, `line_join`, and optional
+`transform:[a,b,c,d,e,f]`. Public schemas are available through `bridge tools`.
+
+Geometry is immutable and shared across clones/history; repeated vector payloads
+share one parsed geometry allocation. Painting/hit tests/connectors/export use
+that geometry. There is no persistent importer bitmap or second raster cache;
+the existing scene raster limit remains 32 MiB. See [THIRD_PARTY.md](THIRD_PARTY.md)
+for the small, pinned litehtml/NanoSVG routine adaptations and their licenses.

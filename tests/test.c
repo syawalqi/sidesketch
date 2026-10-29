@@ -1931,8 +1931,58 @@ static void html_storage(void) {
   g_free(path);
   g_free(copy);
 }
+static void visual_model(void) {
+  Doc *d = fixture();
+  apply(d, "[{\"op\":\"update\",\"id\":\"box\",\"changes\":{\"corner_radius\":"
+           "35,\"stroke_opacity\":0,\"fill_gradient\":{\"angle\":90,\"stops\":["
+           "{\"offset\":0,\"color\":\"#ff000080\"},{\"offset\":1,\"color\":\"#"
+           "0000ff\"}]}}}]");
+  g_assert_cmpint(d->format, ==, 4);
+  g_assert_true(visual_has_gradient(doc_find(d, "box")->visual));
+  GBytes *snapshot = shape_encoded(doc_find(d, "box"));
+  g_bytes_ref(snapshot);
+  apply(d, "[{\"op\":\"update\",\"id\":\"box\",\"changes\":{\"fill\":\"#"
+           "00ff00\"}}]");
+  g_assert_false(visual_has_gradient(doc_find(d, "box")->visual));
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_true(visual_has_gradient(doc_find(d, "box")->visual));
+  g_bytes_unref(snapshot);
+  char *path = NULL;
+  int fd = g_file_open_tmp("ss-visual-XXXXXX", &path, NULL);
+  close(fd);
+  g_unlink(path);
+  g_assert_true(doc_save_as(d, path, NULL));
+  Visual *expected = visual_ref(doc_find(d, "box")->visual);
+  doc_free(d);
+  Doc *loaded = doc_new("Visual");
+  g_assert_true(doc_load(loaded, path, NULL));
+  g_assert_true(visual_equal(doc_find(loaded, "box")->visual, expected));
+  visual_unref(expected);
+  char *saved = doc_serialize(loaded, NULL);
+  JsonNode *n = json_parse(saved, NULL);
+  g_free(saved);
+  json_object_set_int_member(json_node_get_object(n), "version", 3);
+  char *old = json_string(n, FALSE);
+  json_node_free(n);
+  g_file_set_contents(path, old, -1, NULL);
+  g_free(old);
+  GError *e = NULL;
+  g_assert_false(doc_load(loaded, path, &e));
+  g_assert_nonnull(e);
+  g_clear_error(&e);
+  g_assert_true(visual_has_gradient(doc_find(loaded, "box")->visual));
+  doc_free(loaded);
+  const char *suffixes[] = {"", ".lock", ".bak"};
+  for (int i = 0; i < 3; i++) {
+    char *p = g_strconcat(path, suffixes[i], NULL);
+    g_unlink(p);
+    g_free(p);
+  }
+  g_free(path);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
+  g_test_add_func("/model/native-visual-storage-undo",visual_model);
   g_test_add_func("/html/model-lifecycle", html_model_lifecycle);
   g_test_add_func("/html/model-updates", html_model_updates);
   g_test_add_func("/html/storage", html_storage);

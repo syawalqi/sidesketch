@@ -1,0 +1,205 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+body{width:1280px;height:900px;background:#f5f7fb;color:#0f172a;font-family:sans-serif;font-size:16px;line-height:1.25;display:flex;flex-direction:row}
+.row{display:flex;flex-direction:row}
+.column{display:flex;flex-direction:column}
+.sidebar{width:224px;height:900px;padding:24px;background:#ffffff;display:flex;flex-direction:column;justify-content:space-between}
+.sidebar-top{display:flex;flex-direction:column;gap:28px}
+.brand{display:flex;flex-direction:row;gap:10px;align-items:center;height:40px}
+.brand-icon{width:36px;height:36px;padding:8px;background:linear-gradient(135deg,#2563eb,#7c3aed);border-radius:11px}
+.small{font-size:14px;height:24px}
+.muted{color:#64748b}
+.nav-list{display:flex;flex-direction:column;gap:8px}
+.nav{display:flex;flex-direction:row;gap:12px;align-items:center;height:44px;padding:10px}
+.active{background:#2563eb12;border-radius:10px;color:#2563eb;font-weight:bold}
+.main{flex:1;height:900px;padding:32px;display:flex;flex-direction:column;gap:24px}
+.hero{height:188px;padding:24px;display:flex;flex-direction:row;gap:24px;align-items:center;background:linear-gradient(115deg,#2563eb,#6d28d9 68%,#9333ea);border-radius:20px;color:#ffffff}
+.hero-copy{flex:1;display:flex;flex-direction:column;gap:10px}
+.stat{flex:1;height:156px;padding:20px;display:flex;flex-direction:column;gap:8px;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px}
+.stat-icon{width:28px;height:28px;padding:6px;background:#2563eb17;border-radius:50%}
+.metric{height:40px;font-size:30px;font-weight:bold}
+.tasks{flex:1;height:272px;padding:20px;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;display:flex;flex-direction:column;gap:12px}
+.task-row{height:48px;padding:8px;display:flex;flex-direction:row;gap:12px;align-items:center;background:#f8fafc;border-radius:8px}
+.task-check{width:24px;height:24px;padding:4px;background:#dcfce7;border-radius:50%}
+.focus{width:272px;height:272px;padding:20px;display:flex;flex-direction:column;gap:12px;background:#0f172a;color:#ffffff;border-radius:14px}
+button{height:40px;padding:8px;background:#2563eb;color:#ffffff;font-size:14px;font-weight:bold;border-radius:20px}
+</style>
+</head>
+<body>
+<div class="sidebar">
+<div class="sidebar-top">
+<div class="brand">
+<div class="brand-icon">
+<svg viewBox="0 0 24 24" width="20" height="20" style="color:#ffffff">
+<path d="M12 3l3 6 6 3-6 3-3 6-3-6-6-3 6-3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+<p style="flex:1;font-size:22px;font-weight:bold;height:32px">orbit</p>
+</div>
+<div class="column" style="gap:4px">
+<p class="small muted">YOUR WORKSPACE</p>
+<p style="font-size:16px;font-weight:bold;height:28px">The good work studio</p>
+</div>
+<div class="nav-list">
+<div class="nav active">
+<svg viewBox="0 0 24 24" width="20" height="20" style="color:#2563eb">
+<path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<p style="flex:1;height:24px">Overview</p>
+</div>
+<div class="nav ">
+<svg viewBox="0 0 24 24" width="20" height="20" style="color:#64748b">
+<path d="M3 6h7l2 3h9v11H3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<p style="flex:1;height:24px">Projects</p>
+</div>
+<div class="nav ">
+<svg viewBox="0 0 24 24" width="20" height="20" style="color:#64748b">
+<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+<path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<p style="flex:1;height:24px">Activity</p>
+</div>
+<div class="nav ">
+<svg viewBox="0 0 24 24" width="20" height="20" style="color:#64748b">
+<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<p style="flex:1;height:24px">Completed</p>
+</div>
+</div>
+</div>
+<div class="column" style="gap:20px">
+<div style="height:124px;padding:16px;background:#eef2ff;border-radius:14px;display:flex;flex-direction:column;gap:8px">
+<p style="font-weight:bold;height:24px">Room for ideas.</p>
+<p class="small muted" style="height:40px">Make it a little<br>more you.</p>
+</div>
+<div class="row" style="gap:10px;align-items:center;height:52px">
+<div style="width:36px;height:36px;background:#e0e7ff;border-radius:50%;padding:6px;text-align:center;color:#4338ca;font-weight:bold">G</div>
+<div class="column" style="flex:1">
+<p class="small" style="font-weight:bold">Galih's workspace</p>
+<p class="small muted">Personal account</p>
+</div>
+</div>
+</div>
+</div>
+<main class="main">
+<header class="row" style="height:64px;align-items:center;gap:16px">
+<div class="column" style="flex:1">
+<p class="small muted">MONDAY, YOUR WAY</p>
+<h1 style="height:36px;font-size:28px">A clearer view of your work.</h1>
+</div>
+<button style="width:140px">New project</button>
+</header>
+<section class="hero">
+<div class="hero-copy">
+<p style="font-size:30px;font-weight:bold;height:44px">Good things are taking shape.</p>
+<p style="height:28px;color:#ede9fe">Your ideas, projects, and next steps. All in one place.</p>
+<button style="width:156px;height:40px;background:#ffffffdd;color:#4338ca">View your projects</button>
+</div>
+<svg id="progress-art" viewBox="0 0 176 116" width="176" height="116">
+<path d="M8 100L8 82 44 66 78 75 112 40 164 16 164 100Z" fill="#ffffff20"/>
+<path d="M8 82L44 66 78 75 112 40 164 16" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="44" cy="66" r="4" fill="#ffffff"/>
+<circle cx="112" cy="40" r="4" fill="#ffffff"/>
+<circle cx="164" cy="16" r="6" fill="#ffffff"/>
+</svg>
+</section>
+<section class="row" style="gap:16px">
+<div class="stat">
+<div class="row" style="height:28px;gap:8px;align-items:center">
+<p class="muted" style="flex:1;height:24px;font-size:14px">Active projects</p>
+<div class="stat-icon">
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#2563eb">
+<path d="M3 6h7l2 3h9v11H3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+</div>
+<p class="metric">12</p>
+<p class="small" style="color:#15803d">+2 this month</p>
+</div>
+<div class="stat">
+<div class="row" style="height:28px;gap:8px;align-items:center">
+<p class="muted" style="flex:1;height:24px;font-size:14px">Tasks completed</p>
+<div class="stat-icon">
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#2563eb">
+<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+</div>
+<p class="metric">84</p>
+<p class="small" style="color:#15803d">+18 this week</p>
+</div>
+<div class="stat">
+<div class="row" style="height:28px;gap:8px;align-items:center">
+<p class="muted" style="flex:1;height:24px;font-size:14px">Focus time</p>
+<div class="stat-icon">
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#2563eb">
+<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+<path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+</div>
+<p class="metric">32.5 h</p>
+<p class="small" style="color:#15803d">A little more space to create</p>
+</div>
+</section>
+<section class="row" style="gap:20px">
+<div class="tasks">
+<div class="row" style="height:28px;align-items:center;gap:8px">
+<h2 style="flex:1;font-size:18px;height:28px">A few things for today</h2>
+<p class="small" style="width:72px;color:#2563eb;text-align:right">View all</p>
+</div>
+<div class="column" style="gap:8px">
+<div class="task-row">
+<div class="task-check">
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#16a34a">
+<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+<p class="small" style="flex:1;height:24px;color:#334155">Refresh the design foundations</p>
+<p class="small" style="width:80px;height:24px;color:#64748b;text-align:right">Design</p>
+</div>
+<div class="task-row">
+<div class="task-check">
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#16a34a">
+<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+<p class="small" style="flex:1;height:24px;color:#334155">Review the onboarding flow</p>
+<p class="small" style="width:80px;height:24px;color:#64748b;text-align:right">Product</p>
+</div>
+<div class="task-row">
+<div class="task-check">
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#16a34a">
+<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+<p class="small" style="flex:1;height:24px;color:#334155">Ship something worth sharing</p>
+<p class="small" style="width:80px;height:24px;color:#64748b;text-align:right">Today</p>
+</div>
+</div>
+</div>
+<div class="focus">
+<div style="width:40px;height:40px;padding:8px;background:#ffffff20;border-radius:12px">
+<svg viewBox="0 0 24 24" width="24" height="24" style="color:#c4b5fd">
+<path d="M12 3l3 6 6 3-6 3-3 6-3-6-6-3 6-3z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</div>
+<p style="font-size:20px;font-weight:bold;height:60px">A little focus<br>goes a long way.</p>
+<p class="small" style="height:40px;color:#cbd5e1">Block 25 minutes for<br>your next big idea.</p>
+<button style="background:#1e293b;border:1px solid #475569">Start a focus session</button>
+</div>
+</section>
+<div class="row" style="height:28px;align-items:center;gap:8px">
+<p class="small muted" style="flex:1">Space to think. Room to build.</p>
+<svg viewBox="0 0 24 24" width="16" height="16" style="color:#16a34a">
+<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<p class="small" style="width:136px;color:#15803d;text-align:right">All changes saved</p>
+</div>
+</main>
+</body>
+</html>

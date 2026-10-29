@@ -28,7 +28,7 @@ ORIGIN = (-1408, 0)
 
 def compiler(source):
     result = subprocess.run(['build/sidesketch-html'], input=json.dumps({
-        'source': source, 'page_id': PAGE, 'width': 1280, 'x': ORIGIN[0], 'y': ORIGIN[1], 'dpi': 96}),
+        'source': source, 'page_id': PAGE, 'profile':'native-2', 'width': 1280, 'x': ORIGIN[0], 'y': ORIGIN[1], 'dpi': 96}),
         text=True, capture_output=True, check=True, timeout=15)
     return json.loads(result.stdout)['objects']
 
@@ -48,6 +48,10 @@ def worker(args):
     record = {'status': 'running', 'variant': args.variant, 'cycles': [], 'latency_ms': []}
     source = SOURCE.read_text()
     shapes = compiler(source)
+    if args.variant == 'plain':
+        for shape in shapes:
+            if shape['type']=='vector':shape['type']='rectangle'
+            for key in ('vector','fill_gradient','icon_color','corner_radius','stroke_opacity'):shape.pop(key,None)
     target = next(o['id'] for o in shapes if o['_html_element'] == '#primary')
     app, client, monitor = None, None, None
     captured = []
@@ -185,6 +189,22 @@ def worker(args):
             history = app.connection.request(method='history')['result']
             assert all('html_changes' not in h for h in history)
             assert 'html_pages' not in app.connection.request(method='state', compact=True)['result']
+            if args.release_features:
+                _,live=read_all(app,total)
+                revisions={o['id']:o['revision'] for o in live}
+                native([{'op':'delete','id':o['id'],'expected_revision':revisions[o['id']]} for o in shapes])
+                remaining, base_objects=read_all(app,base)
+                anchor=base_objects[0]
+                for _ in range(101):
+                    result=native([{'op':'move','id':anchor['id'],'expected_revision':anchor['revision'],'dx':.01}])
+                    anchor['revision']=next(o['revision'] for o in result['revisions'] if o['id']==anchor['id'])
+                app.cli('state');time.sleep(1.5)
+                record['features_removed_memory']=resident(app.process.pid)
+                state=app.connection.request(method='state',compact=True)['result']
+                assert state['object_count']==base and state['version']<=2
+                history=app.connection.request(method='history')['result']
+                assert all('html_changes' not in h for h in history)
+                record['remaining_feature_objects']=0
             client.close();client = None;app.close();app = None
             monitor.phase = 'reopen'
             start(path)
@@ -237,7 +257,7 @@ def study(args):
     source = json.loads(original)
     root = args.output.parent / (args.output.stem + '-artifacts');root.mkdir(parents=True, exist_ok=True)
     generated = len(compiler(SOURCE.read_text()))
-    config = {'source_sha256': hashlib.sha256(original).hexdigest(), 'runs': args.runs, 'cycles': args.cycles,
+    config = {'html_source_sha256':hashlib.sha256(SOURCE.read_bytes()).hexdigest(),'release_features':args.release_features,'variants':args.variants,'source_sha256': hashlib.sha256(original).hexdigest(), 'runs': args.runs, 'cycles': args.cycles,
               'binaries': {f: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in ('build/test-html-resource', 'build/test-html-resource20k', 'build/sidesketch-html')}}
     report = {'config': config, 'jobs': []}
     if args.resume and args.output.exists():
@@ -257,14 +277,14 @@ def study(args):
         fixture.write_text(json.dumps(base, ensure_ascii=False, separators=(',', ':')))
         binary = 'build/test-html-resource20k' if case == '20000' else 'build/test-html-resource'
         for run in range(args.runs):
-            for variant in ('native', 'html'):
+            for variant in args.variants:
                 key = f'{case}-{run}-{variant}'
                 if any(j['key'] == key for j in report['jobs']):
                     continue
                 out = root / (key + '.json');print('Start ' + key, flush=True)
                 with out.with_suffix('.log').open('w') as log:
                     process = subprocess.Popen([sys.executable, __file__, str(fixture), '--worker', '--variant', variant,
-                        '--binary', binary, '--cycles', str(args.cycles), '--output', str(out)], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                        '--binary', binary, '--cycles', str(args.cycles), '--source',str(SOURCE),*(['--release-features'] if args.release_features else []),'--output', str(out)], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                     try:
                         code = process.wait(timeout=240)
                     except subprocess.TimeoutExpired:
@@ -307,7 +327,11 @@ if __name__ == '__main__':
     parser.add_argument('--cases', nargs='+')
     parser.add_argument('--baseline-binary', default='build/sidesketch-before-html')
     parser.add_argument('--worker', action='store_true')
-    parser.add_argument('--variant', choices=('native', 'html'))
+    parser.add_argument('--source',type=Path,default=SOURCE)
+    parser.add_argument('--release-features',action='store_true')
+    parser.add_argument('--variants',nargs='+',default=['native','html'])
+    parser.add_argument('--variant', choices=('native', 'html','plain'))
     parser.add_argument('--binary', default='build/test-html-resource')
     args = parser.parse_args()
+    SOURCE=args.source
     worker(args) if args.worker else study(args)

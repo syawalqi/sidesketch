@@ -345,8 +345,8 @@ static gboolean warm_view(gpointer data) {
   /* Leave more headroom for GTK presentation while input is arriving. The
    * deadline is soft because a single Pango/Cairo operation is atomic. */
   gint64 budget = a->view_timer || a->panning ? 1500 : 4000;
-  gboolean pending = scene_cache_step(a->scene, a->doc,
-                                      g_get_monotonic_time() + budget, &changed);
+  gboolean pending = scene_cache_step(
+      a->scene, a->doc, g_get_monotonic_time() + budget, &changed);
   if (changed)
     gtk_widget_queue_draw(a->area);
   if (pending)
@@ -487,12 +487,18 @@ static void commit(App *a, JsonArray *cmds) {
 static void style_sync(App *a);
 static gboolean presence_expired(gpointer data);
 static HtmlPage *selected_html(App *a) {
-  HtmlPage *page=NULL;GHashTableIter it;gpointer id;g_hash_table_iter_init(&it,a->selection);
-  while(g_hash_table_iter_next(&it,&id,NULL)) {
-    if(!doc_find(a->doc,id))continue;
-    HtmlPage *found=html_page_for_shape(a->doc,id);
-    if(found&&page&&found!=page)return NULL;
-    if(found)page=found;
+  HtmlPage *page = NULL;
+  GHashTableIter it;
+  gpointer id;
+  g_hash_table_iter_init(&it, a->selection);
+  while (g_hash_table_iter_next(&it, &id, NULL)) {
+    if (!doc_find(a->doc, id))
+      continue;
+    HtmlPage *found = html_page_for_shape(a->doc, id);
+    if (found && page && found != page)
+      return NULL;
+    if (found)
+      page = found;
   }
   return page;
 }
@@ -511,10 +517,12 @@ void app_refresh(App *a) {
       a->last_actor ? " · " : "", a->last_actor ? a->last_actor : "");
   gtk_label_set_text(GTK_LABEL(a->status), s);
   g_free(s);
-  if(a->html_status) {
-    HtmlPage *page=selected_html(a);
-    gtk_widget_set_visible(a->html_status,page!=NULL);
-    if(page)gtk_button_set_label(GTK_BUTTON(a->html_status),page->paused ? "HTML paused" : "HTML page");
+  if (a->html_status) {
+    HtmlPage *page = selected_html(a);
+    gtk_widget_set_visible(a->html_status, page != NULL);
+    if (page)
+      gtk_button_set_label(GTK_BUTTON(a->html_status),
+                           page->paused ? "HTML paused" : "HTML page");
   }
   s = g_strdup_printf("%.0f%%", a->zoom * 100);
   gtk_label_set_text(GTK_LABEL(a->zoom_label), s);
@@ -636,8 +644,8 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
       }
   }
   scene_cache_paint(a->scene, c, a->doc, hidden, a->zoom, a->pan_x, a->pan_y,
-                    a->width, a->height, a->view_timer || a->panning || a->dragging,
-                    a->grid);
+                    a->width, a->height,
+                    a->view_timer || a->panning || a->dragging, a->grid);
   if (!a->raster_timer)
     a->raster_timer = g_idle_add_full(G_PRIORITY_LOW, warm_view, a, NULL);
   cairo_save(c);
@@ -1130,6 +1138,25 @@ static void delete_selection(App *a) {
   g_hash_table_remove_all(a->selection);
   app_refresh(a);
 }
+typedef struct {
+  char *rich, *text;
+} ShapeClipboard;
+#define SHAPE_MIME "application/x-sidesketch-objects;version=2"
+static void clipboard_get(GtkClipboard *cb, GtkSelectionData *data, guint info,
+                          gpointer user) {
+  ShapeClipboard *clip = user;
+  if (info == 0)
+    gtk_selection_data_set(data, gtk_selection_data_get_target(data), 8,
+                           (guchar *)clip->rich, strlen(clip->rich));
+  else
+    gtk_selection_data_set_text(data, clip->text, -1);
+}
+static void clipboard_clear(GtkClipboard *cb, gpointer user) {
+  ShapeClipboard *clip = user;
+  g_free(clip->rich);
+  g_free(clip->text);
+  g_free(clip);
+}
 static void copy_selection(App *a, gboolean cut) {
   if (!g_hash_table_size(a->selection))
     return;
@@ -1147,9 +1174,44 @@ static void copy_selection(App *a, gboolean cut) {
     }
   }
   json_object_set_array_member(o, "objects", objects);
-  char *text = json_string(n, FALSE);
-  gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1);
-  g_free(text);
+  gboolean extended = FALSE;
+  for (guint i = 0; i < json_array_get_length(objects); i++) {
+    JsonObject *shape = json_array_get_object_element(objects, i);
+    if (json_object_has_member(shape, "corner_radius") ||
+        json_object_has_member(shape, "vector") ||
+        json_object_has_member(shape, "fill_gradient") ||
+        json_object_has_member(shape, "stroke_opacity"))
+      extended = TRUE;
+  }
+  if (extended) {
+    ShapeClipboard *clip = g_new0(ShapeClipboard, 1);
+    json_object_set_int_member(o, "sidesketch", 2);
+    clip->rich = json_string(n, FALSE);
+    json_object_set_int_member(o, "sidesketch", 1);
+    for (guint i = 0; i < json_array_get_length(objects); i++) {
+      JsonObject *shape = json_array_get_object_element(objects, i);
+      if (json_object_has_member(shape, "vector"))
+        json_object_set_string_member(shape, "type", "rectangle");
+      const char *keys[] = {"corner_radius", "vector", "fill_gradient",
+                            "icon_color", "stroke_opacity"};
+      for (int k = 0; k < 5; k++)
+        json_object_remove_member(shape, keys[k]);
+    }
+    clip->text = json_string(n, FALSE);
+    GtkTargetEntry targets[] = {{SHAPE_MIME, 0, 0},
+                                {"UTF8_STRING", 0, 1},
+                                {"TEXT", 0, 1},
+                                {"STRING", 0, 1}};
+    if (!gtk_clipboard_set_with_data(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                     targets, G_N_ELEMENTS(targets),
+                                     clipboard_get, clipboard_clear, clip))
+      clipboard_clear(NULL, clip);
+  } else {
+    char *text = json_string(n, FALSE);
+    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text,
+                           -1);
+    g_free(text);
+  }
   json_node_free(n);
   if (cut)
     delete_selection(a);
@@ -1161,6 +1223,7 @@ static void paste_text(App *a, const char *text) {
   JsonArray *objects = NULL;
   if (n && JSON_NODE_HOLDS_OBJECT(n) &&
       (jnum(json_node_get_object(n), "sidesketch", 0) == 1 ||
+       jnum(json_node_get_object(n), "sidesketch", 0) == 2 ||
        jnum(json_node_get_object(n), "lazydraw", 0) == 1)) {
     JsonNode *on = json_object_get_member(json_node_get_object(n), "objects");
     if (on && JSON_NODE_HOLDS_ARRAY(on))
@@ -1232,6 +1295,23 @@ static void paste_text(App *a, const char *text) {
 }
 static void pasted(GtkClipboard *clipboard, const gchar *text, gpointer data) {
   paste_text(data, text);
+}
+static void pasted_objects(GtkClipboard *cb, GtkSelectionData *data,
+                           gpointer user) {
+  gint len = gtk_selection_data_get_length(data);
+  const guchar *bytes = gtk_selection_data_get_data(data);
+  if (len > 0 && len <= 4 * 1024 * 1024 &&
+      g_utf8_validate((const char *)bytes, len, NULL)) {
+    char *text = g_strndup((const char *)bytes, len);
+    paste_text(user, text);
+    g_free(text);
+  } else
+    gtk_clipboard_request_text(cb, pasted, user);
+}
+static void paste_selection(App *a) {
+  gtk_clipboard_request_contents(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                 gdk_atom_intern_static_string(SHAPE_MIME),
+                                 pasted_objects, a);
 }
 static void group_selection(App *a, gboolean ungroup) {
   if (!g_hash_table_size(a->selection))
@@ -1316,8 +1396,7 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
       copy_selection(a, TRUE);
       return TRUE;
     case GDK_KEY_v:
-      gtk_clipboard_request_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                                 pasted, a);
+      paste_selection(a);
       return TRUE;
     case GDK_KEY_a:
       g_hash_table_remove_all(a->selection);
@@ -1327,8 +1406,7 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
       return TRUE;
     case GDK_KEY_d:
       copy_selection(a, FALSE);
-      gtk_clipboard_request_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                                 pasted, a);
+      paste_selection(a);
       return TRUE;
     case GDK_KEY_g:
       group_selection(a, shift);
@@ -1926,8 +2004,9 @@ static void typography_dialog(App *a) {
                                   gtk_entry_get_text(GTK_ENTRY(font)));
     json_object_set_string_member(co, "text_color",
                                   gtk_entry_get_text(GTK_ENTRY(color)));
-    json_object_set_string_member(co, "fill",
-                                  gtk_entry_get_text(GTK_ENTRY(fill)));
+    if (strcmp(gtk_entry_get_text(GTK_ENTRY(fill)), s->fill))
+      json_object_set_string_member(co, "fill",
+                                    gtk_entry_get_text(GTK_ENTRY(fill)));
     json_object_set_boolean_member(
         co, "bold",
         !strcmp(gtk_combo_box_get_active_id(GTK_COMBO_BOX(weight)), "bold"));
@@ -1958,6 +2037,168 @@ static void typography_dialog(App *a) {
   g_hash_table_remove_all(a->locked);
   app_refresh(a);
 }
+static void original_icon(GtkButton *button, gpointer entry) {
+  gtk_entry_set_text(GTK_ENTRY(entry), "original");
+}
+static gboolean gradient_eligible(Shape *s) {
+  return strcmp(s->type, "vector") && strcmp(s->type, "text") &&
+         strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
+         strcmp(s->type, "pen");
+}
+static void visual_dialog(App *a) {
+  if (!g_hash_table_size(a->selection) || a->dragging)
+    return;
+  Shape *s = NULL;
+  GHashTableIter it;
+  gpointer id;
+  g_hash_table_iter_init(&it, a->selection);
+  while (g_hash_table_iter_next(&it, &id, NULL)) {
+    if (!s)
+      s = doc_find(a->doc, id);
+    g_hash_table_add(a->locked, g_strdup(id));
+  }
+  if (!s) {
+    g_hash_table_remove_all(a->locked);
+    return;
+  }
+  JsonNode *initial = shape_json(s);
+  JsonObject *io = json_node_get_object(initial);
+  GtkWidget *dialog = gtk_dialog_new_with_buttons(
+      "Shape and paint", GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Cancel",
+      GTK_RESPONSE_CANCEL, "Apply", GTK_RESPONSE_OK, NULL);
+  GtkWidget *grid = gtk_grid_new();
+  gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
+  gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+  gtk_container_set_border_width(GTK_CONTAINER(grid), 16);
+  GtkWidget *radius = number_option(
+      grid, 0, "Corner radius (rectangles)",
+      visual_radius(s->visual, !strcmp(s->type, "rounded") ? 16 : 0), 0, 10000,
+      1);
+  GtkWidget *alpha =
+      number_option(grid, 1, "Fill opacity", s->fill_opacity, 0, 1, .05);
+  GtkWidget *outline = number_option(
+      grid, 2, "Outline opacity", visual_stroke_opacity(s->visual), 0, 1, .05);
+  GtkWidget *icon = text_option(grid, 3, "Icon color / original",
+                                jstr(io, "icon_color", "original"));
+  GtkWidget *reset = gtk_button_new_with_label("Original icon colors");
+  gtk_grid_attach(GTK_GRID(grid), reset, 1, 4, 1, 1);
+  g_signal_connect(reset, "clicked", G_CALLBACK(original_icon), icon);
+  GtkWidget *enabled =
+      gtk_check_button_new_with_label("Linear gradient (filled shapes)");
+  gtk_grid_attach(GTK_GRID(grid), enabled, 0, 5, 2, 1);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(enabled),
+                               visual_has_gradient(s->visual));
+  JsonObject *gradient =
+      json_object_has_member(io, "fill_gradient")
+          ? json_object_get_object_member(io, "fill_gradient")
+          : NULL;
+  JsonArray *stops =
+      gradient ? json_object_get_array_member(gradient, "stops") : NULL;
+  GtkWidget *angle = number_option(
+      grid, 6, "Gradient angle (degrees)",
+      gradient ? jnum(gradient, "angle", 180) : 180, -360000, 360000, 1);
+  GtkWidget *count =
+      number_option(grid, 7, "Number of stops",
+                    stops ? json_array_get_length(stops) : 2, 2, 8, 1);
+  GtkWidget *colors[8], *positions[8];
+  for (int k = 0; k < 8; k++) {
+    JsonObject *stop = stops && k < (int)json_array_get_length(stops)
+                           ? json_array_get_object_element(stops, k)
+                           : NULL;
+    char *label = g_strdup_printf("Stop %d · color / alpha", k + 1);
+    colors[k] = text_option(grid, 8 + 2 * k, label,
+                            stop ? jstr(stop, "color", "#ffffff")
+                            : k  ? "#000000"
+                                 : "#ffffff");
+    g_free(label);
+    positions[k] = number_option(grid, 9 + 2 * k, "Position (%)",
+                                 stop ? 100 * jnum(stop, "offset", 0)
+                                 : k  ? 100
+                                      : 0,
+                                 0, 100, 1);
+  }
+  gtk_widget_set_name(radius, "visual-radius");
+  gtk_widget_set_name(enabled, "visual-gradient");
+  gtk_widget_set_name(icon, "visual-icon-color");
+  gtk_widget_set_name(count, "visual-stop-count");
+  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+  gtk_container_add(GTK_CONTAINER(scroll), grid);
+  gtk_widget_set_size_request(scroll, 440, 460);
+  box_add(gtk_dialog_get_content_area(GTK_DIALOG(dialog)), scroll, TRUE);
+  gtk_widget_show_all(dialog);
+  while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+    gboolean use = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(enabled)),
+             valid = TRUE;
+    JsonNode *gn = json_object_node();
+    JsonObject *go = json_node_get_object(gn);
+    JsonArray *sa = json_array_new();
+    json_object_set_double_member(
+        go, "angle", gtk_spin_button_get_value(GTK_SPIN_BUTTON(angle)));
+    json_object_set_array_member(go, "stops", sa);
+    double previous = -1;
+    int total = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(count));
+    for (int k = 0; k < total; k++) {
+      const char *text = gtk_entry_get_text(GTK_ENTRY(colors[k]));
+      VisualColor color;
+      double offset =
+          gtk_spin_button_get_value(GTK_SPIN_BUTTON(positions[k])) / 100;
+      if (!visual_color_parse(text, &color) || offset < previous)
+        valid = FALSE;
+      previous = offset;
+      JsonObject *stop = json_object_new();
+      json_object_set_string_member(stop, "color", text);
+      json_object_set_double_member(stop, "offset", offset);
+      json_array_add_object_element(sa, stop);
+    }
+    const char *color = gtk_entry_get_text(GTK_ENTRY(icon));
+    VisualColor parsed;
+    if (strcmp(color, "original") && !visual_color_parse(color, &parsed))
+      valid = FALSE;
+    if (!valid && (use || strcmp(color, "original"))) {
+      json_node_free(gn);
+      error_dialog(a, "Use valid colors and increasing gradient positions.");
+      continue;
+    }
+    JsonArray *cmds = commands_new();
+    g_hash_table_iter_init(&it, a->selection);
+    while (g_hash_table_iter_next(&it, &id, NULL)) {
+      Shape *shape = doc_find(a->doc, id);
+      if (!shape)
+        continue;
+      JsonNode *n = json_object_node();
+      JsonObject *o = json_node_get_object(n), *changes = json_object_new();
+      json_object_set_string_member(o, "op", "update");
+      json_object_set_string_member(o, "id", id);
+      json_object_set_object_member(o, "changes", changes);
+      json_object_set_double_member(
+          changes, "fill_opacity",
+          gtk_spin_button_get_value(GTK_SPIN_BUTTON(alpha)));
+      json_object_set_double_member(
+          changes, "stroke_opacity",
+          gtk_spin_button_get_value(GTK_SPIN_BUTTON(outline)));
+      if (!strcmp(shape->type, "rectangle") || !strcmp(shape->type, "rounded"))
+        json_object_set_double_member(
+            changes, "corner_radius",
+            gtk_spin_button_get_value(GTK_SPIN_BUTTON(radius)));
+      if (!strcmp(shape->type, "vector"))
+        json_object_set_string_member(changes, "icon_color", color);
+      if (gradient_eligible(shape)) {
+        if (use)
+          json_object_set_member(changes, "fill_gradient", json_node_copy(gn));
+        else
+          json_object_set_null_member(changes, "fill_gradient");
+      }
+      commands_add(cmds, n);
+    }
+    json_node_free(gn);
+    commit(a, cmds);
+    break;
+  }
+  json_node_free(initial);
+  gtk_widget_destroy(dialog);
+  g_hash_table_remove_all(a->locked);
+  app_refresh(a);
+}
 static void history_dialog(App *a) {
   GtkWidget *d = gtk_dialog_new_with_buttons(
       "Shared history", GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Close",
@@ -1978,7 +2219,8 @@ static void history_dialog(App *a) {
                              "–%" G_GUINT64_FORMAT "  (%zu bytes)\n",
                              stamp, k ? "redo" : "undo", h->actor,
                              h->revision_before, h->revision_after, h->bytes);
-      if(h->html_before||h->html_after)g_string_append(text,"    HTML source / page state changed\n");
+      if (h->html_before || h->html_after)
+        g_string_append(text, "    HTML source / page state changed\n");
       g_free(stamp);
     }
   gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
@@ -1995,22 +2237,40 @@ static void history_dialog(App *a) {
 static void action(App *a, const char *name) {
   if (a->popover)
     gtk_widget_hide(a->popover);
-  if (!strcmp(name,"html-select") || !strcmp(name,"html-detach")) {
-    HtmlPage *page=selected_html(a);if(!page||a->dragging||g_hash_table_size(a->locked))return;
-    if(a->html_status)gtk_popover_popdown(gtk_menu_button_get_popover(GTK_MENU_BUTTON(a->html_status)));
-    if(!strcmp(name,"html-select")) {
-      g_hash_table_remove_all(a->selection);GHashTableIter it;gpointer id;g_hash_table_iter_init(&it,page->members);
-      while(g_hash_table_iter_next(&it,&id,NULL))if(doc_find(a->doc,id))selection_add(a,id);
+  if (!strcmp(name, "html-select") || !strcmp(name, "html-detach")) {
+    HtmlPage *page = selected_html(a);
+    if (!page || a->dragging || g_hash_table_size(a->locked))
+      return;
+    if (a->html_status)
+      gtk_popover_popdown(
+          gtk_menu_button_get_popover(GTK_MENU_BUTTON(a->html_status)));
+    if (!strcmp(name, "html-select")) {
+      g_hash_table_remove_all(a->selection);
+      GHashTableIter it;
+      gpointer id;
+      g_hash_table_iter_init(&it, page->members);
+      while (g_hash_table_iter_next(&it, &id, NULL))
+        if (doc_find(a->doc, id))
+          selection_add(a, id);
       app_refresh(a);
     } else {
-      GError *e=NULL;char *id=g_strdup(page->id);
-      if(doc_apply_html(a->doc,id,NULL,NULL,"human",FALSE,&e))app_changed(a,"human");else report_error(a,e);
-      g_free(id);app_schedule_cleanup(a);
+      GError *e = NULL;
+      char *id = g_strdup(page->id);
+      if (doc_apply_html(a->doc, id, NULL, NULL, "human", FALSE, &e))
+        app_changed(a, "human");
+      else
+        report_error(a, e);
+      g_free(id);
+      app_schedule_cleanup(a);
     }
     return;
   }
   if (!strcmp(name, "toggle-toolbar")) {
     toggle_toolbar(a);
+    return;
+  }
+  if (!strcmp(name, "visual")) {
+    visual_dialog(a);
     return;
   }
   if (!strcmp(name, "typography")) {
@@ -2372,6 +2632,10 @@ static GtkWidget *appearance(App *a) {
   box_add(box,
           button(a, "Text and fill…", "typography",
                  "Typography, label color, padding, and opacity"),
+          FALSE);
+  box_add(box,
+          button(a, "Shape and paint…", "visual",
+                 "Corner radius, gradients, opacity, and icon colors"),
           FALSE);
   box_add(box, label_new("Changes apply to selected shapes.", "muted"), FALSE);
   return box;
@@ -2772,17 +3036,22 @@ static int app_run_full(int argc, char **argv, const char *path,
   a.status = label_new("", NULL);
   gtk_label_set_ellipsize(GTK_LABEL(a.status), PANGO_ELLIPSIZE_END);
   box_add(bar, a.status, TRUE);
-  a.html_status=gtk_menu_button_new();
-  gtk_button_set_label(GTK_BUTTON(a.html_status),"HTML page");
-  gtk_widget_set_no_show_all(a.html_status,TRUE);
-  GtkWidget *html_popover=gtk_popover_new(a.html_status), *html_actions=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
-  gtk_container_set_border_width(GTK_CONTAINER(html_actions),12);
-  box_add(html_actions,label_new("Canvas revisions pause HTML replacement.","muted"),FALSE);
-  box_add(html_actions,button(&a,"Select page","html-select",NULL),FALSE);
-  box_add(html_actions,button(&a,"Keep shapes, detach HTML","html-detach",NULL),FALSE);
-  gtk_container_add(GTK_CONTAINER(html_popover),html_actions);gtk_widget_show_all(html_actions);
-  gtk_menu_button_set_popover(GTK_MENU_BUTTON(a.html_status),html_popover);
-  box_add(bar,a.html_status,FALSE);
+  a.html_status = gtk_menu_button_new();
+  gtk_button_set_label(GTK_BUTTON(a.html_status), "HTML page");
+  gtk_widget_set_no_show_all(a.html_status, TRUE);
+  GtkWidget *html_popover = gtk_popover_new(a.html_status),
+            *html_actions = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+  gtk_container_set_border_width(GTK_CONTAINER(html_actions), 12);
+  box_add(html_actions,
+          label_new("Canvas revisions pause HTML replacement.", "muted"),
+          FALSE);
+  box_add(html_actions, button(&a, "Select page", "html-select", NULL), FALSE);
+  box_add(html_actions,
+          button(&a, "Keep shapes, detach HTML", "html-detach", NULL), FALSE);
+  gtk_container_add(GTK_CONTAINER(html_popover), html_actions);
+  gtk_widget_show_all(html_actions);
+  gtk_menu_button_set_popover(GTK_MENU_BUTTON(a.html_status), html_popover);
+  box_add(bar, a.html_status, FALSE);
   box_add(bar, button(&a, "−", "out", "Zoom out"), FALSE);
   a.zoom_label = gtk_label_new("100%");
   gtk_widget_set_size_request(a.zoom_label, 55, -1);

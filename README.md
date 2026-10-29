@@ -2,7 +2,8 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
-Version 0.4 adds agent-authored HTML/CSS pages while keeping the native canvas
+Version 0.5 adds native gradients, custom corners, alpha backgrounds and editable
+SVG icons to agent-authored HTML/CSS pages while keeping the native canvas
 and event-driven architecture. GTK, Cairo, Pango, GLib/GIO, JSON-GLib, libxml2 and
 the C build tools were already installed on this machine. Nothing is downloaded
 by the build; only the short-lived HTML compiler directly links libxml2.
@@ -38,9 +39,9 @@ Agents can also use `compose_html` to turn a supported HTML/CSS document into
 editable native objects. Source stays with the drawing; canvas revisions pause
 HTML replacement so an agent cannot silently overwrite them. There is no browser,
 JavaScript, code editor or background file watcher. See [HTML.md](HTML.md) for the
-supported `native-1` profile, examples, limits and CLI fallback. The small compiler
+supported `native-2` profile (with preserved `native-1` pages), examples, limits and CLI fallback. The small compiler
 at `~/.local/libexec/sidesketch-html` runs only during a composition request.
-The [0.4 validation](VALIDATION.md) and [raw results](html-results.json) include
+The [0.5 validation](VALIDATION.md) and [raw results](visual-results.json) include
 matched native/HTML runs at 10k and experimental 20k objects.
 
 The portable [SideSketch skill](skills/sidesketch/SKILL.md) teaches agents to open
@@ -269,3 +270,5 @@ geometry or document layout. See [validation](VALIDATION.md) and the
 
 This release focuses on local drawing and collaboration. It has no cloud
 accounts, image embedding, rotation tools, advanced layer editor, or plugin runtime.
+
+Third-party source adaptations and notices: [THIRD_PARTY.md](THIRD_PARTY.md).

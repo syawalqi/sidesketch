@@ -9,7 +9,7 @@ struct NativeHtmlJob {
   char *input, *output, *diagnostic, *page_id, *document;
   guint64 generation, revision;
   double x, y, width, dpi;
-  guint timeout;
+  guint timeout, profile;
   gboolean timed_out;
 };
 static void html_job_cancel(NativeHtmlJob *j) {
@@ -280,7 +280,11 @@ static void html_done(GObject *object, GAsyncResult *res, gpointer data) {
     JsonNode *on = json_object_has_member(o, "objects")
                        ? json_object_get_member(o, "objects")
                        : NULL;
-    if (!on || !JSON_NODE_HOLDS_ARRAY(on)) {
+    if (strcmp(jstr(o, "profile", ""),
+               j->profile == 2 ? "native-2" : "native-1")) {
+      fail(&error, "HTML compiler returned the wrong profile");
+      ok = FALSE;
+    } else if (!on || !JSON_NODE_HOLDS_ARRAY(on)) {
       fail(&error, "HTML compiler omitted objects");
       ok = FALSE;
     } else {
@@ -298,6 +302,8 @@ static void html_done(GObject *object, GAsyncResult *res, gpointer data) {
                              &error);
       if (ok && !page)
         ok = FALSE;
+      if (page)
+        page->profile = j->profile;
       guint64 before = a->doc->rev;
       gboolean dry = jbool(args, "dry_run", FALSE);
       if (ok)
@@ -381,6 +387,12 @@ static gboolean html_start(Client *c, JsonNode *request, JsonNode **immediate,
   }
   HtmlPage *old =
       a->doc->html_pages ? g_hash_table_lookup(a->doc->html_pages, id) : NULL;
+  guint profile =
+      !strcmp(jstr(args, "profile",
+                   old && old->profile == 1 ? "native-1" : "native-2"),
+              "native-2")
+          ? 2
+          : 1;
   if (old && old->paused && !jbool(args, "resume", FALSE)) {
     g_free(id);
     fail(error, "CONFLICT: HTML page is paused after native revisions. Inspect "
@@ -407,8 +419,8 @@ static gboolean html_start(Client *c, JsonNode *request, JsonNode **immediate,
       PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default()));
   if (dpi <= 0)
     dpi = 96;
-  if (old && !old->paused && x == old->x && y == old->y &&
-      width == old->width && dpi == old->dpi &&
+  if (old && old->profile == profile && !old->paused && x == old->x &&
+      y == old->y && width == old->width && dpi == old->dpi &&
       !strcmp(html_page_source(old), jstr(args, "html", ""))) {
     *immediate = html_feedback(c, args, old, FALSE, FALSE,
                                jbool(args, "dry_run", FALSE), error);
@@ -445,8 +457,11 @@ static gboolean html_start(Client *c, JsonNode *request, JsonNode **immediate,
   j->y = y;
   j->width = width;
   j->dpi = dpi;
+  j->profile = profile;
   JsonNode *job = json_object_node();
   JsonObject *o = json_node_get_object(job);
+  json_object_set_string_member(o, "profile",
+                                profile == 2 ? "native-2" : "native-1");
   json_object_set_string_member(o, "source", jstr(args, "html", ""));
   json_object_set_string_member(o, "page_id", id);
   json_object_set_double_member(o, "x", x);

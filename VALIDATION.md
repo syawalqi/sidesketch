@@ -1,4 +1,113 @@
-# Validation — 2026-10-29: SideSketch 0.4.0
+# Validation — 2026-10-30: SideSketch 0.5.0
+
+The native-2 upgrade adds uniform corners/pills, ellipse backgrounds, alpha
+backgrounds, linear gradients and single-object SVG icons. Existing native-1
+pages retain their profile unless explicitly upgraded. Source and native edits
+still pause/resume/undo together. Appearance controls, CLI/MCP schemas, format 4,
+and rich clipboard data use the same immutable geometry and Cairo paint path.
+No browser, persistent importer DOM, second raster cache, or new service is added.
+
+All raw measurements, binary/source hashes, failed attempts, and gate results are
+in [visual-results.json](visual-results.json). Source provenance and installed
+notices are in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Correctness and compatibility
+
+- `make check`: 46 core, 9 visual/SVG, 21 integration, 13 MCP, 21 HTML,
+  3 fixture tests, and native UI interactions passed. UI also passed at 2× scale
+  and with the toolbar initially hidden.
+- Address, undefined-behavior and float-cast-overflow sanitizer suites passed.
+  Leak checking passed for core/model/visual and compiler tests. GTK suites
+  disable leak reporting for toolkit globals; they still run the sanitizers.
+- Tests cover transparent gradient pixels/hard transitions, normalization,
+  analytic arc references, SVG commands/transforms/bounds/hit tests, asymmetric
+  connectors, recoloring/restoration, oversized/unsupported input rejection,
+  storage/undo, profile migration, rich clipboard remapping, pause/resume, and exports.
+- An actual frozen 0.4 editor was tested against the final normal and sanitized
+  helper. Old requests without a profile retain native-1 and reject new syntax
+  atomically. Modern editors always pass a profile. This default compatibility
+  adjustment followed the RAM runs; explicit native-2 outputs were compared
+  between the measured and final helpers and were identical for three fixtures.
+- The ORBIT showcase was authored through `compose_html`, visibly opened,
+  reviewed as a native export, checked across all 75 objects with zero warnings,
+  and saved with its native-2 source unpaused. It contains 14 vector objects.
+  Reusable source: [examples/native2-showcase.html](examples/native2-showcase.html).
+
+Installed 0.5.0 was checked separately: six installed-helper/editor tests passed,
+including vector recolor/save/reopen/exports and profile migration. The installed
+editor is 316,176 bytes and the helper 77,480 bytes (stripped); the public catalog
+has 16 tools. Installed third-party notices and example files match the source.
+
+## Resource and navigation study
+
+Benchmarks use private copies of the 7,616-object snapshot, exact 10,000 objects,
+and an experimental 20,000-object build. The production limit stays 10,000.
+The feature page contains 393 objects, including 90 gradient pills and 30 SVG
+icons; the real-snapshot case therefore totals 8,009 objects. The 10k/20k feature
+cases retain those exact final counts. Three RAM repetitions per case/variant
+were followed by one confirmation repetition per final-build case/variant.
+Variants include plain controls, native features, and equivalent HTML-owned features.
+The real source snapshot and protected Capstone drawing were unchanged.
+
+| Scene with feature page | Native features: observed peak MB | HTML: observed peak MB | HTML: conservative bound MB |
+|---|---:|---:|---:|
+| 8,009 | 188.9 | 192.2 | 251.2 |
+| 10,000 | 199.3 | 202.4 | 265.2 |
+| 20,000 | 243.1 | 246.0 | 333.3 |
+
+RSS sums shared mappings across editor/helper/CLI/MCP processes and can double
+count shared pages. Observed peaks are sampled simultaneous totals. Conservative
+bounds also include high-water-mark sums to cover short-lived processes missed
+between samples; they are upper bounds, not observed concurrent usage. MB is
+decimal here. These are measured workloads, not universal worst-case ceilings.
+There is no total-process 250 MB cap.
+
+- Final unused-feature idle overhead: 0.125 MiB RSS and
+  0.030 MiB PSS; both pass the 1 MiB gate.
+- After removing features and evicting history, the largest positive retained
+  difference from the plain control was 0.809 MiB; all cases pass 2 MiB.
+- 36 final-build/0.4 navigation runs cover three repetitions per unchanged scene
+  at zoom 0.1 and 1. Each runs half/fullscreen pan, rapid zoom, paused zoom,
+  repeated fullscreen pan, group dragging and edits/undo/redo. Nine additional
+  final-build runs exercise the feature-rich page, separately from the unchanged
+  scene regression comparison.
+- Every unchanged-scene pan p95 gate passes. Worst median frame ratio:
+  1.000540×; worst median presentation ratio: 1.004195×
+  (both below 1.10×). Pan frame p95 remains approximately 16.67 ms.
+- Maximum sampled raster allocation: 4.791 MiB; all runs pass 32 MiB.
+- Every completed stage and maximum gap is retained. Editing/undo at experimental
+  20k can still cause pauses around 280 ms in both old and new versions; this
+  release does not promise that every operation stays within one frame.
+- One initial RAM cleanup attempt omitted required object revisions. The editor
+  correctly rejected it. That failed harness attempt is retained, the request
+  was fixed, and all cases were rerun. No failed observations were deleted.
+
+## Reproduce
+
+Build normal and stress/navigation/resource test targets before running the
+studies. Preserve a 0.4 binary set in `build/visual-before` for the paired study.
+Run the studies serially on the same display; concurrent UI workloads distort
+timing. The scripts only edit temporary drawings.
+
+```sh
+python3 tests/html_resources.py DRAWING --output build/visual-resources.json \
+  --baseline-binary build/visual-before/sidesketch \
+  --source tests/fixtures/html/native2-heavy.html \
+  --cases real 10000 20000 --variants plain native html \
+  --release-features --cycles 10 --runs 3
+python3 tests/visual_navigation.py DRAWING --output build/visual-navigation.json
+python3 tests/visual_rich_navigation.py build/visual-resources.json \
+  --output build/visual-rich-navigation.json
+python3 tests/helper_compat.py --baseline build/visual-before/sidesketch
+```
+
+The SideSketch skill reference was updated and its validator passed. New effects
+remain a bounded native subset: no browser runtime, SVG filters/masks/clipping,
+path-point editor, or arbitrary website compatibility. HTML export remains separate.
+
+---
+
+## Retained 0.4.0 validation
 
 This release adds agent-authored [native-1 HTML/CSS](HTML.md). A bounded,
 short-lived native compiler produces ordinary editable shapes; it exits before

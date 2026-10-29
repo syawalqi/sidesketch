@@ -163,6 +163,8 @@ void shape_free(Shape *s) {
     return;
   g_clear_pointer(&s->encoded, g_bytes_unref);
   g_clear_pointer(&s->encoded_source, g_bytes_unref);
+  visual_unref(s->visual);
+  visual_unref(s->encoded_visual);
   g_ref_string_release(s->id);
   g_ref_string_release(s->type);
   g_ref_string_release(s->label);
@@ -214,6 +216,7 @@ JsonNode *shape_json(const Shape *s) {
   STR(from);
   STR(to);
   shape_style(o, s, FALSE);
+  visual_json(s->visual, o);
   NUM(x);
   NUM(y);
   NUM(w);
@@ -283,7 +286,7 @@ Shape *shape_parse(JsonObject *o, GError **error) {
   const char *type = jstr(o, "type", "");
   const char *types[] = {"rectangle", "rounded", "ellipse", "triangle",
                          "diamond",   "hexagon", "line",    "arrow",
-                         "pen",       "text",    NULL};
+                         "pen",       "text",    "vector",  NULL};
   gboolean valid = FALSE;
   for (int i = 0; types[i]; i++)
     if (!strcmp(type, types[i]))
@@ -396,6 +399,28 @@ Shape *shape_parse(JsonObject *o, GError **error) {
       g_array_append_val(s->points, v);
     }
   }
+  GError *visual_error = NULL;
+  s->visual = visual_parse(o, &visual_error);
+  if (visual_error) {
+    g_propagate_error(error, visual_error);
+    goto bad;
+  }
+  if (!strcmp(type, "vector") && !visual_has_vector(s->visual)) {
+    fail(error, "Vector shape requires geometry");
+    goto bad;
+  }
+  if (visual_has_vector(s->visual)) {
+    if (*s->label) {
+      fail(error, "Vector icons use separate text objects for labels");
+      goto bad;
+    }
+    double x, y, w, h;
+    visual_vector_bounds(s->visual, s->x, s->y, s->w, s->h, &x, &y, &w, &h);
+    if (!coord(x) || !coord(y) || !coord(x + w) || !coord(y + h)) {
+      fail(error, "Vector ink exceeds native coordinate limits");
+      goto bad;
+    }
+  }
   return s;
 bad:
   shape_free(s);
@@ -405,6 +430,8 @@ Shape *shape_clone(const Shape *s) {
   Shape *r = g_memdup2(s, sizeof(*s));
   r->encoded = NULL;
   r->encoded_source = NULL;
+  r->encoded_visual = NULL;
+  r->visual = visual_ref(s->visual);
 #define COPY(k) r->k = g_ref_string_acquire(s->k)
   COPY(id);
   COPY(type);
@@ -543,6 +570,8 @@ static gboolean shape_equal(const Shape *a, const Shape *b) {
     return TRUE;
   if (!a || !b)
     return FALSE;
+  if (!visual_equal(a->visual, b->visual))
+    return FALSE;
 #define SAME(k)                                                                \
   if (a->k != b->k)                                                            \
   return FALSE
@@ -617,6 +646,7 @@ static gboolean shape_snapshot(const Shape *s, GByteArray *out) {
   PART(fill_opacity);
   PART(line_height);
   PART(bold);
+  PART(visual);
 #undef PART
 #define PART(k)                                                                \
   if (!snapshot_part(out, &cursor, &remaining, s->k, strlen(s->k) + 1))        \
@@ -647,6 +677,8 @@ GBytes *shape_encoded(Shape *shape) {
   if (!shape->encoded || !shape_snapshot(shape, NULL)) {
     g_clear_pointer(&shape->encoded, g_bytes_unref);
     g_clear_pointer(&shape->encoded_source, g_bytes_unref);
+    visual_unref(shape->encoded_visual);
+    shape->encoded_visual = visual_ref(shape->visual);
     JsonNode *node = shape_json(shape);
     char *text = json_string(node, FALSE);
     shape->encoded = g_bytes_new_take(text, strlen(text));
@@ -710,6 +742,21 @@ char *doc_serialize(Doc *d, GError **error) {
   }
   doc_snapshot_free(snapshot);
   return g_string_free(out, FALSE);
+}
+int doc_required_format(Doc *d) {
+  for (guint i = 0; i < d->shapes->len; i++)
+    if (((Shape *)d->shapes->pdata[i])->visual)
+      return 4;
+  if (d->html_pages) {
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, d->html_pages);
+    while (g_hash_table_iter_next(&it, NULL, &value))
+      if (((HtmlPage *)value)->profile == 2)
+        return 4;
+    return 3;
+  }
+  return 2;
 }
 JsonNode *doc_json(Doc *d) {
   JsonNode *n = json_object_node();
@@ -873,7 +920,7 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   JsonObject *o = json_node_get_object(n);
   JsonNode *on = member(o, "objects");
   if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2 &&
-       jnum(o, "version", 0) != 3) ||
+       jnum(o, "version", 0) != 3 && jnum(o, "version", 0) != 4) ||
       !on || !JSON_NODE_HOLDS_ARRAY(on) ||
       json_array_get_length(json_node_get_array(on)) > LD_MAX_OBJECTS) {
     if (loaded)
@@ -920,7 +967,7 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   g_hash_table_unref(ids);
   GHashTable *pages = NULL;
   JsonNode *page_node = member(o, "html_pages");
-  if ((page_node && jnum(o, "version", 0) != 3) ||
+  if ((page_node && jnum(o, "version", 0) < 3) ||
       !html_pages_parse(page_node, &pages, error)) {
     g_ptr_array_unref(a);
     json_node_free(n);
@@ -951,6 +998,15 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
         }
     }
     g_hash_table_unref(present);
+  }
+  Doc features = {.shapes = a, .html_pages = pages};
+  if (doc_required_format(&features) > jnum(o, "version", 0) &&
+      doc_required_format(&features) >= 3) {
+    g_clear_pointer(&pages, g_hash_table_unref);
+    g_ptr_array_unref(a);
+    json_node_free(n);
+    return fail(error, "Visual features/profile require drawing format 4 (HTML "
+                       "metadata requires 3)");
   }
   if (!doc_lock(d, path, error)) {
     g_clear_pointer(&pages, g_hash_table_unref);
@@ -1176,6 +1232,13 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
     if (!coord(dx) || !coord(dy) || !coord(s->x + dx) || !coord(s->y + dy) ||
         !coord(s->x + s->w + dx) || !coord(s->y + s->h + dy))
       return fail(error, "Invalid movement");
+    if (visual_has_vector(s->visual)) {
+      double x, y, w, h;
+      visual_vector_bounds(s->visual, s->x + dx, s->y + dy, s->w, s->h, &x, &y,
+                           &w, &h);
+      if (!coord(x) || !coord(y) || !coord(x + w) || !coord(y + h))
+        return fail(error, "Vector movement exceeds native ink limits");
+    }
     for (guint i = 0; i < s->points->len; i++) {
       Point p = g_array_index(s->points, Point, i);
       if (!coord(p.x + dx) || !coord(p.y + dy))
@@ -1215,6 +1278,9 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
       json_node_free(n);
       return fail(error, "%s requires changes object", op);
     }
+    if (json_object_has_member(json_node_get_object(ch), "fill") &&
+        !json_object_has_member(json_node_get_object(ch), "fill_gradient"))
+      json_object_remove_member(o, "fill_gradient");
     GList *keys = json_object_get_members(json_node_get_object(ch));
     for (GList *l = keys; l; l = l->next) {
       const char *k = l->data;
@@ -1530,7 +1596,7 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
   measure.shapes = copy->shapes;
   measure.rev = d->rev + 1;
   measure.html_pages = copy->html_pages;
-  measure.format = copy->html_pages ? 3 : 2;
+  measure.format = doc_required_format(copy);
   DocSnapshot *serialized = doc_snapshot(&measure, error);
   if (!serialized) {
     g_clear_pointer(&html_before, g_hash_table_unref);
@@ -1601,7 +1667,7 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
   doc_free(copy);
   doc_reindex(d);
   d->rev++;
-  d->format = d->html_pages ? 3 : 2;
+  d->format = doc_required_format(d);
   d->change_revision = d->rev;
   d->last_change = h;
   d->last_reverse = FALSE;
@@ -1668,7 +1734,7 @@ gboolean doc_undo(Doc *d, gboolean redo, GError **error) {
   d->change_revision = d->rev;
   d->last_change = h;
   d->last_reverse = !redo;
-  d->format = d->html_pages ? 3 : 2;
+  d->format = doc_required_format(d);
   d->rev++;
   d->change_revision = d->rev;
   d->dirty = TRUE;
@@ -1697,6 +1763,14 @@ void doc_bounds(Doc *d, double *x, double *y, double *w, double *h) {
       st = MIN(st, ty);
       sr = MAX(sr, tx + tw);
       sb = MAX(sb, ty + th);
+    }
+    if (visual_has_vector(s->visual)) {
+      double x, y, w, h;
+      visual_vector_bounds(s->visual, s->x, s->y, s->w, s->h, &x, &y, &w, &h);
+      sl = MIN(sl, x);
+      st = MIN(st, y);
+      sr = MAX(sr, x + w);
+      sb = MAX(sb, y + h);
     }
     for (guint k = 0; k < s->points->len; k++) {
       Point p = g_array_index(s->points, Point, k);

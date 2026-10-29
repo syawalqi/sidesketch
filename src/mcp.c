@@ -29,7 +29,7 @@ static const char *instructions =
     "create_canvas, then inspect_canvas. "
     "Copy the returned canvas reference into calls; revision conflicts require "
     "a fresh inspection. "
-    "Use compose_html for saved native-1 HTML/CSS pages, inspect_html to read source, and detach_html to keep shapes without source. Canvas edits pause HTML replacement; preserve human revisions with native edits unless explicitly resuming. "
+    "Use compose_html for saved native-2 HTML/CSS pages (existing native-1 pages retain their profile), inspect_html to read source, and detach_html to keep shapes without source. Canvas edits pause HTML replacement; preserve human revisions with native edits unless explicitly resuming. "
     "Use compose for primitives or button/input/card recipes, arrange for "
     "layout, and style for shared styles. "
     "Recipe members share parent=id: target {group:id} to move a whole recipe. "

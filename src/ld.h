@@ -1,10 +1,11 @@
 #pragma once
+#include "visual.h"
 #include <gio/gunixsocketaddress.h>
 #include <gtk/gtk.h>
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.4.0"
+#define LD_VERSION "0.5.0"
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"
@@ -24,6 +25,7 @@ typedef struct HtmlPage {
   GHashTable *members; /* immutable native ID -> source element key */
   double x, y, width, height, dpi;
   gboolean paused;
+  guint profile;
 } HtmlPage;
 typedef struct {
   double x, y;
@@ -39,6 +41,7 @@ typedef struct Shape {
   gboolean bold;
   GBytes *encoded;
   GBytes *encoded_source;
+  Visual *visual, *encoded_visual;
 } Shape;
 typedef struct {
   GPtrArray *parts; /* immutable GBytes, safe to hand to a save worker */
@@ -150,6 +153,7 @@ GPtrArray *doc_group(Doc *d, const char *id);
 char *doc_serialize(Doc *d, GError **error);
 gboolean doc_write_snapshot(const char *path, const char *data, GError **error);
 JsonNode *doc_json(Doc *d);
+int doc_required_format(Doc *d);
 gboolean doc_load(Doc *d, const char *path, GError **error);
 gboolean doc_save(Doc *d, GError **error);
 gboolean doc_lock(Doc *d, const char *path, GError **error);

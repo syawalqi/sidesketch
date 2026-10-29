@@ -1,4 +1,4 @@
-# HTML/CSS authoring in SideSketch 0.4
+# HTML/CSS authoring in SideSketch 0.5
 
 Use this path when HTML/CSS is requested or helps assemble a composed UI. Establish
 a visible native canvas using the main skill first. Check the editor version and
@@ -6,11 +6,11 @@ tools: `compose_html`, `inspect_html`, `detach_html`. Older live editors/adapter
 need an upgrade; the new CLI helpers `bridge compose-html`, `inspect-html`, and
 `detach-html` accept the same JSON arguments if MCP discovery is stale.
 See [connection.md](connection.md) when an old adapter cannot launch a window or
-its catalog lacks HTML tools. Confirm the visible editor reports 0.4+ before
-composing; opening the installed app does not refresh an adapter's catalog.
+its catalog lacks HTML tools. Confirm the visible editor reports 0.4+ for native-1 or 0.5+ for
+native-2 before composing; opening the installed app does not refresh an adapter's catalog.
 
 Read `~/.local/share/doc/sidesketch/HTML.md` (or `HTML.md` in the project checkout)
-for the exact `native-1` profile and example.
+for the exact `native-2` profile (or preserved `native-1` on older pages) and example.
 This profile supports static forms/dashboard layouts with block/flex flow, simple
 selectors, explicit colors, native typography and rounded controls. Do not submit
 browser frameworks, Grid, scripts, external assets or unsupported CSS and assume
@@ -47,3 +47,37 @@ native edits pause it, preserve them with ordinary targeted edits or finish the
 review without changes; never resume solely to clean up warnings. Respect BUSY
 while the user navigates. A scoped preview can be reviewed without reframing
 their viewport.
+
+
+With a 0.5 editor, new pages default to `native-2`: uniform pixel corner radii,
+pills, `border-radius:50%` ellipses, alpha backgrounds, 2–8 stop linear gradients,
+and inline SVG icons. Use them deliberately: restrained gradients, consistent
+radii and readable solid text. Example icon:
+
+```html
+<svg id="check" viewBox="0 0 24 24" width="24" height="24" style="color:#2563eb">
+  <path d="M5 12l4 4 10-10" fill="none" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+```
+
+Each SVG is one editable vector object, rather than many tiny diagram shapes.
+Supported SVG includes basic shapes, groups, standard path commands, solid paints
+and affine matrix/translate/scale/rotate transforms. SVG child CSS, external assets,
+filters, masks, clipping and text are unsupported. Keep icons within 128 paths,
+4,096 normalized commands and 64 KiB; the whole action still has its existing caps.
+Use `style` with `icon_color` for a single-color override and `"original"` to restore
+part colors. `fill_gradient`/`corner_radius` are native style fields; a plain fill
+change removes an old gradient. Appearance → Shape and paint exposes these controls.
+
+Inspect the saved page's profile before updating. Omission preserves `native-1` on
+an existing page; only explicitly pass `profile:"native-2"` when an upgrade is
+intended. Reconcile paused native revisions before any resume. New features use
+format 4 and require a 0.5 reader. Do not describe arbitrary HTML as supported;
+these additions remain native geometry with the original layout subset.
+
+Every direct child of a flex row needs an explicit width or `flex:1`, including
+text blocks. Put icons and text in separate children of a row container; SVG
+inside a text block/button is unsupported rich inline content. Allow room for
+Pango line boxes in fixed heights, especially multiline headings. Prefer auto
+height while drafting, then inspect the native text facts before tightening it.

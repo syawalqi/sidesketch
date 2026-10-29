@@ -534,7 +534,13 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
     json_object_set_int_member(r, "max_history_bytes", LD_MAX_HISTORY);
     json_object_set_int_member(r, "max_batch_commands", 1000);
     json_object_set_int_member(r, "max_objects", LD_MAX_OBJECTS);
-    json_object_set_string_member(r, "html_profile", "native-1");
+    json_object_set_string_member(r, "html_profile", "native-2");
+    json_object_set_member(r, "html_profiles",
+                           json_parse("[\"native-1\",\"native-2\"]", NULL));
+    json_object_set_int_member(r, "max_vector_paths", VISUAL_MAX_PATHS);
+    json_object_set_int_member(r, "max_vector_commands", VISUAL_MAX_COMMANDS);
+    json_object_set_int_member(r, "max_vector_bytes", VISUAL_MAX_BYTES);
+    json_object_set_int_member(r, "max_gradient_stops", 8);
     json_object_set_int_member(r, "max_html_source_bytes", LD_MAX_HTML_SOURCE);
     json_object_set_int_member(r, "max_html_total_bytes", LD_MAX_HTML_TOTAL);
     json_object_set_int_member(r, "max_html_pages", 32);

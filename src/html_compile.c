@@ -1,5 +1,6 @@
 /* native-1: bounded, one-shot HTML/CSS to editable native objects. No GTK or
  * network initialization. The editor supplies its logical font-map DPI. */
+#include "svg.h"
 #include "text.h"
 #include <json-glib/json-glib.h>
 #include <libxml/HTMLparser.h>
@@ -19,12 +20,15 @@ typedef struct {
   double w, h, pad, margin, gap, font, line_height, border;
   gboolean percent, row, flex, hidden, bold, grow;
   const char *fill, *color, *stroke, *family, *align, *items, *justify;
-  int radius;
+  double radius, opacity;
+  gboolean ellipse;
+  JsonNode *gradient;
 } Style;
 typedef struct Box {
   xmlNode *node;
   Style style;
   char *key, *text;
+  JsonNode *vector;
   GPtrArray *children;
   double x, y, w, h;
 } Box;
@@ -37,9 +41,11 @@ static JsonArray *objects;
 static double dpi;
 static char page_hash[17];
 static guint nodes;
+static gboolean native2;
+static GHashTable *gradients;
 static void die(xmlNode *n, const char *what) {
-  g_printerr("native-1 line %ld <%s>: %s\n", n ? xmlGetLineNo(n) : 1,
-             n ? (char *)n->name : "source", what);
+  g_printerr("%s line %ld <%s>: %s\n", native2 ? "native-2" : "native-1",
+             n ? xmlGetLineNo(n) : 1, n ? (char *)n->name : "source", what);
   exit(2);
 }
 static char *keep(const char *s) {
@@ -135,14 +141,50 @@ static void declaration(xmlNode *n, Style *s, const char *key, const char *v) {
       die(n, "color requires #RRGGBB");
     s->color = atom(v);
   } else if (!strcmp(key, "background") || !strcmp(key, "background-color")) {
-    if (!rgb(v) && strcmp(v, "none") && strcmp(v, "transparent"))
-      die(n, "background requires #RRGGBB or transparent");
-    s->fill = rgb(v) ? atom(v) : "none";
+    if (native2 && g_str_has_prefix(v, "linear-gradient(")) {
+      if (!gradients)
+        gradients = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+                                          (GDestroyNotify)json_node_free);
+      JsonNode *node = g_hash_table_lookup(gradients, v);
+      if (!node) {
+        GError *e = NULL;
+        node = visual_gradient_css(v, &e);
+        if (!node)
+          die(n, e ? e->message : "Invalid gradient");
+        g_hash_table_insert(gradients, g_strdup(v), node);
+      }
+      s->gradient = node;
+      s->fill = "none";
+      s->opacity = 1;
+    } else if (native2) {
+      VisualColor c;
+      if (!visual_color_parse(v, &c))
+        die(n, "background requires a solid color, transparent, or "
+               "linear-gradient()");
+      char *color = visual_color_string(c);
+      color[7] = 0;
+      s->fill = c.a > 0 ? atom(color) : "none";
+      s->opacity = c.a;
+      s->gradient = NULL;
+      g_free(color);
+    } else {
+      if (!rgb(v) && strcmp(v, "none") && strcmp(v, "transparent"))
+        die(n, "background requires #RRGGBB or transparent");
+      s->fill = rgb(v) ? atom(v) : "none";
+      s->opacity = 1;
+      s->gradient = NULL;
+    }
   } else if (!strcmp(key, "border-radius")) {
-    double r = length(n, v, FALSE);
-    if (r != 0 && r != 16)
-      die(n, "native-1 border-radius supports 0 or 16px");
-    s->radius = r;
+    if (native2 && !strcmp(v, "50%")) {
+      s->ellipse = TRUE;
+      s->radius = 0;
+    } else {
+      double r = length(n, v, FALSE);
+      if (!native2 && r != 0 && r != 16)
+        die(n, "native-1 border-radius supports 0 or 16px");
+      s->ellipse = FALSE;
+      s->radius = r;
+    }
   } else if (!strcmp(key, "border")) {
     if (!strcmp(v, "none") || !strcmp(v, "0"))
       s->border = 0;
@@ -223,6 +265,25 @@ static gboolean matches(xmlNode *n, const char *selector) {
   }
   return !strcmp((char *)n->name, selector);
 }
+static void scan_svg_nodes(xmlNode *n, guint depth) {
+  if (depth > 32)
+    die(n, "DOM depth exceeds 32");
+  for (; n; n = n->next) {
+    if (++nodes > 2048)
+      die(n, "DOM exceeds 2048 nodes");
+    if (n->type == XML_ELEMENT_NODE) {
+      xmlChar *id = xmlGetProp(n, BAD_CAST "id");
+      if (id) {
+        if (!*id || strlen((char *)id) > 128 || g_hash_table_contains(ids, id))
+          die(n, "Duplicate, empty or overlong element id");
+        g_hash_table_add(ids, g_strdup((char *)id));
+        xmlFree(id);
+      }
+    }
+    if (n->children)
+      scan_svg_nodes(n->children, depth + 1);
+  }
+}
 static void scan(xmlNode *n, guint depth) {
   if (depth > 32)
     die(n, "DOM depth exceeds 32");
@@ -233,6 +294,22 @@ static void scan(xmlNode *n, guint depth) {
       die(n, "Entity references are unsupported");
     if (n->type == XML_ELEMENT_NODE) {
       const char *tag = (char *)n->name;
+      if (!strcmp(tag, "svg")) {
+        if (!native2)
+          die(n, "SVG requires native-2");
+        xmlChar *id = xmlGetProp(n, BAD_CAST "id");
+        if (id) {
+          if (!*id || strlen((char *)id) > 128 ||
+              g_hash_table_contains(ids, id))
+            die(n, "Duplicate, empty or overlong element id");
+          g_hash_table_add(ids, g_strdup((char *)id));
+          xmlFree(id);
+        }
+        if (n->children)
+          scan_svg_nodes(n->children, depth + 1);
+        continue;
+      }
+
       char *needle = g_strdup_printf("|%s|", tag);
       gboolean known =
           strstr("|html|head|meta|title|style|body|div|main|section|header|nav|"
@@ -300,6 +377,7 @@ static void scan(xmlNode *n, guint depth) {
                          .family = "Sans",
                          .align = "left",
                          .fill = "none",
+                         .opacity = 1,
                          .stroke = "#111827",
                          .items = "stretch",
                          .justify = "flex-start"};
@@ -322,6 +400,7 @@ static Style style(xmlNode *n, Style parent) {
              .family = parent.family,
              .align = parent.align,
              .fill = "none",
+             .opacity = 1,
              .stroke = "#111827",
              .items = "stretch",
              .justify = "flex-start"};
@@ -386,8 +465,30 @@ static void box_free(Box *b) {
     return;
   g_free(b->key);
   g_free(b->text);
+  if (b->vector)
+    json_node_free(b->vector);
   g_ptr_array_unref(b->children);
   g_free(b);
+}
+static double svg_dimension(xmlNode *n, const char *value) {
+  char *end;
+  double v = g_ascii_strtod(value, &end);
+  if (end == value || !isfinite(v) || v <= 0 || v > 10000 ||
+      (*end && strcmp(end, "px")))
+    die(n, "Invalid SVG dimensions");
+  return v;
+}
+static void svg_styles(xmlNode *node) {
+  for (; node; node = node->next) {
+    if (node->type == XML_ELEMENT_NODE) {
+      for (guint i = 0; i < rules->len; i++)
+        if (matches(node, ((Rule *)rules->pdata[i])->selector))
+          die(node, "SVG child stylesheets are unsupported; use presentation "
+                    "attributes");
+      if (node->children)
+        svg_styles(node->children);
+    }
+  }
 }
 static Box *build(xmlNode *n, Style parent, const char *path) {
   Box *b = g_new0(Box, 1);
@@ -397,6 +498,31 @@ static Box *build(xmlNode *n, Style parent, const char *path) {
   xmlChar *id = xmlGetProp(n, BAD_CAST "id");
   b->key = id ? g_strconcat("#", (char *)id, NULL) : g_strdup(path);
   xmlFree(id);
+  if (!strcmp((char *)n->name, "svg")) {
+    svg_styles(n->children);
+    if (strcmp(b->style.fill, "none") || b->style.gradient || b->style.border ||
+        b->style.pad || b->style.radius || b->style.ellipse)
+      die(n, "SVG CSS supports dimensions, margin, layout and current color; "
+             "put decorations on a container");
+    VisualColor c;
+    visual_color_parse(b->style.color, &c);
+    GError *e = NULL;
+    b->vector = svg_native(n, c, &e);
+    if (!b->vector)
+      die(n, e ? e->message : "Invalid SVG icon");
+    JsonArray *view = json_object_get_array_member(
+        json_node_get_object(b->vector), "view_box");
+    xmlChar *width = xmlGetProp(n, BAD_CAST "width"),
+            *height = xmlGetProp(n, BAD_CAST "height");
+    if (!b->style.w)
+      b->style.w = width ? svg_dimension(n, (char *)width)
+                         : json_array_get_double_element(view, 2);
+    if (!b->style.h && height)
+      b->style.h = svg_dimension(n, (char *)height);
+    xmlFree(width);
+    xmlFree(height);
+    return b;
+  }
   if (b->style.hidden)
     return b;
   if (text_tag((char *)n->name)) {
@@ -466,6 +592,16 @@ static void layout(Box *b, double available, double forced) {
   double inset = s->pad + s->border, inner = b->w - 2 * inset;
   if (inner < 1 || !isfinite(inner))
     die(b->node, "Content width must be positive");
+  if (b->vector) {
+    JsonArray *view = json_object_get_array_member(
+        json_node_get_object(b->vector), "view_box");
+    b->h = s->h ? s->h
+                : b->w * json_array_get_double_element(view, 3) /
+                      json_array_get_double_element(view, 2);
+    if (!isfinite(b->h) || b->h < 1 || b->h > 1000000)
+      die(b->node, "Invalid SVG layout size");
+    return;
+  }
   if (b->text) {
     double h = *b->text ? text_height(b, inner) : s->font * 1.2;
     b->h = s->h ? s->h : MAX(1, ceil(h + 2 * inset));
@@ -571,8 +707,8 @@ static void emit(Box *b) {
   Style *s = &b->style;
   if (s->hidden)
     return;
-  gboolean background = strcmp(s->fill, "none") || s->border;
-  if (background || b->text) {
+  gboolean background = strcmp(s->fill, "none") || s->border || s->gradient;
+  if (background || b->text || b->vector) {
     if (json_array_get_length(objects) >= 1000)
       die(b->node, "Generated page exceeds 1000 objects");
     if (fabs(b->x) > 1000000 || fabs(b->y) > 1000000 ||
@@ -585,7 +721,11 @@ static void emit(Box *b) {
     g_free(id);
     g_free(hash);
     string(o, "type",
-           background ? (s->radius ? "rounded" : "rectangle") : "text");
+           b->vector    ? "vector"
+           : background ? (s->ellipse  ? "ellipse"
+                           : s->radius ? "rounded"
+                                       : "rectangle")
+                        : "text");
     string(o, "_html_element", b->key);
     string(o, "label", b->text ? b->text : "");
     number(o, "x", b->x);
@@ -593,11 +733,19 @@ static void emit(Box *b) {
     number(o, "w", b->w);
     number(o, "h", b->h);
     string(o, "fill", s->fill);
-    number(o, "fill_opacity", 1);
+    number(o, "fill_opacity", b->vector ? 1 : s->opacity);
+    if (native2 && background && !s->border)
+      number(o, "stroke_opacity", 0);
+    if (native2 && background && s->radius && s->radius != 16)
+      number(o, "corner_radius", s->radius);
+    if (s->gradient)
+      json_object_set_member(o, "fill_gradient", json_node_copy(s->gradient));
+    if (b->vector)
+      json_object_set_member(o, "vector", json_node_copy(b->vector));
     string(o, "stroke",
-           s->border    ? s->stroke
-           : background ? s->fill
-                        : s->color);
+           s->border                               ? s->stroke
+           : background && strcmp(s->fill, "none") ? s->fill
+                                                   : s->color);
     number(o, "width", MAX(.5, s->border));
     string(o, "font", s->family);
     number(o, "font_size", s->font * 72 / dpi);
@@ -643,6 +791,13 @@ int main(void) {
       !json_object_has_member(job, "page_id") ||
       !json_object_has_member(job, "width"))
     die(NULL, "Missing source, page_id or width");
+  /* Older running editors omit this field; modern editors always pass it. */
+  const char *profile = json_object_has_member(job, "profile")
+                            ? json_object_get_string_member(job, "profile")
+                            : "native-1";
+  if (!profile || (strcmp(profile, "native-1") && strcmp(profile, "native-2")))
+    die(NULL, "Unknown HTML profile");
+  native2 = !strcmp(profile, "native-2");
   const char *source = json_object_get_string_member(job, "source"),
              *page = json_object_get_string_member(job, "page_id");
   if (!source || !page || !g_utf8_validate(source, -1, NULL) ||
@@ -704,7 +859,7 @@ int main(void) {
   json_object_set_array_member(out, "objects", objects);
   number(out, "width", box->w);
   number(out, "height", box->h);
-  string(out, "profile", "native-1");
+  string(out, "profile", native2 ? "native-2" : "native-1");
   JsonNode *result = json_node_new(JSON_NODE_OBJECT);
   json_node_take_object(result, out);
   struct rusage usage;
@@ -747,6 +902,7 @@ int main(void) {
   g_clear_pointer(&families, g_hash_table_unref);
   g_ptr_array_unref(rules);
   g_hash_table_unref(ids);
+  g_clear_pointer(&gradients, g_hash_table_unref);
   xmlCleanupParser();
   pango_cairo_font_map_set_default(NULL);
   cairo_debug_reset_static_data();
