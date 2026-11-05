@@ -102,3 +102,11 @@ Save the editable drawing with `save_canvas` and check the returned save status.
 Export only when requested or needed for the agreed deliverable. Finish with the
 canvas name, what changed, and any actual limitations. Leave the user's window
 open; do not accumulate temporary exports or extra unchanged screenshots.
+
+
+For a user-requested Figma Design handoff, SideSketch 0.5.1+ offers **Copy as SVG**
+(Ctrl+Shift+C) on the selected objects. Labels are outlined paths, and Figma
+connector/component behavior is not carried across. Keep the editable SS drawing
+as the source. CLI/MCP can still export an SVG file for import; this release adds
+no clipboard API to those transports. Report whether actual Figma paste was
+verified rather than assuming that successful SVG generation proves it.

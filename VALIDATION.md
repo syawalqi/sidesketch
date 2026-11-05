@@ -1,3 +1,43 @@
+# Validation — 2026-11-05: SideSketch 0.5.1
+
+Copy as SVG is a selection-only clipboard action in the main menu and Ctrl+Shift+C.
+It renders in memory as transparent, pixel-unit SVG with outlined text and
+light-canvas automatic label colors. Native object data remains on the clipboard
+for SS-to-SS paste; standard Ctrl+C keeps its existing behavior. Each representation
+is limited to 4 MiB. Old clipboard data survives empty/busy/oversized/error cases.
+The native drawing format and CLI/MCP interfaces are unchanged.
+
+Focused checks (short runs; no large-scene benchmark sweep):
+
+- 49 core and 9 visual/SVG tests pass, including valid vector XML, gradients,
+  outlined Unicode labels, negative coordinates, actual ink bounds for 32-unit
+  arrow strokes, output limits, and export document immutability.
+- Native UI clipboard round trips pass: SVG MIME, explicit UTF-8 plain text,
+  native payload, subset selection, detached external connector endpoints,
+  SS paste/link remapping, standard Ctrl+C, viewport preservation, and failure
+  cases leaving the old clipboard intact.
+- An initial browser-text MIME test exposed GTK line-ending normalization.
+  The explicit browser text targets now return the original SVG bytes; the
+  affected normal and 2× sanitizer UI checks were rerun and pass.
+- 21 real bridge/CLI integration tests pass.
+- Targeted export sanitizers and the UI suite at 2× display scale pass with
+  address/undefined/float-cast-overflow instrumentation. Export leak checks are
+  enabled; UI leak reporting is disabled for toolkit globals.
+- The actual clipboard SVG and a decorated export were parsed and rasterized by
+  the installed independent SVG renderer, then visually reviewed. No PNG image,
+  SVG text node, marker or pattern is used by accepted vector-copy output.
+
+The user chose to verify the final paste in Figma Design personally. Actual
+Figma clipboard import has **not** been verified here; local clipboard/export
+validation does not establish Figma integration success. Figma's documented SVG
+clipboard workflow is at https://help.figma.com/hc/en-us/articles/360040030374-Copy-assets-between-design-tools.
+
+No new CPU/RAM benchmark claims are made for 0.5.1. SVG generation happens only
+when requested; clipboard buffers are released on replacement. CPU/heat work
+remains a separate performance priority. The measurements below belong to 0.5.0.
+
+---
+
 # Validation — 2026-10-30: SideSketch 0.5.0
 
 The native-2 upgrade adds uniform corners/pills, ellipse backgrounds, alpha

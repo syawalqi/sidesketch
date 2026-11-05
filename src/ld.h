@@ -5,7 +5,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.5.0"
+#define LD_VERSION "0.5.1"
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"
@@ -13,6 +13,7 @@
 #define LD_MAX_HISTORY (8 * 1024 * 1024)
 #define LD_MAX_DOCUMENT (32 * 1024 * 1024)
 #define LD_MAX_RASTER (32u * 1024 * 1024)
+#define LD_MAX_CLIPBOARD (4u * 1024 * 1024)
 #ifndef LD_MAX_OBJECTS
 #define LD_MAX_OBJECTS 10000u
 #endif
@@ -236,6 +237,7 @@ gboolean export_image(Doc *d, const char *path, const char *format, int scale,
                       gboolean background, GError **error);
 gboolean export_image_options(Doc *d, const char *path, ExportOptions *options,
                               GError **error);
+GBytes *export_svg_clipboard(Doc *selection, GError **error);
 void export_draw_preview(cairo_t *cr, Doc *d, ExportOptions *options,
                          double width, double height);
 gboolean export_png_size(const char *path, guint32 *width, guint32 *height);

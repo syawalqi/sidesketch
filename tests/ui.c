@@ -468,23 +468,172 @@ static void visual_native_interactions(App *a) {
   gtk_clipboard_clear(cb);
   app_changed(a, "human");
 }
+
+static void svg_clipboard_interactions(App *a) {
+  JsonNode *reply=agent(a,"[{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-a\",\"type\":\"rounded\",\"x\":-400,\"y\":-200,\"w\":120,\"h\":70,\"fill\":\"#2563eb\",\"label\":\"Copy\",\"text_color\":\"#ffffff\"}},{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-b\",\"type\":\"ellipse\",\"x\":-100,\"y\":-200,\"w\":70,\"h\":70,\"label\":\"Unselected\"}},{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-edge\",\"type\":\"arrow\",\"from\":\"svg-ui-a\",\"to\":\"svg-ui-b\",\"width\":4,\"label\":\"link\"}}]",NULL);
+  g_assert_nonnull(reply);json_node_free(reply);
+  GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  gtk_clipboard_set_text(cb, "keep previous clipboard", -1);
+  g_hash_table_remove_all(a->selection);
+  action(a, "copy-svg");
+  char *text = gtk_clipboard_wait_for_text(cb);
+  g_assert_cmpstr(text, ==, "keep previous clipboard");
+  g_free(text);
+  selection_add(a, "svg-ui-a");
+  selection_add(a, "svg-ui-edge");
+  a->dragging = TRUE;
+  copy_svg_selection(a);
+  a->dragging = FALSE;
+  text = gtk_clipboard_wait_for_text(cb);
+  g_assert_cmpstr(text, ==, "keep previous clipboard");
+  g_free(text);
+  char *before = doc_serialize(a->doc, NULL);
+  double z = a->zoom, px = a->pan_x, py = a->pan_y;
+  GdkEventKey key = {.keyval = GDK_KEY_C,
+                     .state = GDK_CONTROL_MASK | GDK_SHIFT_MASK};
+  g_assert_true(key_press(a->window, &key, a));
+  char *after = doc_serialize(a->doc, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(before);
+  g_free(after);
+  g_assert_cmpfloat(a->zoom, ==, z);
+  g_assert_cmpfloat(a->pan_x, ==, px);
+  g_assert_cmpfloat(a->pan_y, ==, py);
+  GtkSelectionData *data = gtk_clipboard_wait_for_contents(
+      cb, gdk_atom_intern_static_string(SVG_MIME));
+  g_assert_nonnull(data);
+  gint length = gtk_selection_data_get_length(data);
+  g_assert_cmpint(length, >, 0);
+  g_assert_cmpuint(length, <=, LD_MAX_CLIPBOARD);
+  text = gtk_clipboard_wait_for_text(cb);
+  g_assert_nonnull(strstr(text, "<svg"));
+  g_assert_null(strstr(text, "<text"));
+  g_assert_null(strstr(text, "<image"));
+  g_assert_cmpuint(strlen(text), ==, (gsize)length);
+  g_assert_cmpmem(text, length, gtk_selection_data_get_data(data), length);
+  GtkSelectionData *plain = gtk_clipboard_wait_for_contents(
+      cb, gdk_atom_intern_static_string("text/plain;charset=utf-8"));
+  g_assert_nonnull(plain);
+  g_assert_cmpint(gtk_selection_data_get_length(plain), ==, length);
+  g_assert_cmpmem(text, length, gtk_selection_data_get_data(plain), length);
+  gtk_selection_data_free(plain);
+  const char *artifact = g_getenv("SIDESKETCH_SVG_COPY_UI_ARTIFACT");
+  if (artifact)
+    g_assert_true(g_file_set_contents(artifact, text, length, NULL));
+  g_free(text);
+  gtk_selection_data_free(data);
+  data = gtk_clipboard_wait_for_contents(
+      cb, gdk_atom_intern_static_string(SHAPE_MIME));
+  g_assert_nonnull(data);
+  char *native = g_strndup((const char *)gtk_selection_data_get_data(data),
+                           gtk_selection_data_get_length(data));
+  gtk_selection_data_free(data);
+  JsonNode *packet = json_parse(native, NULL);
+  g_free(native);
+  g_assert_nonnull(packet);
+  JsonArray *objects =
+      json_object_get_array_member(json_node_get_object(packet), "objects");
+  g_assert_cmpuint(json_array_get_length(objects), ==, 2);
+  g_assert_cmpstr(jstr(json_array_get_object_element(objects, 0), "id", ""), ==,
+                  "svg-ui-a");
+  JsonObject *edge = json_array_get_object_element(objects, 1);
+  g_assert_cmpstr(jstr(edge, "to", ""), ==, "svg-ui-b");
+  double x = jnum(edge, "x", 0), y = jnum(edge, "y", 0), w = jnum(edge, "w", 0),
+         h = jnum(edge, "h", 0);
+  json_node_free(packet);
+  guint count = a->doc->shapes->len;
+  paste_selection(a);
+  gint64 deadline = g_get_monotonic_time() + 2000000;
+  while (a->doc->shapes->len == count && g_get_monotonic_time() < deadline)
+    g_main_context_iteration(NULL, FALSE);
+  g_assert_cmpuint(a->doc->shapes->len, ==, count + 2);
+  Shape *pasted = a->doc->shapes->pdata[count + 1];
+  g_assert_cmpstr(pasted->type, ==, "arrow");
+  g_assert_cmpstr(pasted->from, !=, "svg-ui-a");
+  g_assert_cmpstr(pasted->from, !=, "");
+  g_assert_cmpstr(pasted->to, ==, "");
+  g_assert_cmpfloat(pasted->x, ==, x + 24);
+  g_assert_cmpfloat(pasted->y, ==, y + 24);
+  g_assert_cmpfloat(pasted->w, ==, w);
+  g_assert_cmpfloat(pasted->h, ==, h);
+  g_assert_true(doc_undo(a->doc, FALSE, NULL));
+  g_assert_cmpuint(a->doc->shapes->len, ==, count);
+  /* Ordinary Ctrl+C remains native JSON, including after an SVG copy. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "svg-ui-a");
+  key.state = GDK_CONTROL_MASK;
+  g_assert_true(key_press(a->window, &key, a));
+  text = gtk_clipboard_wait_for_text(cb);
+  g_assert_nonnull(strstr(text, "\"sidesketch\""));
+  g_assert_null(strstr(text, "<svg"));
+  g_free(text);
+  /* Stop before rendering if the native representation alone exceeds 4 MiB. */
+  gtk_clipboard_set_text(cb, "keep previous clipboard", -1);
+  g_hash_table_remove_all(a->selection);
+  char *long_label = g_strnfill(16384, 'x');
+  for (guint i = 0; i < 270; i++) {
+    Shape *s = shape_new("text", 0, 0, 100, 100);
+    shape_string_set(&s->label, long_label);
+    g_ptr_array_add(a->doc->shapes, s);
+    selection_add(a, s->id);
+  }
+  g_free(long_label);
+  copy_svg_selection(a);
+  text = gtk_clipboard_wait_for_text(cb);
+  g_assert_cmpstr(text, ==, "keep previous clipboard");
+  g_free(text);
+  g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(a->status)), "4 MiB"));
+  g_ptr_array_set_size(a->doc->shapes, count);
+  g_hash_table_remove_all(a->selection);
+  gtk_clipboard_clear(cb);
+  app_changed(a, "human");
+}
 static void html_native_interactions(App *a) {
-  JsonNode *objects=json_parse("[{\"id\":\"html-ui-a\",\"_html_element\":\"#a\",\"type\":\"rounded\",\"label\":\"Editable\",\"x\":2000,\"y\":2000,\"w\":160,\"h\":60},{\"id\":\"html-ui-b\",\"_html_element\":\"#b\",\"type\":\"text\",\"label\":\"Native text\",\"x\":2000,\"y\":2080,\"w\":160,\"h\":40}]",NULL);
-  HtmlPage *page=html_page_new("ui-page","<html><body>UI test</body></html>",json_node_get_array(objects),2000,2000,360,160,96,NULL);
-  g_assert_nonnull(page);g_assert_true(doc_apply_html(a->doc,page->id,page,json_node_get_array(objects),"agent",FALSE,NULL));app_changed(a,"agent");
-  a->zoom=1;a->pan_x=-1900;a->pan_y=-1900;a->snap=FALSE;g_hash_table_remove_all(a->selection);
-  set_tool(a,"select");mouse(a,2060,2020,1,0);mouse(a,2060,2020,3,0);
-  g_assert_cmpuint(g_hash_table_size(a->selection),==,1);g_assert_true(gtk_widget_get_visible(a->html_status));
-  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a->html_status)),==,"HTML page");
-  drag(a,"select",2060,2020,2080,2030,0);
-  g_assert_true(((HtmlPage*)g_hash_table_lookup(a->doc->html_pages,"ui-page"))->paused);
-  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a->html_status)),==,"HTML paused");
-  action(a,"html-select");g_assert_cmpuint(g_hash_table_size(a->selection),==,2);
-  action(a,"html-detach");g_assert_null(a->doc->html_pages);g_assert_nonnull(doc_find(a->doc,"html-ui-a"));
+  JsonNode *objects = json_parse(
+      "[{\"id\":\"html-ui-a\",\"_html_element\":\"#a\",\"type\":\"rounded\","
+      "\"label\":\"Editable\",\"x\":2000,\"y\":2000,\"w\":160,\"h\":60},{"
+      "\"id\":\"html-ui-b\",\"_html_element\":\"#b\",\"type\":\"text\","
+      "\"label\":\"Native text\",\"x\":2000,\"y\":2080,\"w\":160,\"h\":40}]",
+      NULL);
+  HtmlPage *page = html_page_new("ui-page", "<html><body>UI test</body></html>",
+                                 json_node_get_array(objects), 2000, 2000, 360,
+                                 160, 96, NULL);
+  g_assert_nonnull(page);
+  g_assert_true(doc_apply_html(a->doc, page->id, page,
+                               json_node_get_array(objects), "agent", FALSE,
+                               NULL));
+  app_changed(a, "agent");
+  a->zoom = 1;
+  a->pan_x = -1900;
+  a->pan_y = -1900;
+  a->snap = FALSE;
+  g_hash_table_remove_all(a->selection);
+  set_tool(a, "select");
+  mouse(a, 2060, 2020, 1, 0);
+  mouse(a, 2060, 2020, 3, 0);
+  g_assert_cmpuint(g_hash_table_size(a->selection), ==, 1);
+  g_assert_true(gtk_widget_get_visible(a->html_status));
+  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a->html_status)), ==,
+                  "HTML page");
+  drag(a, "select", 2060, 2020, 2080, 2030, 0);
+  g_assert_true(
+      ((HtmlPage *)g_hash_table_lookup(a->doc->html_pages, "ui-page"))->paused);
+  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a->html_status)), ==,
+                  "HTML paused");
+  action(a, "html-select");
+  g_assert_cmpuint(g_hash_table_size(a->selection), ==, 2);
+  action(a, "html-detach");
+  g_assert_null(a->doc->html_pages);
+  g_assert_nonnull(doc_find(a->doc, "html-ui-a"));
   g_assert_false(gtk_widget_get_visible(a->html_status));
-  g_assert_true(doc_undo(a->doc,FALSE,NULL));g_assert_nonnull(a->doc->html_pages);
-  g_assert_true(doc_undo(a->doc,TRUE,NULL));g_assert_null(a->doc->html_pages);app_changed(a,"human");
-  html_page_unref(page);json_node_free(objects);app_fit(a);
+  g_assert_true(doc_undo(a->doc, FALSE, NULL));
+  g_assert_nonnull(a->doc->html_pages);
+  g_assert_true(doc_undo(a->doc, TRUE, NULL));
+  g_assert_null(a->doc->html_pages);
+  app_changed(a, "human");
+  html_page_unref(page);
+  json_node_free(objects);
+  app_fit(a);
 }
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
@@ -765,6 +914,7 @@ static gboolean run_scenario(gpointer unused) {
       g_assert_cmpint(bx + toolbar.width, <=, tx - 4);
     html_native_interactions(a);
     visual_native_interactions(a);
+    svg_clipboard_interactions(a);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

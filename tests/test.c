@@ -1980,9 +1980,131 @@ static void visual_model(void) {
   }
   g_free(path);
 }
+
+typedef struct {
+  double width, height;
+  guint paths, gradients, texts, images, patterns, markers;
+} ClipboardSvgFacts;
+static void clipboard_svg_element(GMarkupParseContext *context, const char *name,
+                                  const char **keys, const char **values,
+                                  gpointer data, GError **error) {
+  ClipboardSvgFacts *facts=data;
+  if (!strcmp(name,"svg")) {
+    for(guint i=0;keys[i];i++) if(!strcmp(keys[i],"width") || !strcmp(keys[i],"height")) {
+      char *end;double value=g_ascii_strtod(values[i],&end);
+      g_assert_cmpstr(end,==,"px");
+      if(!strcmp(keys[i],"width"))facts->width=value;else facts->height=value;
+    }
+  }
+  if(!strcmp(name,"path"))facts->paths++;
+  if (!strcmp(name, "linearGradient"))
+    facts->gradients++;
+  if (!strcmp(name, "text"))
+    facts->texts++;
+  if (!strcmp(name, "image"))
+    facts->images++;
+  if (!strcmp(name, "pattern"))
+    facts->patterns++;
+  if (!strcmp(name, "marker"))
+    facts->markers++;
+}
+static ClipboardSvgFacts clipboard_svg_facts(GBytes *bytes) {
+  ClipboardSvgFacts facts = {0};
+  GMarkupParser parser = {.start_element = clipboard_svg_element};
+  GMarkupParseContext *context =
+      g_markup_parse_context_new(&parser, 0, &facts, NULL);
+  gsize length;
+  const char *svg = g_bytes_get_data(bytes, &length);
+  GError *error = NULL;
+  g_assert_cmpuint(length, <=, LD_MAX_CLIPBOARD);
+  g_assert_true(g_markup_parse_context_parse(context, svg, length, &error));
+  g_assert_no_error(error);
+  g_assert_true(g_markup_parse_context_end_parse(context, &error));
+  g_assert_no_error(error);
+  g_markup_parse_context_free(context);
+  g_assert_cmpuint(facts.paths, >, 0);
+  g_assert_cmpuint(facts.texts, ==, 0);
+  g_assert_cmpuint(facts.images + facts.patterns + facts.markers, ==, 0);
+  return facts;
+}
+static void clipboard_svg_artwork(void) {
+  Doc *d = fixture();
+  apply(d, "[{\"op\":\"update\",\"id\":\"box\",\"changes\":{\"corner_radius\":"
+           "22,\"fill_opacity\":0.6,\"text_color\":\"#ffffff\",\"label\":"
+           "\"Héllo\\nWorld\",\"fill_gradient\":{\"angle\":110,\"stops\":[{"
+           "\"offset\":0,\"color\":\"#2563eb\"},{\"offset\":1,\"color\":\"#"
+           "7c3aed80\"}]}}}]");
+  char *before = doc_serialize(d, NULL);
+  GError *error = NULL;
+  GBytes *bytes = export_svg_clipboard(d, &error);
+  g_assert_no_error(error);
+  g_assert_nonnull(bytes);
+  ClipboardSvgFacts facts = clipboard_svg_facts(bytes);
+  g_assert_cmpuint(facts.gradients, >, 0);
+  g_assert_cmpfloat(facts.width, >, 400);
+  g_assert_cmpfloat(facts.height, >, 100);
+  const char *path = g_getenv("SIDESKETCH_SVG_COPY_TEST_ARTIFACT");
+  if (path) {
+    gsize len;
+    const char *svg = g_bytes_get_data(bytes, &len);
+    g_assert_true(g_file_set_contents(path, svg, len, NULL));
+  }
+  char *after = doc_serialize(d, NULL);
+  g_assert_cmpstr(before, ==, after);
+  g_free(before);
+  g_free(after);
+  g_bytes_unref(bytes);
+  doc_free(d);
+}
+static void clipboard_svg_ink_bounds(void) {
+  Doc *d = doc_new("Arrow ink");
+  Shape *arrow = shape_new("arrow", -250, -100, 100, 0);
+  arrow->width = 32;
+  g_ptr_array_add(d->shapes, arrow);
+  GError *error = NULL;
+  GBytes *bytes = export_svg_clipboard(d, &error);
+  g_assert_no_error(error);
+  ClipboardSvgFacts facts = clipboard_svg_facts(bytes);
+  /* Stroke caps extend 16 units; arrow wings extend farther vertically. */
+  g_assert_cmpfloat(facts.width, >=, 136);
+  g_assert_cmpfloat(facts.height, >=, 72);
+  g_assert_cmpfloat(facts.width, <, 140);
+  g_assert_cmpfloat(facts.height, <, 80);
+  g_bytes_unref(bytes);
+  doc_free(d);
+  d = doc_new("Empty");
+  g_assert_null(export_svg_clipboard(d, &error));
+  g_assert_nonnull(error);
+  g_clear_error(&error);
+  doc_free(d);
+}
+static void clipboard_svg_limit(void) {
+  Doc *d = doc_new("Clipboard bound");
+  GArray *points = g_array_new(FALSE, FALSE, sizeof(Point));
+  for (guint i = 0; i < 1000; i++) {
+    Point p = {(i * 187 % 997) * .713, (i * 431 % 991) * .719};
+    g_array_append_val(points, p);
+  }
+  for (guint i = 0; i < 400; i++) {
+    Shape *s = shape_new("pen", 0, 0, 720, 720);
+    g_array_unref(s->points);
+    s->points = g_array_ref(points);
+    g_ptr_array_add(d->shapes, s);
+  }
+  g_array_unref(points);
+  GError *error = NULL;
+  g_assert_null(export_svg_clipboard(d, &error));
+  g_assert_nonnull(error);
+  g_assert_nonnull(strstr(error->message, "4 MiB"));
+  g_clear_error(&error);
+  doc_free(d);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
-  g_test_add_func("/model/native-visual-storage-undo",visual_model);
+  g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
+  g_test_add_func("/export/clipboard-svg-ink", clipboard_svg_ink_bounds);
+  g_test_add_func("/export/clipboard-svg-limit", clipboard_svg_limit);
+  g_test_add_func("/model/native-visual-storage-undo", visual_model);
   g_test_add_func("/html/model-lifecycle", html_model_lifecycle);
   g_test_add_func("/html/model-updates", html_model_updates);
   g_test_add_func("/html/storage", html_storage);

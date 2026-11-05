@@ -1140,22 +1140,110 @@ static void delete_selection(App *a) {
 }
 typedef struct {
   char *rich, *text;
+  GBytes *svg;
 } ShapeClipboard;
 #define SHAPE_MIME "application/x-sidesketch-objects;version=2"
+#define SVG_MIME "image/svg+xml"
 static void clipboard_get(GtkClipboard *cb, GtkSelectionData *data, guint info,
                           gpointer user) {
   ShapeClipboard *clip = user;
   if (info == 0)
     gtk_selection_data_set(data, gtk_selection_data_get_target(data), 8,
                            (guchar *)clip->rich, strlen(clip->rich));
-  else
+  else if (clip->svg) {
+    gsize length;
+    const char *svg = g_bytes_get_data(clip->svg, &length);
+    if (info == 2)
+      gtk_selection_data_set(data, gtk_selection_data_get_target(data), 8,
+                             (const guchar *)svg, length);
+    else
+      gtk_selection_data_set_text(data, svg, length);
+  } else
     gtk_selection_data_set_text(data, clip->text, -1);
 }
 static void clipboard_clear(GtkClipboard *cb, gpointer user) {
   ShapeClipboard *clip = user;
   g_free(clip->rich);
   g_free(clip->text);
+  g_clear_pointer(&clip->svg, g_bytes_unref);
   g_free(clip);
+}
+
+static void copy_svg_selection(App *a) {
+  if (a->dragging || g_hash_table_size(a->locked)) {
+    gtk_label_set_text(GTK_LABEL(a->status),
+                       "Finish the current edit before copying as SVG.");
+    return;
+  }
+  if (!g_hash_table_size(a->selection)) {
+    gtk_label_set_text(GTK_LABEL(a->status),
+                       "Select objects before copying as SVG.");
+    return;
+  }
+  Doc view = {.shapes =
+                  g_ptr_array_new_with_free_func((GDestroyNotify)shape_free)};
+  GString *native = g_string_new("{\"sidesketch\":2,\"objects\":[");
+  GError *error = NULL;
+  for (guint i = 0; i < a->doc->shapes->len; i++) {
+    Shape *s = a->doc->shapes->pdata[i];
+    if (!g_hash_table_contains(a->selection, s->id))
+      continue;
+    Shape *copy = shape_clone(s);
+    shape_detach_geometry(a->doc, copy);
+    JsonNode *node = shape_json(copy);
+    char *encoded = json_string(node, FALSE);
+    json_node_free(node);
+    gsize length = strlen(encoded);
+    if (native->len + length + (view.shapes->len ? 1 : 0) + 2 >
+        LD_MAX_CLIPBOARD) {
+      g_free(encoded);
+      shape_free(copy);
+      fail(&error, "Native data exceeds the 4 MiB clipboard limit; select "
+                   "fewer objects.");
+      break;
+    }
+    if (view.shapes->len)
+      g_string_append_c(native, ',');
+    g_string_append_len(native, encoded, length);
+    g_free(encoded);
+    /* The native payload keeps links for SS-to-SS remapping. SVG has no
+     * connector semantics and must not resolve against unselected originals. */
+    shape_string_set(&copy->from, "");
+    shape_string_set(&copy->to, "");
+    g_ptr_array_add(view.shapes, copy);
+  }
+  g_string_append(native, "]}");
+  GBytes *svg = error ? NULL : export_svg_clipboard(&view, &error);
+  g_ptr_array_unref(view.shapes);
+  if (!svg) {
+    gtk_label_set_text(GTK_LABEL(a->status),
+                       error ? error->message
+                             : "Could not copy selection as SVG.");
+    g_clear_error(&error);
+    g_string_free(native, TRUE);
+    return;
+  }
+  ShapeClipboard *clip = g_new0(ShapeClipboard, 1);
+  clip->rich = g_string_free(native, FALSE);
+  clip->svg = svg;
+  GtkTargetEntry targets[] = {{SHAPE_MIME, 0, 0},
+                              {SVG_MIME, 0, 2},
+                              {"text/plain;charset=utf-8", 0, 2},
+                              {"text/plain", 0, 2},
+                              {"UTF8_STRING", 0, 1},
+                              {"TEXT", 0, 1},
+                              {"STRING", 0, 1}};
+  if (!gtk_clipboard_set_with_data(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
+                                   targets, G_N_ELEMENTS(targets),
+                                   clipboard_get, clipboard_clear, clip)) {
+    clipboard_clear(NULL, clip);
+    gtk_label_set_text(GTK_LABEL(a->status),
+                       "Could not acquire the clipboard.");
+    return;
+  }
+  gtk_label_set_text(
+      GTK_LABEL(a->status),
+      "Copied SVG for Figma Design · labels are vector outlines");
 }
 static void copy_selection(App *a, gboolean cut) {
   if (!g_hash_table_size(a->selection))
@@ -1362,6 +1450,10 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
     return TRUE;
   }
   if (a->dragging) {
+    if (ctrl && shift && key == GDK_KEY_c) {
+      copy_svg_selection(a);
+      return TRUE;
+    }
     if (key == GDK_KEY_f && a->preview) {
       a->preview->elbow = !a->preview->elbow;
       preview_schedule(a);
@@ -1390,7 +1482,10 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
       action(a, "export");
       return TRUE;
     case GDK_KEY_c:
-      copy_selection(a, FALSE);
+      if (shift)
+        copy_svg_selection(a);
+      else
+        copy_selection(a, FALSE);
       return TRUE;
     case GDK_KEY_x:
       copy_selection(a, TRUE);
@@ -2235,6 +2330,10 @@ static void history_dialog(App *a) {
   gtk_widget_destroy(d);
 }
 static void action(App *a, const char *name) {
+  if (!strcmp(name, "copy-svg")) {
+    copy_svg_selection(a);
+    return;
+  }
   if (a->popover)
     gtk_widget_hide(a->popover);
   if (!strcmp(name, "html-select") || !strcmp(name, "html-detach")) {
@@ -2382,7 +2481,8 @@ static void action(App *a, const char *name) {
         "Tools: V select · R rectangle · C ellipse · A arrow\nL line · P pen · "
         "T text · E erase\n\nShift: square/circle or constrained "
         "line\nDouble-click a shape, or Enter: edit its label\nDrag corner "
-        "handles: resize\nCtrl+C / X / V: copy / cut / paste\nCtrl+D: "
+        "handles: resize\nCtrl+C / X / V: copy / cut / paste\n"
+        "Ctrl+Shift+C: copy SVG for Figma Design (outlined labels)\nCtrl+D: "
         "duplicate · Ctrl+G / Shift+G: group / ungroup\nDelete: remove · "
         "Arrows: nudge · Shift: 10 units\nCtrl+Z / Shift+Z: undo / redo "
         "(shared history)\nSpace+drag / middle drag: pan · wheel: "
@@ -2749,10 +2849,11 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   gtk_container_set_border_width(GTK_CONTAINER(box), 12);
   const char *names[] = {"New drawing",   "Open…",   "Save",
                          "Save as…",      "Rename…", "Duplicate…",
-                         "Clear drawing", "Export…", "Help",
-                         "Quit"},
-             *acts[] = {"new",       "open",  "save",   "saveas", "rename",
-                        "duplicate", "clear", "export", "help",   "quit"};
+                         "Clear drawing", "Export…", "Copy as SVG",
+                         "Help",          "Quit"},
+             *acts[] = {"new",      "open",      "save",  "saveas",
+                        "rename",   "duplicate", "clear", "export",
+                        "copy-svg", "help",      "quit"};
   for (guint i = 0; i < G_N_ELEMENTS(names); i++)
     box_add(box, button(a, names[i], acts[i], NULL), FALSE);
   box_add(box, button(a, "Shared history…", "history", NULL), FALSE);

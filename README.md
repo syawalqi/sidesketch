@@ -2,6 +2,7 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.5.1 adds **Copy as SVG** for pasting vector artwork into Figma Design.
 Version 0.5 adds native gradients, custom corners, alpha backgrounds and editable
 SVG icons to agent-authored HTML/CSS pages while keeping the native canvas
 and event-driven architecture. GTK, Cairo, Pango, GLib/GIO, JSON-GLib, libxml2 and
@@ -89,6 +90,8 @@ tooltips and Help in the file menu remain available.
 - **Shared history…** shows original transaction authors, timestamps, revision
   ranges, and retained storage. Undo/redo still follows one chronological history.
 - `Ctrl+C/X/V`: copy/cut/paste objects. Plain text can also be pasted.
+- `Ctrl+Shift+C`: **Copy as SVG** for Figma Design; also available in the main menu.
+  Labels become vector outlines. Ordinary object copy/paste stays available.
 - `Ctrl+D`: duplicate; `Ctrl+G` / `Ctrl+Shift+G`: group/ungroup selection.
 - Delete removes selected objects; arrows nudge by one unit (Shift: ten units).
 - `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y`: shared chronological undo/redo.
@@ -105,9 +108,10 @@ changing the drawing. History is in memory and is not saved in the document.
 
 ## Files and recovery
 
-Editable drawings use `.ldv.json`. Version-1 drawings remain readable; committed
-edits write version 2 to preserve the added text/fill properties. Older SideSketch
-versions cannot open version-2 drawings. Opening alone does not rewrite a file.
+Editable drawings use versioned JSON in `.ldv.json` files. The editor reads
+formats 1–4: basic styles use format 2, native-1 HTML source uses format 3, and
+native-2 pages or new paint/vector properties use format 4. Copy as SVG does not
+change the drawing format. Opening alone does not rewrite a file.
 Default style values are omitted from JSON to reduce memory and storage use.
 The object array is ordered back to front and stores stable IDs, revisions, geometry,
 labels, colors, fill, stroke style, group IDs, and connector endpoints.
@@ -133,6 +137,26 @@ Existing terminal LazyDraw drawings and configuration are separate. Importing
 `.ld.json` character drawings is not part of this release.
 
 ## Export
+
+To paste a diagram into **Figma Design**, select its objects and choose
+**Copy as SVG** (Ctrl+Shift+C), then paste into the Figma canvas. It copies only
+the selection, with transparent background and automatic label colors chosen for
+a light canvas. Explicit colors, gradients, opacity, arrow geometry and stacking
+are preserved. Labels are outlined vectors, so edit wording in SideSketch and
+copy again. Connectors become artwork rather than Figma-connected diagram nodes.
+This is vector transfer, not Figma components, auto-layout, or a `.fig` exporter.
+
+SVG and native clipboard payloads are each limited to 4 MiB (8 MiB combined).
+Both clipboard types share their buffers across requests and are released when
+replaced. SVG is generated only on demand, using per-object ink measurements;
+there is no additional persistent rendering cache. Native data also lets you
+paste back into SideSketch. Empty/busy selections, oversized payloads and render
+failures leave the old clipboard intact. Selections requiring image/pattern
+fallbacks, including some color-font glyphs, are rejected to keep vector copy
+predictable. Use a different font or selection if that message appears.
+
+The existing SVG file export remains useful for drag-and-drop import into Figma.
+The direct clipboard workflow targets Figma Design; FigJam is outside this release.
 
 The dialog opens with format, scope, and a preview. Expand **Advanced** for
 background, title, legend, frame, and format-specific settings. On small screens,

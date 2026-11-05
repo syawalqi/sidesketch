@@ -4,6 +4,105 @@
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <zlib.h>
+
+typedef struct {
+  GByteArray *bytes;
+  gboolean oversized;
+} SvgClipboard;
+
+static cairo_status_t svg_clipboard_write(void *closure,
+                                          const unsigned char *data,
+                                          unsigned int length) {
+  SvgClipboard *out = closure;
+  if (length > LD_MAX_CLIPBOARD - out->bytes->len) {
+    out->oversized = TRUE;
+    return CAIRO_STATUS_WRITE_ERROR;
+  }
+  g_byte_array_append(out->bytes, data, length);
+  return CAIRO_STATUS_SUCCESS;
+}
+
+/* The caller supplies a detached selection in stacking order. Measure one
+ * object's actual paint at a time: glyph bearings, wide arrowheads and vector
+ * ink need not fit its layout box. Never retain a recording of the whole scene.
+ */
+GBytes *export_svg_clipboard(Doc *selection, GError **error) {
+  if (!selection || !selection->shapes || !selection->shapes->len) {
+    fail(error, "Select objects before copying as SVG.");
+    return NULL;
+  }
+  double left = G_MAXDOUBLE, top = G_MAXDOUBLE, right = -G_MAXDOUBLE,
+         bottom = -G_MAXDOUBLE;
+  for (guint i = 0; i < selection->shapes->len; i++) {
+    cairo_surface_t *ink =
+        cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+    cairo_t *cr = cairo_create(ink);
+    render_background(cr, "#ffffff");
+    draw_shape(cr, selection, selection->shapes->pdata[i]);
+    cairo_status_t status = cairo_status(cr);
+    cairo_destroy(cr);
+    double x, y, w, h;
+    cairo_recording_surface_ink_extents(ink, &x, &y, &w, &h);
+    if (status == CAIRO_STATUS_SUCCESS)
+      status = cairo_surface_status(ink);
+    cairo_surface_destroy(ink);
+    if (status != CAIRO_STATUS_SUCCESS || !isfinite(x + y + w + h)) {
+      fail(error, "Cannot measure SVG selection.");
+      return NULL;
+    }
+    if (w > 0 && h > 0) {
+      left = MIN(left, x);
+      top = MIN(top, y);
+      right = MAX(right, x + w);
+      bottom = MAX(bottom, y + h);
+    }
+  }
+  if (left == G_MAXDOUBLE) {
+    fail(error, "The selection has no visible artwork to copy.");
+    return NULL;
+  }
+  left -= 2;
+  top -= 2;
+  double width = right - left + 2, height = bottom - top + 2;
+  SvgClipboard out = {.bytes = g_byte_array_new()};
+  cairo_surface_t *svg = cairo_svg_surface_create_for_stream(
+      svg_clipboard_write, &out, width, height);
+  cairo_svg_surface_restrict_to_version(svg, CAIRO_SVG_VERSION_1_1);
+  cairo_svg_surface_set_document_unit(svg, CAIRO_SVG_UNIT_PX);
+  cairo_t *cr = cairo_create(svg);
+  render_background(cr, "#ffffff");
+  cairo_translate(cr, -left, -top);
+  for (guint i = 0; i < selection->shapes->len; i++)
+    draw_shape(cr, selection, selection->shapes->pdata[i]);
+  cairo_status_t status = cairo_status(cr);
+  cairo_destroy(cr);
+  cairo_surface_finish(svg);
+  if (status == CAIRO_STATUS_SUCCESS)
+    status = cairo_surface_status(svg);
+  cairo_surface_destroy(svg);
+  if (status != CAIRO_STATUS_SUCCESS) {
+    fail(error, "%s",
+         out.oversized
+             ? "SVG exceeds the 4 MiB clipboard limit; select fewer objects."
+             : "Could not render the SVG selection.");
+    g_byte_array_unref(out.bytes);
+    return NULL;
+  }
+  /* Color bitmap fonts or future surface paints may make Cairo fall back to
+   * raster images/patterns. Do not silently turn vector-copy into image-copy.
+   * Figma also drops SVG patterns and markers on import. */
+  const char *data = (const char *)out.bytes->data;
+  if (g_strstr_len(data, out.bytes->len, "<image") ||
+      g_strstr_len(data, out.bytes->len, "<pattern") ||
+      g_strstr_len(data, out.bytes->len, "<marker")) {
+    fail(error, "This selection needs an SVG image/pattern fallback; try a "
+                "different font or selection.");
+    g_byte_array_unref(out.bytes);
+    return NULL;
+  }
+  return g_byte_array_free_to_bytes(out.bytes);
+}
+
 static void paint_export(cairo_t *c, Doc *d, ExportOptions *o, double x,
                          double y, double w, double h) {
   double title = o->title && *o->title ? 32 : 0,
