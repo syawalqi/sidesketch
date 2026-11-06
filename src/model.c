@@ -710,6 +710,7 @@ DocSnapshot *doc_snapshot(Doc *d, GError **error) {
   snapshot->parts =
       g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
   snapshot->size = strlen(prefix) + 2;
+  snapshot->preserve_backup = d->preserve_backup;
   g_ptr_array_add(snapshot->parts, g_bytes_new_take(prefix, strlen(prefix)));
   GBytes *comma = g_bytes_new_static(",", 1);
   for (guint i = 0; i < d->shapes->len; i++) {
@@ -777,12 +778,10 @@ JsonNode *doc_json(Doc *d) {
 }
 gboolean doc_lock(Doc *d, const char *path, GError **error) {
   char *dir = g_path_get_dirname(path);
-  if (g_mkdir_with_parents(dir, 0700) < 0) {
-    g_free(dir);
-    return fail(error, "Cannot create document directory: %s",
-                g_strerror(errno));
-  }
+  gboolean ready = file_make_parents(dir, error);
   g_free(dir);
+  if (!ready)
+    return FALSE;
   char *lp = g_strconcat(path, ".lock", NULL);
   int fd = open(lp, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
   g_free(lp);
@@ -926,7 +925,7 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   JsonNode *on = member(o, "objects");
   if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2 &&
        jnum(o, "version", 0) != 3 && jnum(o, "version", 0) != 4) ||
-      !on || !JSON_NODE_HOLDS_ARRAY(on) ||
+      !loaded || !on || !JSON_NODE_HOLDS_ARRAY(on) ||
       json_array_get_length(json_node_get_array(on)) > LD_MAX_OBJECTS) {
     if (loaded)
       load_array_free(loaded);
@@ -1038,86 +1037,12 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   d->format = jnum(o, "version", 1);
   d->last_change = NULL;
   d->dirty = FALSE;
+  d->preserve_backup = FALSE;
   clear_queue(&d->undo);
   clear_queue(&d->redo);
   d->history_bytes = 0;
   json_node_free(n);
   return TRUE;
-}
-static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
-                                     GError **error) {
-  char *tmp = g_strconcat(path, ".tmp.XXXXXX", NULL),
-       *bak = g_strconcat(path, ".bak", NULL);
-  int fd = g_mkstemp_full(tmp, O_RDWR | O_CLOEXEC, 0600);
-  gboolean ok = fd >= 0;
-  if (!ok)
-    fail(error, "Cannot create snapshot: %s", g_strerror(errno));
-  for (guint i = 0; ok && i < parts->len; i++) {
-    gsize size;
-    const char *data = g_bytes_get_data(g_ptr_array_index(parts, i), &size);
-    while (size) {
-      ssize_t n = write(fd, data, size);
-      if (n < 0 && errno == EINTR)
-        continue;
-      if (n <= 0) {
-        ok = fail(error, "Cannot write snapshot: %s", g_strerror(errno));
-        break;
-      }
-      data += n;
-      size -= n;
-    }
-  }
-  if (ok && fsync(fd) < 0)
-    ok = fail(error, "Cannot sync snapshot: %s", g_strerror(errno));
-  if (fd >= 0 && close(fd) < 0 && ok)
-    ok = fail(error, "Cannot close snapshot: %s", g_strerror(errno));
-  if (ok && g_file_test(path, G_FILE_TEST_EXISTS)) {
-    char *old = NULL;
-    gsize len;
-    if (g_file_get_contents(path, &old, &len, NULL)) {
-      JsonNode *old_json = json_parse_metadata(old, NULL, NULL);
-      if (old_json && JSON_NODE_HOLDS_OBJECT(old_json) &&
-          (jnum(json_node_get_object(old_json), "version", 0) == 1 ||
-           jnum(json_node_get_object(old_json), "version", 0) == 2))
-        ok = g_file_set_contents_full(
-            bak, old, len, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error);
-      if (old_json)
-        json_node_free(old_json);
-      g_free(old);
-    }
-  }
-  if (ok && g_rename(tmp, path) < 0)
-    ok = fail(error, "Cannot replace drawing: %s", g_strerror(errno));
-  if (!ok)
-    g_unlink(tmp);
-  g_free(tmp);
-  g_free(bak);
-  return ok;
-}
-gboolean doc_write_snapshot(const char *path, const char *data,
-                            GError **error) {
-  GPtrArray *parts =
-      g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
-  g_ptr_array_add(parts, g_bytes_new_static(data, strlen(data)));
-  gboolean ok = write_snapshot_parts(path, parts, error);
-  g_ptr_array_unref(parts);
-  return ok;
-}
-gboolean doc_write_segments(const char *path, DocSnapshot *snapshot,
-                            GError **error) {
-  return write_snapshot_parts(path, snapshot->parts, error);
-}
-gboolean doc_save(Doc *d, GError **error) {
-  if (!d->path)
-    return fail(error, "No document path");
-  DocSnapshot *snapshot = doc_snapshot(d, error);
-  if (!snapshot)
-    return FALSE;
-  gboolean ok = doc_write_segments(d->path, snapshot, error);
-  doc_snapshot_free(snapshot);
-  if (ok)
-    d->dirty = FALSE;
-  return ok;
 }
 JsonArray *commands_new(void) { return json_array_new(); }
 void commands_add(JsonArray *a, JsonNode *n) { json_array_add_element(a, n); }
@@ -1834,6 +1759,7 @@ gboolean doc_save_as(Doc *d, const char *path, GError **error) {
     d->id = g_strdup(copy->id);
     d->rev = copy->rev;
     d->dirty = FALSE;
+    d->preserve_backup = FALSE;
     d->generation++;
   }
   doc_free(copy);

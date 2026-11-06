@@ -1,3 +1,24 @@
+# Audit fixes — file safety and recovery, 2026-11-07
+
+Shared file_io/document_io modules now protect exports by file and parent
+identity, pin destination directories, create exclusive random temporary files,
+refresh backups for drawing formats 1–4, and sync files/directories. Recovery
+preserves a good backup and retains dirty recovered content plus an explicit
+save failure when the original cannot be written. Immutable async snapshots
+carry the recovery backup policy. Drawing formats and MCP tool names are intact.
+
+Stage checks: 49 core, 9 visual and 6 new I/O regression groups passed; native UI,
+22 existing bridge integrations and 2 actual desktop-startup recovery tests passed.
+The I/O cases cover aliases, hard links, predictable-temp symlinks, parent-alias
+changes, concurrent targets, injected write/fsync/rename/directory-sync failures,
+HTML backup metadata, all format upgrades, and recovery retries/Save As. Export
+failures remain explicit; optional preview warnings now identify the PNG stage.
+Power-loss hardware behavior was not experimentally certified.
+
+Evidence: build/audit/stage1-{core,ui,integration,recovery}.log and fix-io.log.
+
+---
+
 # Validation — 2026-11-07: SideSketch 0.5.3
 
 Navigation now returns to settled rendering after 100 ms without movement,

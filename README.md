@@ -132,8 +132,15 @@ Coordinates are world coordinates; zoom and panning never alter them.
   Oversized edits leave the drawing and its existing save/backup unchanged.
 - Save as can recover a dirty drawing even when its original location is unwritable.
 - Each save uses a durable temporary file and atomic rename, retaining one
-  `.bak` copy of the previous successful JSON save. A recovery attempt is made
+  `.bak` copy of the previous successful JSON save for formats 1–4. File and
+  parent-directory synchronization must succeed before a save is reported as
+  successful. A failure after replacement reports uncertain durability and
+  leaves the document dirty. A recovery attempt is made
   on startup if the current file is unreadable; Open also offers recovery.
+  Recovery preserves the known-good backup. If the restored file cannot be
+  saved, its contents remain open as dirty data for retry or Save As.
+- File exports protect the editable source across path aliases and use unique
+  temporary files in a pinned destination directory.
 - The last document is reopened automatically. Document locks prevent two
   processes from editing the same file. `.lock` files are small persistent lock
   markers; the actual lock is released when the process exits.

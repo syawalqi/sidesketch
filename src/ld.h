@@ -1,4 +1,5 @@
 #pragma once
+#include "file_io.h"
 #include "visual.h"
 #include <gio/gunixsocketaddress.h>
 #include <gtk/gtk.h>
@@ -50,6 +51,7 @@ typedef struct Shape {
 typedef struct {
   GPtrArray *parts; /* immutable GBytes, safe to hand to a save worker */
   gsize size;
+  gboolean preserve_backup;
 } DocSnapshot;
 typedef struct {
   char *before, *after;
@@ -65,7 +67,7 @@ typedef struct Doc {
   GQueue undo, redo;
   gsize history_bytes;
   guint64 rev, generation;
-  gboolean dirty;
+  gboolean dirty, preserve_backup;
   int lock_fd;
   History *last_change; /* borrowed from undo/redo; no duplicate scene cache */
   guint64 change_revision;
@@ -279,3 +281,6 @@ JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error);
 gboolean agent_scope(App *app, JsonObject *args, ExportOptions *options,
                      GError **error);
 void bridge_client_cancel(GCancellable *cancel);
+
+/* Normal desktop recovery only; strict connector opening never calls this. */
+Doc *doc_recover(const char *path, gboolean *saved, GError **error);

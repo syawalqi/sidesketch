@@ -393,6 +393,8 @@ static void finish_save(App *a, gboolean flushing) {
       a->doc->generation == job->generation &&
       !g_strcmp0(a->doc->path, job->path)) {
     a->save_failed = !job->ok;
+    if (job->ok)
+      a->doc->preserve_backup = FALSE;
     if (job->ok && a->doc->rev == job->revision)
       a->doc->dirty = FALSE;
     if (!job->ok || a->doc->rev == job->revision)
@@ -1917,17 +1919,6 @@ static void export_dialog(App *a) {
     g_free(filename);
     if (!path)
       continue;
-    char *target = g_canonicalize_filename(path, NULL),
-         *source =
-             a->doc->path ? g_canonicalize_filename(a->doc->path, NULL) : NULL;
-    gboolean overwrite = source && !strcmp(target, source);
-    g_free(target);
-    g_free(source);
-    if (overwrite) {
-      g_free(path);
-      error_dialog(a, "Export must not overwrite the editable drawing.");
-      continue;
-    }
     GError *error = NULL;
     gboolean ok;
     Doc view = export_view(&e);
@@ -1941,7 +1932,8 @@ static void export_dialog(App *a) {
     }
     if (!strcmp(format, "text")) {
       export_refresh(NULL, &e);
-      ok = e.cached && g_file_set_contents(path, e.cached, -1, &error);
+      ok = e.cached && file_write_contents(path, a->doc->path, e.cached,
+                                           strlen(e.cached), &error);
       if (!ok && !error)
         fail(&error, "Text export could not be generated");
     } else {
@@ -2034,19 +2026,19 @@ static void open_doc(App *a, const char *path) {
         confirm(a, "This drawing could not be opened. Recover its previous "
                    "saved version?")) {
       g_clear_error(&error);
-      if (doc_load(d, bak, &error)) {
-        if (doc_lock(d, path, &error)) {
-          d->dirty = TRUE;
-          if (!doc_save(d, &error)) {
-            doc_free(d);
+      gboolean saved;
+      doc_free(d);
+      d = doc_recover(path, &saved, &error);
+      if (d) {
+        if (switch_doc(a, d)) {
+          a->save_failed = !saved;
+          app_refresh(a);
+          if (error)
             report_error(a, error);
-            g_free(bak);
-            return;
-          }
-          switch_doc(a, d);
-          g_free(bak);
-          return;
-        }
+        } else
+          g_clear_error(&error);
+        g_free(bak);
+        return;
       }
     }
     g_free(bak);
@@ -3098,14 +3090,15 @@ static int app_run_full(int argc, char **argv, const char *path,
       char *bak = g_strconcat(initial, ".bak", NULL);
       if (g_file_test(bak, G_FILE_TEST_IS_REGULAR)) {
         GError *e = NULL;
-        if (doc_load(a.doc, bak, &e) && doc_lock(a.doc, initial, &e)) {
-          a.doc->dirty = TRUE;
-          doc_save(a.doc, &e);
-          g_clear_error(&startup_error);
-        }
-        if (startup_error && a.doc->path) {
+        gboolean saved;
+        Doc *recovered = doc_recover(initial, &saved, &e);
+        if (recovered) {
           doc_free(a.doc);
-          a.doc = doc_new("Untitled");
+          a.doc = recovered;
+          a.save_failed = !saved;
+          g_clear_error(&startup_error);
+          startup_error = e;
+          e = NULL;
         }
         g_clear_error(&e);
       }

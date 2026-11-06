@@ -711,22 +711,12 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
       view.shapes = g_ptr_array_ref(a->doc->shapes);
     }
     gboolean ok;
-    char *target = g_canonicalize_filename(path, NULL),
-         *source =
-             a->doc->path ? g_canonicalize_filename(a->doc->path, NULL) : NULL;
-    gboolean overwrite = source && !strcmp(target, source);
-    g_free(target);
-    g_free(source);
-    if (overwrite) {
-      g_ptr_array_unref(view.shapes);
-      fail(error, "Export must not overwrite the editable drawing");
-      return NULL;
-    }
     if (!strcmp(opts.format, "text")) {
       char *text = export_text_region(
           &view, jnum(o, "columns", 100), !jbool(o, "ascii", FALSE),
           jstr(o, "wrapper", "none"), jbool(o, "fenced", FALSE), &opts, error);
-      ok = text && g_file_set_contents(path, text, -1, error);
+      ok = text &&
+           file_write_contents(path, a->doc->path, text, strlen(text), error);
       g_free(text);
     } else
       ok = export_image_options(&view, path, &opts, error);

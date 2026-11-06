@@ -4,63 +4,64 @@ CPPFLAGS += $(shell pkg-config --cflags $(PKGS)) -Isrc
 CFLAGS ?= -Os -g
 CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
-SOURCES = src/main.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/bridge.c src/ui.c src/agent.c src/mcp.c
+SOURCES = src/main.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/bridge.c src/ui.c src/agent.c src/mcp.c
 OBJECTS = $(SOURCES:src/%.c=build/%.o)
 all: build/sidesketch build/sidesketch-html
-build/%.o: src/%.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/%.o: src/%.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 build/sidesketch: $(OBJECTS)
 	$(CC) $(CFLAGS) $^ $(LDLIBS) -o $@
-build/test: tests/test.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/test: tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
-test: build/test build/test-visual
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
+test: build/test build/test-visual build/test-io
 	./build/test
 	./build/test-visual
-build/test-ui: tests/ui.c src/agent.c src/ui.c src/bridge.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	./build/test-io
+build/test-ui: tests/ui.c src/agent.c src/ui.c src/bridge.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
 test-ui: build/test-ui
 	python3 tests/run-ui.py
-build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/dialog_resources.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
-build/test-font-resources: tests/font_resources.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/dialog_resources.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+build/test-font-resources: tests/font_resources.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/font_resources.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c $(LDLIBS) -ldl -o $@
-build/test-large-scene: tests/large_scene.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/font_resources.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c $(LDLIBS) -ldl -o $@
+build/test-large-scene: tests/large_scene.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/large_scene.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
-build/test-fullscreen: tests/fullscreen.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/large_scene.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
+build/test-fullscreen: tests/fullscreen.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c $(LDLIBS) -o $@
-build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c $(LDLIBS) -o $@
+build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen_ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
-build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/navigation_ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/navigation_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
 # Experimental binaries only: never installed by `make install`.
-build/sidesketch-stress20k: $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/sidesketch-stress20k: $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 $(SOURCES) $(LDLIBS) -o $@
-build/test-navigation-stress20k: tests/navigation_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/test-navigation-stress20k: tests/navigation_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/navigation_ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
-build/test-stress20k: tests/test.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/navigation_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+build/test-stress20k: tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/test.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
 SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
-build/test-sanitize: tests/test.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/test-sanitize: tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/test.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
-build/sidesketch-sanitize: $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
+build/sidesketch-sanitize: $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) $(SOURCES) $(LDLIBS) -o $@
-build/test-ui-sanitize: tests/ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/test-ui-sanitize: tests/ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
 check-sanitize: build/test-visual-sanitize build/sidesketch-html-sanitize build/test-sanitize build/sidesketch-sanitize build/test-ui-sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-visual-sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize
@@ -113,20 +114,20 @@ clean:
 .PHONY: all test test-ui check check-sanitize install clean
 
 HTML_PKGS = libxml-2.0 json-glib-1.0 pangocairo
-build/sidesketch-html: src/html_compile.c src/svg.c src/svg.h src/text.c src/visual.c src/text.h src/visual.h
+build/sidesketch-html: src/html_compile.c src/svg.c src/svg.h src/text.c src/visual.c src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(shell pkg-config --cflags $(HTML_PKGS)) src/html_compile.c src/svg.c src/text.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
 
-build/sidesketch-html-sanitize: src/html_compile.c src/svg.c src/svg.h src/text.c src/visual.c src/text.h src/visual.h
+build/sidesketch-html-sanitize: src/html_compile.c src/svg.c src/svg.h src/text.c src/visual.c src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SANITIZERS) $(shell pkg-config --cflags $(HTML_PKGS)) src/html_compile.c src/svg.c src/text.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
 
-build/test-html-resource: tests/html_resource_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+build/test-html-resource: tests/html_resource_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/html_resource_ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
-build/test-html-resource20k: tests/html_resource_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/html_resource_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+build/test-html-resource20k: tests/html_resource_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/html_resource_ui.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/html_resource_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c $(LDLIBS) -o $@
 
 build/test-visual: tests/visual.c src/visual.c src/visual.h src/svg.c src/svg.h
 	@mkdir -p build
@@ -134,3 +135,7 @@ build/test-visual: tests/visual.c src/visual.c src/visual.h src/svg.c src/svg.h
 build/test-visual-sanitize: tests/visual.c src/visual.c src/visual.h src/svg.c src/svg.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SANITIZERS) -Isrc $(shell pkg-config --cflags $(HTML_PKGS)) tests/visual.c src/svg.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
+
+build/test-io: tests/io.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/file_io.h
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSIDESKETCH_TEST_IO tests/io.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@

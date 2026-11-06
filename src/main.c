@@ -123,18 +123,11 @@ int main(int argc, char **argv) {
         g_ptr_array_add(d->shapes, copy);
       }
     }
-    if (ok) {
-      char *a = g_canonicalize_filename(out, NULL),
-           *b = g_canonicalize_filename(d->path, NULL);
-      if (!strcmp(a, b))
-        ok = fail(&error, "Export must not overwrite the editable drawing");
-      g_free(a);
-      g_free(b);
-    }
     if (ok && !strcmp(options.format, "text")) {
       char *text = export_text_region(d, columns, unicode, wrapper, fenced,
                                       &options, &error);
-      ok = text && g_file_set_contents(out, text, -1, &error);
+      ok =
+          text && file_write_contents(out, d->path, text, strlen(text), &error);
       g_free(text);
     } else if (ok)
       ok = export_image_options(d, out, &options, &error);

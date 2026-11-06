@@ -352,6 +352,39 @@ class BridgeTests(unittest.TestCase):
         state=self.app.state()
         self.assertTrue(self.app.apply([{'op':'delete','id':o['id'],'expected_revision':o['revision']} for o in state['objects'] if o['id'] in ids],compact=True)['ok'])
 
+    def test_98_export_source_aliases(self):
+        self.assertEqual(self.app.cli('save','--compact').returncode,0)
+        source=Path(self.app.state()['path'])
+        before=source.read_bytes()
+        alias=self.app.root/'export-source-alias'
+        alias.symlink_to(source.parent,target_is_directory=True)
+        destination=alias/source.name
+        for format in ('svg','png','text'):
+            result=self.app.cli('export','--output',str(destination),'--format',format)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('editable drawing',result.stdout+result.stderr)
+            state=self.app.state()
+            args={'canvas':{'session':state['session'],'document':state['id'],
+                            'generation':state['generation'],'revision':state['revision']},
+                  'output':str(destination),'format':format}
+            result=subprocess.run([self.app.binary,'bridge','agent','export_canvas'],
+                                  input=json.dumps(args),text=True,capture_output=True,
+                                  env=self.app.env,timeout=5)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('editable drawing',result.stdout+result.stderr)
+            self.assertEqual(source.read_bytes(),before)
+        offline=self.app.root/'offline-source.ldv.json'
+        offline.write_bytes(before)
+        offline_alias=self.app.root/'offline-alias'
+        offline_alias.symlink_to(self.app.root,target_is_directory=True)
+        for format in ('svg','png','text'):
+            result=subprocess.run([self.app.binary,'export',str(offline),
+                                   '--output',str(offline_alias/offline.name),'--format',format],
+                                  text=True,capture_output=True,env=self.app.env,timeout=5)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('editable drawing',result.stdout+result.stderr)
+            self.assertEqual(offline.read_bytes(),before)
+
     def test_99_deep_zoom_and_scoped_focus(self):
         state=self.app.state()
         try:

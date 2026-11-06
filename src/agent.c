@@ -1252,6 +1252,7 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
       }
     }
     if (render_error) {
+      g_prefix_error(&render_error, "PNG preview unavailable: ");
       json_object_set_string_member(o, "preview_warning",
                                     render_error->message);
       g_clear_error(&render_error);

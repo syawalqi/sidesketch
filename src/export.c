@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <zlib.h>
 
 typedef struct {
@@ -216,14 +217,11 @@ static gboolean png_deflate(FILE *file, z_stream *stream, guint8 *data,
 }
 /* Cairo renders a bounded strip. The existing zlib library streams PNG rows;
  * neither transparent nor opaque exports need a full-document bitmap. */
-static gboolean png_stream(Doc *d, const char *path, ExportOptions *o, double x,
+static gboolean png_stream(Doc *d, FILE *file, ExportOptions *o, double x,
                            double y, double w, double h, double scale, int pw,
                            int ph, GError **error) {
   if (pw < 1 || ph < 1 || pw > 16384 || ph > 16384)
     return fail(error, "Invalid PNG dimensions");
-  FILE *file = fopen(path, "wb");
-  if (!file)
-    return fail(error, "Cannot create PNG: %s", g_strerror(errno));
   guint8 header[13] = {0};
   guint32 width = GUINT32_TO_BE(pw), height = GUINT32_TO_BE(ph);
   memcpy(header, &width, 4);
@@ -301,6 +299,19 @@ static gboolean region_valid(const ExportOptions *o) {
           isfinite(o->h) && fabs(o->x) <= 1000000 && fabs(o->y) <= 1000000 &&
           o->w > 0 && o->h > 0 && o->w <= 2000000 && o->h <= 2000000);
 }
+typedef struct {
+  FileTarget *target;
+  GError **error;
+} ExportOutput;
+static cairo_status_t
+export_stream_write(void *data, const unsigned char *bytes, unsigned length) {
+  ExportOutput *out = data;
+  if (out->error && *out->error)
+    return CAIRO_STATUS_WRITE_ERROR;
+  return file_target_write(out->target, bytes, length, out->error)
+             ? CAIRO_STATUS_SUCCESS
+             : CAIRO_STATUS_WRITE_ERROR;
+}
 gboolean export_image_options(Doc *d, const char *path, ExportOptions *o,
                               GError **error) {
   const char *format = o->format ? o->format : "png";
@@ -313,13 +324,6 @@ gboolean export_image_options(Doc *d, const char *path, ExportOptions *o,
     return fail(error, "Theme must be dark or light");
   if (strcmp(format, "svg") && strcmp(format, "png"))
     return fail(error, "Image format must be svg or png");
-  char *canonical = g_canonicalize_filename(path, NULL),
-       *document = d->path ? g_canonicalize_filename(d->path, NULL) : NULL;
-  gboolean same = document && !strcmp(canonical, document);
-  g_free(canonical);
-  g_free(document);
-  if (same)
-    return fail(error, "Export must not overwrite the editable drawing");
   double x, y, w, h;
   doc_bounds(d, &x, &y, &w, &h);
   if (o->region) {
@@ -356,40 +360,38 @@ gboolean export_image_options(Doc *d, const char *path, ExportOptions *o,
   GdkRGBA bg;
   if (!gdk_rgba_parse(&bg, color))
     return fail(error, "Invalid export background");
-  char *tmp = g_strconcat(path, ".tmp", NULL);
+  FileTarget *target = file_target_open(path, d->path, error);
+  if (!target)
+    return FALSE;
+  gboolean ok = FALSE;
   if (!strcmp(format, "png")) {
-    gboolean ok = png_stream(d, tmp, o, x, y, w, h, scale, pw, ph, error);
-    if (ok && g_rename(tmp, path) < 0)
-      ok = fail(error, "Cannot save export: %s", g_strerror(errno));
-    if (!ok)
-      g_unlink(tmp);
-    g_free(tmp);
-    return ok;
+    int fd = dup(file_target_fd(target));
+    FILE *file = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!file) {
+      if (fd >= 0)
+        close(fd);
+      fail(error, "Cannot open PNG stream: %s", g_strerror(errno));
+    } else
+      ok = png_stream(d, file, o, x, y, w, h, scale, pw, ph, error);
+  } else {
+    ExportOutput out = {target, error};
+    cairo_surface_t *surface = cairo_svg_surface_create_for_stream(
+        export_stream_write, &out, w, total);
+    cairo_t *c = cairo_create(surface);
+    paint_export(c, d, o, x, y, w, h);
+    cairo_status_t status = cairo_status(c);
+    cairo_destroy(c);
+    cairo_surface_finish(surface);
+    if (status == CAIRO_STATUS_SUCCESS)
+      status = cairo_surface_status(surface);
+    cairo_surface_destroy(surface);
+    ok = status == CAIRO_STATUS_SUCCESS;
+    if (!ok && (!error || !*error))
+      fail(error, "Export failed: %s", cairo_status_to_string(status));
   }
-  cairo_surface_t *surface =
-      !strcmp(format, "svg")
-          ? cairo_svg_surface_create(tmp, w, total)
-          : cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
-  cairo_t *c = cairo_create(surface);
-  if (strcmp(format, "svg"))
-    cairo_scale(c, scale, scale);
-  paint_export(c, d, o, x, y, w, h);
-  cairo_destroy(c);
-  cairo_status_t status = cairo_surface_status(surface);
-  if (!strcmp(format, "png") && status == CAIRO_STATUS_SUCCESS)
-    status = cairo_surface_write_to_png(surface, tmp);
-  cairo_surface_finish(surface);
-  if (status == CAIRO_STATUS_SUCCESS)
-    status = cairo_surface_status(surface);
-  cairo_surface_destroy(surface);
-  gboolean ok = status == CAIRO_STATUS_SUCCESS;
-  if (!ok)
-    fail(error, "Export failed: %s", cairo_status_to_string(status));
-  else if (g_rename(tmp, path) < 0)
-    ok = fail(error, "Cannot save export: %s", g_strerror(errno));
-  if (!ok)
-    g_unlink(tmp);
-  g_free(tmp);
+  if (ok)
+    ok = file_target_commit(target, error);
+  file_target_free(target);
   return ok;
 }
 gboolean export_image(Doc *d, const char *path, const char *format, int scale,
