@@ -5,7 +5,10 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.5.2"
+#define LD_VERSION "0.5.3"
+#define LD_MIN_ZOOM 0.00001
+#define LD_MAX_ZOOM 8.0
+#define LD_MAX_CAMERA 1000000000.0
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"

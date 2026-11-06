@@ -1,3 +1,32 @@
+# Validation — 2026-11-07: SideSketch 0.5.3
+
+Navigation now returns to settled rendering after 100 ms without movement,
+even while a pan control remains held. Pan release, Space release and focus
+loss share the refinement path. Existing progressive work and raster limits
+remain in place; no perpetual refresh timer was added.
+
+Zoom is 0.001–800% across UI and bridge/MCP framing. Fit Drawing uses the actual
+available viewport, including distant negative-coordinate objects. Small zoom
+percentages retain precision. Camera coordinates accept ±1 billion for framing
+margins; drawing object/region coordinate limits and file formats are unchanged.
+
+Focused checks passed: 49 core and 9 visual tests, native UI tests including
+held-pan settling, Space/focus release, minimum zoom rendering and anchoring,
+zoom limits, and fitting/rendering a 10,000-object drawing, plus 22 real bridge
+integration tests including deep zoom and MCP-tool scoped focus through the
+shared CLI transport. The 10k overview retained 3,150,724 raster bytes, within
+the unchanged 32 MiB cap; this is cache memory, not total application RAM.
+
+An initial UI check was interrupted by focus from a concurrently opened test
+window; final UI and integration runs were sequential. The new scoped-focus
+check exposed the old camera-coordinate restriction, which was fixed and the
+integration suite rerun successfully. Logs: `build/navigation-{build,core,ui,
+integration}.log`. Given the user's remaining usage budget, no extended timing
+matrix, separate MCP protocol sweep, or sanitizer run was performed. Tests used
+temporary drawings/windows; user drawings were not edited.
+
+---
+
 # Validation — 2026-11-06: SideSketch 0.5.2
 
 Added `open_canvas` to the shared MCP/native CLI catalog (17 tools). Existing

@@ -686,6 +686,78 @@ static void test_save_folder(App *a) {
   a->doc->path = original;
   g_free(folder);
 }
+static void wait_navigation(App *a) {
+  gint64 until = g_get_monotonic_time() + 300000;
+  do {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    g_usleep(1000);
+  } while (g_get_monotonic_time() < until);
+  g_assert_cmpuint(a->view_timer, ==, 0);
+  g_assert_cmpuint(a->raster_timer, ==, 0);
+}
+static void check_navigation(App *a) {
+  double old_zoom = a->zoom, old_x = a->pan_x, old_y = a->pan_y;
+  zoom_at(a, 1, 400, 300);
+  wait_navigation(a);
+  a->space = TRUE;
+  a->panning = TRUE;
+  view_changed(a);
+  gtk_widget_queue_draw(a->area);
+  wait_navigation(a);
+  /* A stationary held pan must already have rebuilt a sharp viewport. */
+  g_assert_true(a->panning);
+  g_assert_cmpuint(scene_cache_bytes(a->scene), >=,
+                   (gsize)a->width * a->height * 4);
+  GdkEventKey release = {.keyval = GDK_KEY_space};
+  key_release(a->window, &release, a);
+  g_assert_false(a->panning);
+  g_assert_cmpuint(a->view_timer, !=, 0);
+  wait_navigation(a);
+  a->panning = TRUE;
+  focus_out(a->window, NULL, a);
+  g_assert_false(a->panning);
+  g_assert_cmpuint(a->view_timer, !=, 0);
+  wait_navigation(a);
+  double wx = (400 - a->pan_x) / a->zoom;
+  zoom_at(a, 0, 400, 300);
+  g_assert_cmpfloat(a->zoom, ==, LD_MIN_ZOOM);
+  g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a->zoom_label)), ==, "0.001%");
+  g_assert_cmpfloat_with_epsilon((400 - a->pan_x) / a->zoom, wx, 1e-5);
+  wait_navigation(a);
+  g_assert_cmpuint(scene_cache_bytes(a->scene), <=, LD_MAX_RASTER);
+  zoom_at(a, 100, 400, 300);
+  g_assert_cmpfloat(a->zoom, ==, LD_MAX_ZOOM);
+  Doc *original = a->doc, *wide = doc_new("Wide navigation fixture");
+  g_ptr_array_add(wide->shapes,
+                  shape_new("rectangle", -900000, -900000, 100, 100));
+  g_ptr_array_add(wide->shapes,
+                  shape_new("rectangle", 900000, 900000, 100, 100));
+  for (guint i = 0; i < 9998; i++)
+    g_ptr_array_add(wide->shapes, shape_new("rectangle", (i % 100) * 1000,
+                                          (i / 100) * 1000, 100, 100));
+  a->doc = wide;
+  app_fit(a);
+  wait_navigation(a);
+  g_assert_cmpuint(scene_cache_bytes(a->scene), <=, LD_MAX_RASTER);
+  g_print("10k overview raster bytes: %zu\n", scene_cache_bytes(a->scene));
+  g_assert_cmpfloat(a->zoom, <, .001);
+  for (guint i = 0; i < wide->shapes->len; i++) {
+    Shape *shape = g_ptr_array_index(wide->shapes, i);
+    g_assert_cmpfloat(shape->x * a->zoom + a->pan_x, >=, 0);
+    g_assert_cmpfloat(shape->y * a->zoom + a->pan_y, >=, 0);
+    g_assert_cmpfloat((shape->x + shape->w) * a->zoom + a->pan_x, <=, a->width);
+    g_assert_cmpfloat((shape->y + shape->h) * a->zoom + a->pan_y, <=,
+                      a->height);
+  }
+  a->doc = original;
+  a->zoom = old_zoom;
+  a->pan_x = old_x;
+  a->pan_y = old_y;
+  app_refresh(a);
+  wait_navigation(a);
+  doc_free(wide);
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   /* Sanitized startup may reach the timer before the first canvas draw. */
@@ -806,6 +878,7 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_cmpstr(doc_find(a->doc, rect_id)->label, ==, "Question");
     check_note_edits(a);
     check_background_save(a);
+    check_navigation(a);
     double wx = (450 - a->pan_x) / a->zoom, wy = (350 - a->pan_y) / a->zoom;
     zoom_at(a, .5, 450, 350);
     g_assert_cmpfloat_with_epsilon((450 - a->pan_x) / a->zoom, wx, 1e-8);

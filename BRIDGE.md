@@ -21,6 +21,10 @@ are explicit errors; this strict opening path does not restore backups or create
 blank documents. See [MCP.md](MCP.md#opening-saved-drawings) for error codes,
 timeout/retry behavior and permissions.
 
+Camera zoom accepts 0.00001–8 (0.001–800%). Fit and scoped framing use the
+same limits. Viewport camera x/y accept ±1,000,000,000 so wide framing can
+include margins outside the drawing bounds. Drawing coordinate limits are unchanged.
+
 ## Read and subscribe
 
 `bridge list` prints sessions. `bridge state [--session UUID]` prints a JSON

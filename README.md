@@ -2,6 +2,8 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.5.3 restores settled detail after navigation pauses and expands zoom
+to 0.001–800%, including Fit Drawing for widely separated content.
 Version 0.5.2 adds **open_canvas** for resuming saved drawings through MCP or
 the native agent CLI, preserving existing windows and live edits. **Save As**
 starts in `~/Documents/SideSketch` for new drawings (respecting your configured
@@ -102,7 +104,7 @@ tooltips and Help in the file menu remain available.
 - Delete removes selected objects; arrows nudge by one unit (Shift: ten units).
 - `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y`: shared chronological undo/redo.
 - Space+drag or middle drag: pan. Wheel: pan; Shift+wheel: horizontal pan.
-- Ctrl+wheel or `+`/`-`: pointer/center anchored zoom from 10–800%.
+- Ctrl+wheel or `+`/`-`: pointer/center anchored zoom from 0.001–800%.
   `0`: 100%; `1`: fit drawing. Bottom controls offer the same functions.
 - `Ctrl+N/O/S/E`: new, open, save, export. `Ctrl+Shift+S`: Save as.
 - Escape cancels the current gesture or deselects. `?` opens Help.

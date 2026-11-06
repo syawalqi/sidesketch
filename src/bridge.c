@@ -470,7 +470,7 @@ static gboolean valid_options(JsonObject *o, GError **error) {
                  {"y", -1000000, 1000000, FALSE},
                  {"w", .000001, 2000000, FALSE},
                  {"h", .000001, 2000000, FALSE},
-                 {"zoom", .1, 8, FALSE},
+                 {"zoom", LD_MIN_ZOOM, LD_MAX_ZOOM, FALSE},
                  {"since_revision", 0, 9007199254740991., TRUE},
                  {"generation", 0, 9007199254740991., TRUE}};
   for (guint i = 0; i < G_N_ELEMENTS(numbers); i++)
@@ -479,8 +479,13 @@ static gboolean valid_options(JsonObject *o, GError **error) {
       GType t = JSON_NODE_HOLDS_VALUE(n) ? json_node_get_value_type(n)
                                          : G_TYPE_INVALID;
       double value = jnum(o, numbers[i].name, NAN);
+      gboolean camera =
+          !strcmp(jstr(o, "method", ""), "viewport") &&
+          (!strcmp(numbers[i].name, "x") || !strcmp(numbers[i].name, "y"));
+      double minimum = camera ? -LD_MAX_CAMERA : numbers[i].min;
+      double maximum = camera ? LD_MAX_CAMERA : numbers[i].max;
       if ((t != G_TYPE_DOUBLE && t != G_TYPE_INT64) || !isfinite(value) ||
-          value < numbers[i].min || value > numbers[i].max ||
+          value < minimum || value > maximum ||
           (numbers[i].integer && floor(value) != value))
         return fail(error, "Invalid numeric option: %s", numbers[i].name);
     }
@@ -604,7 +609,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
       shape_bounds(a->doc, s, &x, &y, &w, &h);
       a->zoom = CLAMP(MIN(MAX(1, a->width - 80) / (w + 40),
                           MAX(1, a->height - 160) / (h + 40)),
-                      .1, 8);
+                      LD_MIN_ZOOM, LD_MAX_ZOOM);
       a->pan_x = a->width / 2. - (x + w / 2) * a->zoom;
       a->pan_y = a->height / 2. - (y + h / 2) * a->zoom;
     } else if (jbool(o, "fit", FALSE))
@@ -613,8 +618,8 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
       double z = jnum(o, "zoom", a->zoom),
              x = jnum(o, "x", -a->pan_x / a->zoom),
              y = jnum(o, "y", -a->pan_y / a->zoom);
-      if (!isfinite(z) || z < .1 || z > 8 || !isfinite(x) || !isfinite(y) ||
-          fabs(x) > 1000000 || fabs(y) > 1000000) {
+      if (!isfinite(z) || z < LD_MIN_ZOOM || z > LD_MAX_ZOOM || !isfinite(x) ||
+          !isfinite(y) || fabs(x) > LD_MAX_CAMERA || fabs(y) > LD_MAX_CAMERA) {
         fail(error, "Invalid viewport");
         return NULL;
       }
@@ -928,7 +933,7 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
       else {
         double zoom = CLAMP(MIN(MAX(1, a->width - 80) / opts.w,
                                 MAX(1, a->height - 80) / opts.h),
-                            .1, 8);
+                            LD_MIN_ZOOM, LD_MAX_ZOOM);
         json_object_set_double_member(o, "zoom", zoom);
         json_object_set_double_member(o, "x",
                                       opts.x - (a->width / zoom - opts.w) / 2);

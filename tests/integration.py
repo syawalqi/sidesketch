@@ -352,4 +352,27 @@ class BridgeTests(unittest.TestCase):
         state=self.app.state()
         self.assertTrue(self.app.apply([{'op':'delete','id':o['id'],'expected_revision':o['revision']} for o in state['objects'] if o['id'] in ids],compact=True)['ok'])
 
+    def test_99_deep_zoom_and_scoped_focus(self):
+        state=self.app.state()
+        try:
+            result=self.app.cli('viewport','--zoom','0.00001','--compact')
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(json.loads(result.stdout)['result']['zoom'],0.00001)
+            current=self.app.state()
+            ref={'session':current['session'],'document':current['id'],
+                 'generation':current['generation'],'revision':current['revision']}
+            args={'canvas':ref,'scope':{'kind':'region','x':-900000,'y':-900000,'w':1800100,'h':1800100}}
+            result=subprocess.run([self.app.binary,'bridge','agent','focus_canvas'],
+                                  input=json.dumps(args),text=True,capture_output=True,
+                                  env=self.app.env,timeout=5)
+            self.assertEqual(result.returncode,0,result.stderr)
+            focused=self.app.state()
+            self.assertGreaterEqual(focused['zoom'],0.00001)
+            self.assertLess(focused['zoom'],0.001)
+            self.assertEqual(focused['revision'],state['revision'])
+        finally:
+            self.app.cli('viewport','--zoom',str(state['zoom']),
+                         '--x',str(state['viewport']['x']),
+                         '--y',str(state['viewport']['y']),'--compact')
+
 if __name__=='__main__':unittest.main(verbosity=2)
