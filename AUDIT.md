@@ -25,8 +25,9 @@ fix stage addresses A1–A4 through shared file I/O and recovery modules: export
 identity checks/pinned destinations, exclusive temporary files, backups for
 formats 1–4, file/directory synchronization, and dirty recovered content on write
 failure. A7 is reduced by these extractions; additional UI/dispatch debt remains.
-See current VALIDATION.md for regression evidence. A5/A6/A8 remain pending until
-the transport and build/check stages are verified.
+See current VALIDATION.md for regression evidence. A5 is addressed by extracted
+client transport with one deadline and conservative incomplete-discovery errors.
+A6 and dead-store cleanup remain pending until the build/check stage is verified.
 
 ## Findings, highest priority first
 

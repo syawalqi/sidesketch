@@ -54,6 +54,14 @@ static void drag(App *a, const char *tool, double x, double y, double xx,
   mouse(a, xx, yy, 2, state);
   mouse(a, xx, yy, 3, state);
 }
+static JsonNode *req(const char *method, const char *actor) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "id", "test");
+  json_object_set_string_member(o, "method", method);
+  json_object_set_string_member(o, "actor", actor);
+  return n;
+}
 static JsonNode *agent(App *a, const char *cmd, GError **error) {
   JsonNode *n = req("apply", "test-agent");
   JsonObject *o = json_node_get_object(n);

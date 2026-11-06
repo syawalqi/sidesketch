@@ -1,3 +1,25 @@
+# Audit fixes — transport deadlines, 2026-11-07
+
+Client transport, discovery, CLI orchestration and editor launching are now in
+bridge_client.c, separate from the bridge server and its private HTML jobs.
+Nonblocking socket I/O uses one monotonic ten-second call deadline, including
+opening's initial/final discovery; peer probes have a one-second cap. Incomplete
+scans return explicit errors, targeted reuse can ignore unrelated stalled peers,
+and existing watch streams have no deadline after their handshake. Response
+shapes, revision checks and uncertain-write guidance remain compatible.
+
+Passed: 23 native bridge/CLI integrations, 13 MCP checks, 5 saved-file opening
+checks and 5 new headless discovery scenarios. The new timing case spends about
+four seconds discovering delayed peers before pausing editor startup, and still
+returns the total-deadline TIMEOUT around ten seconds. Other cases cover partial
+scans with no launch, healthy ownership beside a stalled peer and an owner whose
+initial layout is still opening. Paused-startup fixtures now select the tested
+binary's GCC ASan runtime before the interposer, preserving instrumentation.
+
+Evidence: build/audit/stage2-{integration,mcp,saved-open,discovery}.log.
+
+---
+
 # Audit fixes — file safety and recovery, 2026-11-07
 
 Shared file_io/document_io modules now protect exports by file and parent

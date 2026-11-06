@@ -10,6 +10,7 @@ import time
 import unittest
 from integration import BIN, Connection, RunningApp
 from mcp import MCP
+from startup import startup_interposer, paused_environment
 
 
 class SavedOpenTests(unittest.TestCase):
@@ -30,28 +31,7 @@ class SavedOpenTests(unittest.TestCase):
         cls.client.data("save_canvas", canvas=edited["canvas"])
         cls.fixture = Path(cls.app.state()["path"]).read_bytes()
         cls.saved = json.loads(cls.fixture)
-        # A test-only interposer pauses new editors before GTK initialization.
-        # This makes timeout/cancellation deterministic without production hooks.
-        source = cls.app.root / "pause.c"
-        source.write_text('''#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <unistd.h>
-int gtk_init_check(int *argc, char ***argv) {
-  const char *marker = getenv("SS_TEST_PAUSE_MARKER");
-  if (marker) {
-    FILE *file = fopen(marker, "w");
-    if (file) { fprintf(file, "%ld", (long)getpid()); fclose(file); }
-    raise(SIGSTOP);
-  }
-  int (*original)(int *, char ***) = dlsym(RTLD_NEXT, "gtk_init_check");
-  return original(argc, argv);
-}
-''')
-        cls.interposer = cls.app.root / "pause.so"
-        subprocess.run(["cc", "-shared", "-fPIC", str(source), "-ldl", "-o", str(cls.interposer)], check=True)
+        cls.interposer = startup_interposer(cls.app.root)
 
     @classmethod
     def tearDownClass(cls):
@@ -213,8 +193,7 @@ int gtk_init_check(int *argc, char ***argv) {
             with self.subTest(cancel=cancel):
                 path = self.file("cancel" if cancel else "timeout")
                 marker = self.app.root / ("cancel.pid" if cancel else "timeout.pid")
-                client = MCP(self.app.env | {"LD_PRELOAD": str(self.interposer),
-                                            "SS_TEST_PAUSE_MARKER": str(marker)})
+                client = MCP(paused_environment(self.app.env, self.interposer, marker))
                 pid = None
                 try:
                     client.write({"jsonrpc": "2.0", "id": "opening", "method": "tools/call",

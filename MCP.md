@@ -104,7 +104,7 @@ access. It uses the normal native loader, format/object/size limits and file
 locks. It does not create missing documents, restore backups, overwrite the
 source, or fall back to an empty canvas on failure. Error codes include
 `FILE_NOT_FOUND`, `FILE_ACCESS`, `LOAD_FAILED`, `LOCKED`, `DISPLAY_UNAVAILABLE`,
-`STARTUP_FAILED`, `CANCELLED`, and `TIMEOUT`. Startup waits up to ten seconds;
+`STARTUP_FAILED`, `CANCELLED`, and `TIMEOUT`. One ten-second client deadline covers discovery and startup readiness;
 after cancellation or timeout, discover canvases before retrying because the
 editor may still finish opening. Access comes from the local connector's
 existing permissions, not from a sandbox bypass.

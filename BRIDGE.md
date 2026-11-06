@@ -25,6 +25,12 @@ Camera zoom accepts 0.00001–8 (0.001–800%). Fit and scoped framing use the
 same limits. Viewport camera x/y accept ±1,000,000,000 so wide framing can
 include margins outside the drawing bounds. Drawing coordinate limits are unchanged.
 
+Client discovery and opening share one ten-second deadline, including initial
+and final probes; each peer probe is capped at one second. An incomplete scan
+returns TIMEOUT instead of an authoritative empty list or a duplicate launch.
+Targeted opening can reuse a known healthy owner despite an unrelated stalled
+peer. Established watch streams remain unbounded after their handshake.
+
 ## Read and subscribe
 
 `bridge list` prints sessions. `bridge state [--session UUID]` prints a JSON
