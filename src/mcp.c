@@ -26,10 +26,14 @@ struct Server {
 };
 static const char *instructions =
     "SideSketch is a local editable canvas. First list_canvases or "
-    "create_canvas, then inspect_canvas. "
+    "create_canvas for a new drawing, or open_canvas with an absolute path "
+    "to resume a saved drawing, then inspect_canvas. "
     "Copy the returned canvas reference into calls; revision conflicts require "
     "a fresh inspection. "
-    "Use compose_html for saved native-2 HTML/CSS pages (existing native-1 pages retain their profile), inspect_html to read source, and detach_html to keep shapes without source. Canvas edits pause HTML replacement; preserve human revisions with native edits unless explicitly resuming. "
+    "Use compose_html for saved native-2 HTML/CSS pages (existing native-1 "
+    "pages retain their profile), inspect_html to read source, and detach_html "
+    "to keep shapes without source. Canvas edits pause HTML replacement; "
+    "preserve human revisions with native edits unless explicitly resuming. "
     "Use compose for primitives or button/input/card recipes, arrange for "
     "layout, and style for shared styles. "
     "Recipe members share parent=id: target {group:id} to move a whole recipe. "
@@ -168,9 +172,20 @@ static JsonNode *versions(void) {
   return n;
 }
 static const char *execution_code(const char *message) {
-  const char *codes[] = {
-      "BUSY",         "CONFLICT", "DRAWING_CHANGED", "UPGRADE_REQUIRED",
-      "DISCONNECTED", NULL};
+  const char *codes[] = {"BUSY",
+                         "CONFLICT",
+                         "DRAWING_CHANGED",
+                         "UPGRADE_REQUIRED",
+                         "DISCONNECTED",
+                         "FILE_NOT_FOUND",
+                         "FILE_ACCESS",
+                         "LOAD_FAILED",
+                         "LOCKED",
+                         "DISPLAY_UNAVAILABLE",
+                         "STARTUP_FAILED",
+                         "CANCELLED",
+                         "TIMEOUT",
+                         NULL};
   for (int i = 0; codes[i]; i++)
     if (strstr(message, codes[i]))
       return codes[i];
@@ -187,12 +202,24 @@ static JsonNode *tool_result(JsonNode *data, GError *error, gboolean modern) {
   JsonObject *so = json_node_get_object(structured);
   JsonNode *image = NULL;
   if (error) {
-    json_object_set_string_member(so, "code", execution_code(error->message));
+    const char *code = execution_code(error->message);
+    gboolean opening_error =
+        !strcmp(code, "FILE_NOT_FOUND") || !strcmp(code, "FILE_ACCESS") ||
+        !strcmp(code, "LOAD_FAILED") || !strcmp(code, "LOCKED") ||
+        !strcmp(code, "DISPLAY_UNAVAILABLE") ||
+        !strcmp(code, "STARTUP_FAILED") || !strcmp(code, "TIMEOUT") ||
+        !strcmp(code, "CANCELLED");
+    json_object_set_string_member(so, "code", code);
     json_object_set_string_member(so, "message", error->message);
     json_object_set_string_member(
         so, "recovery",
-        "Inspect the current canvas before retrying. Disconnected or cancelled "
-        "writes may have committed; never replay automatically.");
+        opening_error
+            ? "Check the requested file and connector access. Discover "
+              "canvases "
+              "before retrying an uncertain open; a window may still appear."
+            : "Inspect the current canvas before retrying. Disconnected or "
+              "cancelled "
+              "writes may have committed; never replay automatically.");
     const char *index = strstr(error->message, "command[");
     unsigned command;
     if (index && sscanf(index, "command[%u]", &command) == 1)

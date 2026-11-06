@@ -12,6 +12,15 @@ without initializing GTK or opening a window. The shared libraries are dynamical
 linked; the short-lived CLI's peak RSS is measured separately from the editor.
 Any coding agent able to execute local commands can use this interface.
 
+SideSketch 0.5.2 also supports `bridge agent open_canvas` with JSON input
+`{"path":"/absolute/path/drawing.ldv.json"}`. It opens a separate visible editor
+or returns the existing live canvas for the same resolved file. Its response
+contains `canvas`, `pid`, `name`, `path`, and `reused`. Inspect the returned canvas
+before editing. Missing files, loading errors, file locks and display failures
+are explicit errors; this strict opening path does not restore backups or create
+blank documents. See [MCP.md](MCP.md#opening-saved-drawings) for error codes,
+timeout/retry behavior and permissions.
+
 ## Read and subscribe
 
 `bridge list` prints sessions. `bridge state [--session UUID]` prints a JSON

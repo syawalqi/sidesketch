@@ -1,0 +1,257 @@
+"""Saved-file opening against temporary drawings; never edits a user's canvas."""
+import concurrent.futures
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+import unittest
+from integration import BIN, Connection, RunningApp
+from mcp import MCP
+
+
+class SavedOpenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = RunningApp()
+        cls.client = MCP(cls.app.env)
+        state = cls.app.state()
+        ref = {"session": state["session"], "document": state["id"],
+               "generation": state["generation"], "revision": state["revision"]}
+        page = cls.client.data("compose_html", canvas=ref, width=360, x=0, y=0,
+                               html='<html><body><button id="go">Go</button></body></html>')
+        edited = cls.client.data("apply_edits", canvas=page["canvas"], include_image=False,
+                                commands=[{"op": "create", "shape": shape} for shape in (
+                                    {"id": "a", "type": "rectangle", "label": "Start"},
+                                    {"id": "b", "type": "rectangle", "x": 300},
+                                    {"id": "link", "type": "arrow", "from": "a", "to": "b"})])
+        cls.client.data("save_canvas", canvas=edited["canvas"])
+        cls.fixture = Path(cls.app.state()["path"]).read_bytes()
+        cls.saved = json.loads(cls.fixture)
+        # A test-only interposer pauses new editors before GTK initialization.
+        # This makes timeout/cancellation deterministic without production hooks.
+        source = cls.app.root / "pause.c"
+        source.write_text('''#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int gtk_init_check(int *argc, char ***argv) {
+  const char *marker = getenv("SS_TEST_PAUSE_MARKER");
+  if (marker) {
+    FILE *file = fopen(marker, "w");
+    if (file) { fprintf(file, "%ld", (long)getpid()); fclose(file); }
+    raise(SIGSTOP);
+  }
+  int (*original)(int *, char ***) = dlsym(RTLD_NEXT, "gtk_init_check");
+  return original(argc, argv);
+}
+''')
+        cls.interposer = cls.app.root / "pause.so"
+        subprocess.run(["cc", "-shared", "-fPIC", str(source), "-ldl", "-o", str(cls.interposer)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        cls.app.close()
+
+    def setUp(self):
+        self.children = []
+
+    def tearDown(self):
+        for result in self.children:
+            try: os.kill(result["pid"], signal.SIGTERM)
+            except ProcessLookupError: pass
+        for result in self.children:
+            socket = self.socket_path(result["canvas"])
+            deadline = time.monotonic() + 5
+            while socket.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertFalse(socket.exists(), "Temporary editor did not close")
+
+    def file(self, name):
+        path = self.app.root / (name + ".ldv.json")
+        path.write_bytes(self.fixture)
+        return path
+
+    def socket_path(self, canvas):
+        return self.app.socket_dir / ("live-" + canvas["session"] + ".sock")
+
+    def state(self, canvas):
+        connection = Connection(self.socket_path(canvas))
+        try: return connection.request(method="state")["result"]
+        finally: connection.close()
+
+    def opened(self, path, client=None):
+        result = (client or self.client).data("open_canvas", path=str(path))
+        if not result["reused"]:
+            self.children.append(result)
+        return result
+
+    def error(self, path, code, client=None):
+        reply = (client or self.client).call("open_canvas", path=str(path))["result"]
+        self.assertTrue(reply["isError"], reply)
+        self.assertEqual(reply["structuredContent"]["code"], code, reply)
+
+    def test_01_preserve_file_and_reuse_live_state(self):
+        path = self.file("saved drawing with spaces")
+        original = self.app.state()
+        opened = self.opened(path)
+        self.assertFalse(opened["reused"])
+        loaded = self.state(opened["canvas"])
+        self.assertEqual(loaded["id"], self.saved["id"])
+        self.assertEqual(loaded["revision"], self.saved["revision"])
+        self.assertEqual(loaded["objects"], self.saved["objects"])
+        self.assertFalse(loaded["can_undo"])
+        memory = {}
+        for line in Path(f'/proc/{opened["pid"]}/smaps_rollup').read_text().splitlines():
+            if line.startswith(("Rss:", "Pss:")):
+                key, value, unit = line.split()
+                memory[key.rstrip(":") + "_KiB"] = int(value)
+        Path("build/saved-open-memory.json").write_text(json.dumps(
+            {"object_count": len(loaded["objects"]), "editor_idle": memory}, indent=2) + "\n")
+        self.assertEqual(path.read_bytes(), self.fixture)
+        self.assertFalse(Path(str(path) + ".bak").exists())
+        for page_id, page in self.saved["html_pages"].items():
+            info = self.client.data("inspect_html", canvas=opened["canvas"], page_id=page_id)
+            self.assertEqual(info["html_page"], page | {"object_count": len(page["members"])})
+        edited = self.client.data("apply_edits", canvas=opened["canvas"], include_image=False,
+                                  commands=[{"op": "move", "id": "a", "dx": 17}])
+        alias = self.app.root / "alias.ldv.json"
+        alias.symlink_to(path)
+        before = self.state(edited["canvas"])
+        reused = self.opened(alias)
+        after = self.state(reused["canvas"])
+        self.assertTrue(reused["reused"])
+        self.assertEqual(reused["canvas"], edited["canvas"])
+        self.assertEqual(reused["path"], str(path.resolve()))
+        for field in ("objects", "selection", "viewport", "zoom", "can_undo"):
+            self.assertEqual(before[field], after[field])
+        current = self.app.state()
+        for field in ("id", "revision", "objects", "selection", "viewport"):
+            self.assertEqual(original[field], current[field])
+
+    def test_02_failures_do_not_recover_or_create(self):
+        self.error("relative.ldv.json", "FILE_ACCESS")
+        missing = self.app.root / "missing.ldv.json"
+        self.error(missing, "FILE_NOT_FOUND")
+        self.assertFalse(missing.exists())
+        self.error(self.app.root, "FILE_ACCESS")
+        bad = self.app.root / "broken.ldv.json"
+        bad.write_text("broken")
+        backup = Path(str(bad) + ".bak")
+        backup.write_bytes(self.fixture)
+        before = self.client.data("list_canvases")["items"]
+        self.error(bad, "LOAD_FAILED")
+        self.assertEqual(bad.read_text(), "broken")
+        self.assertEqual(backup.read_bytes(), self.fixture)
+        locked = self.file("locked")
+        with open(str(locked) + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.error(locked, "LOCKED")
+        locked.chmod(0)
+        try: self.error(locked, "FILE_ACCESS")
+        finally: locked.chmod(0o600)
+        oversized = self.app.root / "oversized.ldv.json"
+        with oversized.open("wb") as stream: stream.truncate(32 * 1024 * 1024 + 1)
+        self.error(oversized, "LOAD_FAILED")
+        after = self.client.data("list_canvases")["items"]
+        self.assertEqual({x["session"] for x in before}, {x["session"] for x in after})
+
+    def test_03_display_failure_and_cli(self):
+        path = self.file("no-display")
+        client = MCP(self.app.env | {"DISPLAY": "", "WAYLAND_DISPLAY": "", "GDK_BACKEND": "x11"})
+        try: self.error(path, "DISPLAY_UNAVAILABLE", client)
+        finally: client.close()
+        self.assertEqual(path.read_bytes(), self.fixture)
+        # A functioning display is insufficient if bridge publication fails.
+        runtime = self.app.root / "bad-runtime"
+        runtime.mkdir()
+        (runtime / "sidesketch").write_text("not a directory")
+        client = MCP(self.app.env | {"XDG_RUNTIME_DIR": str(runtime), "GDK_BACKEND": "x11"})
+        try: self.error(path, "STARTUP_FAILED", client)
+        finally: client.close()
+        self.assertEqual(path.read_bytes(), self.fixture)
+        # A failed launch released the lock; CLI uses exactly the same tool.
+        result = subprocess.run([BIN, "bridge", "agent", "open_canvas"],
+                                input=json.dumps({"path": str(path)}), text=True,
+                                capture_output=True, env=self.app.env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        opened = json.loads(result.stdout)
+        self.children.append(opened)
+        self.assertFalse(opened["reused"])
+
+    def test_04_concurrent_openers(self):
+        path = self.file("concurrent")
+        other = MCP(self.app.env)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(client.data, "open_canvas", path=str(path))
+                           for client in (self.client, other)]
+                results = []
+                failures = []
+                for future in futures:
+                    try:
+                        result = future.result(timeout=15)
+                        results.append(result)
+                        if not any(x["pid"] == result["pid"] for x in self.children):
+                            self.children.append(result)
+                    except Exception as error:
+                        failures.append(error)
+            if failures:
+                raise failures[0]
+            self.assertEqual(results[0]["canvas"], results[1]["canvas"])
+            self.assertEqual(sorted(x["reused"] for x in results), [False, True])
+            self.assertEqual(path.read_bytes(), self.fixture)
+        finally: other.close()
+
+    def test_05_timeout_and_cancelled_open_can_finish(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                path = self.file("cancel" if cancel else "timeout")
+                marker = self.app.root / ("cancel.pid" if cancel else "timeout.pid")
+                client = MCP(self.app.env | {"LD_PRELOAD": str(self.interposer),
+                                            "SS_TEST_PAUSE_MARKER": str(marker)})
+                pid = None
+                try:
+                    client.write({"jsonrpc": "2.0", "id": "opening", "method": "tools/call",
+                                  "params": {"name": "open_canvas", "arguments": {"path": str(path)}}})
+                    deadline = time.monotonic() + 4
+                    while not marker.exists() and time.monotonic() < deadline: time.sleep(.01)
+                    self.assertTrue(marker.exists(), "Editor did not reach startup pause")
+                    pid = int(marker.read_text())
+                    if cancel:
+                        client.write({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                      "params": {"requestId": "opening"}})
+                        # Ping is serviced while cancellation releases the worker.
+                        self.assertEqual(client.rpc("ping", {})["result"], {})
+                        # Discovery queues behind the cancelled worker.
+                        client.data("list_canvases")
+                    else:
+                        reply = client.read(timeout=12)
+                        self.assertEqual(reply["result"]["structuredContent"]["code"], "TIMEOUT")
+                    # Resuming after the parent closed its pipe must not SIGPIPE.
+                    os.kill(pid, signal.SIGCONT)
+                    deadline = time.monotonic() + 5
+                    found = None
+                    while time.monotonic() < deadline:
+                        found = next((s for s in self.client.data("list_canvases")["items"]
+                                      if s["pid"] == pid), None)
+                        if found: break
+                        time.sleep(.02)
+                    self.assertIsNotNone(found, "Late successful editor did not survive pipe closure")
+                    self.children.append(found)
+                    pid = None
+                    self.assertEqual(path.read_bytes(), self.fixture)
+                finally:
+                    if pid:
+                        os.kill(pid, signal.SIGCONT)
+                        os.kill(pid, signal.SIGTERM)
+                    client.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

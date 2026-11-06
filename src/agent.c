@@ -242,6 +242,13 @@ static const Tool tools[] = {
      "Open a separate empty canvas; returns its canvas reference. Existing "
      "windows stay open. Requires a desktop display.",
      TRUE},
+    {"open_canvas",
+     "Open an existing drawing at an absolute path in a separate visible "
+     "editor, or reuse its open canvas including unsaved edits. Returns the "
+     "current canvas reference; inspect before editing. Never restores a "
+     "backup or creates a missing file. Requires desktop/file access in the "
+     "connector. On timeout/cancellation, list canvases before retrying.",
+     TRUE},
     {"inspect_canvas",
      "Inspect a revision: paginated objects, measured text facts, group bounds "
      "and inline PNG. Scope by document, viewport, object, group or region. "
@@ -297,13 +304,16 @@ JsonNode *agent_catalog(void) {
     JsonObject *o = json_node_get_object(entry);
     json_object_set_string_member(o, "name", t->name);
     json_object_set_string_member(o, "description", t->description);
-    if (strcmp(t->name, "list_canvases") && strcmp(t->name, "create_canvas")) {
+    if (strcmp(t->name, "list_canvases") && strcmp(t->name, "create_canvas") &&
+        strcmp(t->name, "open_canvas")) {
       property(s, "canvas", canvas_schema(), TRUE);
       property(s, "actor", string_schema(64), FALSE);
       property(s, "include_image", schema("boolean"), FALSE);
     }
     if (!strcmp(t->name, "create_canvas"))
       property(s, "name", string_schema(4096), FALSE);
+    if (!strcmp(t->name, "open_canvas"))
+      property(s, "path", string_schema(4096), TRUE);
     if (!strcmp(t->name, "compose_html") || !strcmp(t->name, "inspect_html") ||
         !strcmp(t->name, "detach_html"))
       property(s, "page_id", string_schema(128),
@@ -382,7 +392,8 @@ JsonNode *agent_catalog(void) {
     }
     JsonNode *example = json_object_node();
     JsonObject *example_args = json_node_get_object(example);
-    if (strcmp(t->name, "list_canvases") && strcmp(t->name, "create_canvas")) {
+    if (strcmp(t->name, "list_canvases") && strcmp(t->name, "create_canvas") &&
+        strcmp(t->name, "open_canvas")) {
       JsonObject *ref = json_object_new();
       json_object_set_string_member(ref, "session",
                                     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
@@ -394,6 +405,9 @@ JsonNode *agent_catalog(void) {
     }
     if (!strcmp(t->name, "create_canvas"))
       json_object_set_string_member(example_args, "name", "Design draft");
+    if (!strcmp(t->name, "open_canvas"))
+      json_object_set_string_member(example_args, "path",
+                                    "/absolute/path/drawing.ldv.json");
     if (!strcmp(t->name, "compose_html")) {
       json_object_set_string_member(
           example_args, "html",

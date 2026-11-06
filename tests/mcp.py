@@ -78,8 +78,8 @@ class ProtocolTests(unittest.TestCase):
                 client=MCP(env,version)
                 try:
                     catalog=client.rpc('tools/list',{})['result']['tools']
-                    self.assertEqual(len(catalog),16)
-                    self.assertEqual(len({t['name'] for t in catalog}),16)
+                    self.assertEqual(len(catalog),17)
+                    self.assertEqual(len({t['name'] for t in catalog}),17)
                     for tool in catalog:
                         self.assertFalse(tool['inputSchema']['additionalProperties'])
                     self.assertEqual(client.data('list_canvases')['items'],[])
@@ -129,7 +129,7 @@ class ProtocolTests(unittest.TestCase):
                         client.write({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':'slow'}})
                         self.assertEqual(client.rpc('ping',{})['result'],{})
                         time.sleep(.1)
-                        self.assertEqual(len(client.rpc('tools/list',{})['result']['tools']),16)
+                        self.assertEqual(len(client.rpc('tools/list',{})['result']['tools']),17)
                     thread.join(timeout=3);self.assertFalse(thread.is_alive());self.assertEqual(len(received),1)
                 finally:client.close();server.close()
 

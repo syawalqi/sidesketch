@@ -1,7 +1,9 @@
 #include "ld.h"
+#include <errno.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -1696,12 +1698,37 @@ static void export_refresh(GtkWidget *w, gpointer data) {
     gtk_text_buffer_set_text(buffer, "", 0);
   gtk_widget_queue_draw(e->preview);
 }
+static char *drawing_save_folder(Doc *doc, GError **error) {
+  char *current = doc->path ? g_path_get_dirname(doc->path) : NULL;
+  char *internal =
+      g_build_filename(g_get_user_data_dir(), LD_STORAGE_ID, "drawings", NULL);
+  gboolean managed = !current || !g_strcmp0(current, internal);
+  g_free(internal);
+  if (!managed)
+    return current;
+  g_free(current);
+  const char *documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+  char *fallback =
+      documents ? NULL : g_build_filename(g_get_home_dir(), "Documents", NULL);
+  char *folder =
+      g_build_filename(documents ? documents : fallback, "SideSketch", NULL);
+  g_free(fallback);
+  if (g_mkdir_with_parents(folder, 0700) < 0) {
+    fail(error, "Cannot create SideSketch drawings folder: %s",
+         g_strerror(errno));
+    g_free(folder);
+    return NULL;
+  }
+  return folder;
+}
 static char *choose_path(App *a, const char *title, GtkFileChooserAction mode,
-                         const char *name) {
+                         const char *name, const char *folder) {
   GtkWidget *d = gtk_file_chooser_dialog_new(
       title, GTK_WINDOW(a->window), mode, "Cancel", GTK_RESPONSE_CANCEL,
       mode == GTK_FILE_CHOOSER_ACTION_SAVE ? "Save" : "Open",
       GTK_RESPONSE_ACCEPT, NULL);
+  if (folder)
+    gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(d), folder);
   if (mode == GTK_FILE_CHOOSER_ACTION_SAVE) {
     gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(d), TRUE);
     gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(d),
@@ -1874,7 +1901,7 @@ static void export_dialog(App *a) {
     char *filename = g_strdup_printf("%s.%s", a->doc->name,
                                      !strcmp(format, "text") ? "txt" : format),
          *path = choose_path(a, "Export drawing", GTK_FILE_CHOOSER_ACTION_SAVE,
-                             filename);
+                             filename, NULL);
     g_free(filename);
     if (!path)
       continue;
@@ -2410,18 +2437,25 @@ static void action(App *a, const char *name) {
     }
     g_free(path);
   } else if (!strcmp(name, "open")) {
-    char *p =
-        choose_path(a, "Open drawing", GTK_FILE_CHOOSER_ACTION_OPEN, NULL);
+    char *p = choose_path(a, "Open drawing", GTK_FILE_CHOOSER_ACTION_OPEN, NULL,
+                          NULL);
     if (p) {
       open_doc(a, p);
       g_free(p);
     }
   } else if (!strcmp(name, "saveas") || !strcmp(name, "duplicate")) {
-    char *p = choose_path(a, "Save editable drawing",
-                          GTK_FILE_CHOOSER_ACTION_SAVE, "drawing.ldv.json");
+    GError *e = NULL;
+    char *folder = drawing_save_folder(a->doc, &e);
+    if (!folder) {
+      report_error(a, e);
+      return;
+    }
+    char *p =
+        choose_path(a, "Save editable drawing", GTK_FILE_CHOOSER_ACTION_SAVE,
+                    "drawing.ldv.json", folder);
+    g_free(folder);
     if (!p)
       return;
-    GError *e = NULL;
     if (a->doc->path && !strcmp(p, a->doc->path)) {
       app_save(a);
       g_free(p);
@@ -2937,9 +2971,75 @@ static void responsive(GtkWidget *widget, GtkAllocation *allocation,
   g_list_free(children);
 }
 
+/* Only strict connector startup writes here. The parent owns the read end;
+ * cancellation can close it at any time, so this editor ignores SIGPIPE. */
+static void open_startup_report(const char *message) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_boolean_member(o, "ready", !message);
+  if (message) {
+    char *bounded = g_strndup(message, 512);
+    char *valid = g_utf8_make_valid(bounded, -1);
+    json_object_set_string_member(o, "message", valid);
+    g_free(valid);
+    g_free(bounded);
+  }
+  char *json = json_string(n, FALSE), *line = g_strconcat(json, "\n", NULL);
+  gsize len = strlen(line), sent = 0;
+  while (sent < len) {
+    ssize_t count = write(STDOUT_FILENO, line + sent, len - sent);
+    if (count < 0 && errno == EINTR)
+      continue;
+    if (count <= 0)
+      break;
+    sent += count;
+  }
+  close(STDOUT_FILENO);
+  g_free(line);
+  g_free(json);
+  json_node_free(n);
+}
+static gboolean open_startup_ready(gpointer data) {
+  App *a = data;
+  app_fit(a);
+  a->opening = FALSE;
+  open_startup_report(NULL);
+  return G_SOURCE_REMOVE;
+}
 static int app_run_full(int argc, char **argv, const char *path,
-                        const char *new_name) {
-  gtk_init(&argc, &argv);
+                        const char *new_name, gboolean strict) {
+  Doc *opened = NULL;
+  if (strict) {
+    signal(SIGPIPE, SIG_IGN);
+    GStatBuf info;
+    GError *error = NULL;
+    if (g_stat(path, &info) < 0 || !S_ISREG(info.st_mode)) {
+      open_startup_report(
+          "FILE_ACCESS: Drawing must be an accessible existing regular file");
+      return 1;
+    }
+    opened = doc_new("Untitled");
+    gboolean locked = doc_lock(opened, path, &error);
+    if (!locked || !doc_load(opened, path, &error)) {
+      const char *code = locked ? "LOAD_FAILED"
+                         : strstr(error->message, "already open")
+                             ? "LOCKED"
+                             : "FILE_ACCESS";
+      char *message = g_strdup_printf("%s: %s", code, error->message);
+      open_startup_report(message);
+      g_free(message);
+      g_clear_error(&error);
+      doc_free(opened);
+      return 1;
+    }
+    if (!gtk_init_check(&argc, &argv)) {
+      open_startup_report(
+          "DISPLAY_UNAVAILABLE: Cannot connect to the desktop display");
+      doc_free(opened);
+      return 1;
+    }
+  } else
+    gtk_init(&argc, &argv);
   g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
                TRUE, "gtk-enable-animations", FALSE, NULL);
   GtkCssProvider *provider = gtk_css_provider_new();
@@ -2949,6 +3049,10 @@ static int app_run_full(int argc, char **argv, const char *path,
       GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
   g_object_unref(provider);
   App a = {0};
+  a.opening = strict;
+  guint sigterm = 0, sigint = 0;
+  guint fit_timer = 0;
+  int exit_code = 0;
   a.tool = g_strdup("select");
   a.stroke = g_strdup(palette[0]);
   a.fill = g_strdup("none");
@@ -2975,9 +3079,9 @@ static int app_run_full(int argc, char **argv, const char *path,
       json_node_free(n);
     g_free(settings);
   }
-  a.doc = doc_new(new_name ? new_name : "Untitled");
+  a.doc = opened ? opened : doc_new(new_name ? new_name : "Untitled");
   GError *startup_error = NULL;
-  if (initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
+  if (!strict && initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
     if (!doc_load(a.doc, initial, &startup_error)) {
       char *bak = g_strconcat(initial, ".bak", NULL);
       if (g_file_test(bak, G_FILE_TEST_IS_REGULAR)) {
@@ -2995,7 +3099,7 @@ static int app_run_full(int argc, char **argv, const char *path,
       }
       g_free(bak);
     }
-  } else if (initial) {
+  } else if (!strict && initial) {
     if (doc_lock(a.doc, initial, &startup_error)) {
       a.doc->dirty = TRUE;
       doc_save(a.doc, &startup_error);
@@ -3174,20 +3278,38 @@ static int app_run_full(int argc, char **argv, const char *path,
   g_signal_connect(a.window, "delete-event", G_CALLBACK(closing), &a);
   GError *bridge_error = NULL;
   a.bridge = bridge_start(&a, &bridge_error);
+  if (strict && !a.bridge) {
+    char *message =
+        g_strdup_printf("STARTUP_FAILED: %s", bridge_error->message);
+    open_startup_report(message);
+    a.opening = FALSE;
+    g_free(message);
+    g_clear_error(&bridge_error);
+    exit_code = 1;
+    goto finish;
+  }
   gtk_widget_show_all(a.window);
   toolbar_sync(&a);
   gtk_widget_hide(a.appearance);
   app_refresh(&a);
   gtk_widget_grab_focus(a.area);
-  g_timeout_add(100, first_fit, &a);
-  guint sigterm = g_unix_signal_add(SIGTERM, signal_quit, &a);
-  guint sigint = g_unix_signal_add(SIGINT, signal_quit, &a);
+  fit_timer = g_timeout_add(100, strict ? open_startup_ready : first_fit, &a);
+  sigterm = g_unix_signal_add(SIGTERM, signal_quit, &a);
+  sigint = g_unix_signal_add(SIGINT, signal_quit, &a);
   if (startup_error)
     report_error(&a, startup_error);
   if (bridge_error)
     report_error(&a, bridge_error);
   save_settings(&a);
   gtk_main();
+finish:
+  if (fit_timer) {
+    GSource *fit = g_main_context_find_source_by_id(NULL, fit_timer);
+    if (fit)
+      g_source_destroy(fit);
+  }
+  if (a.opening)
+    open_startup_report("STARTUP_FAILED: Editor closed before readiness");
   if (a.save_timer)
     g_source_remove(a.save_timer);
   if (a.preview_timer)
@@ -3200,8 +3322,10 @@ static int app_run_full(int argc, char **argv, const char *path,
     g_source_remove(a.raster_timer);
   if (a.cleanup_timer)
     g_source_remove(a.cleanup_timer);
-  g_source_remove(sigterm);
-  g_source_remove(sigint);
+  if (sigterm)
+    g_source_remove(sigterm);
+  if (sigint)
+    g_source_remove(sigint);
   if (a.saving)
     app_save(&a);
   bridge_stop(a.bridge);
@@ -3218,11 +3342,14 @@ static int app_run_full(int argc, char **argv, const char *path,
   g_free(a.agent_actor);
   g_free(a.highlight);
   g_free(a.settings_path);
-  return 0;
+  return exit_code;
 }
 int app_run(int argc, char **argv, const char *path) {
-  return app_run_full(argc, argv, path, NULL);
+  return app_run_full(argc, argv, path, NULL, FALSE);
 }
 int app_new(int argc, char **argv, const char *name) {
-  return app_run_full(argc, argv, NULL, name);
+  return app_run_full(argc, argv, NULL, name, FALSE);
+}
+int app_open_existing(int argc, char **argv, const char *path) {
+  return app_run_full(argc, argv, path, NULL, TRUE);
 }

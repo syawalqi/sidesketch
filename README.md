@@ -2,6 +2,12 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.5.2 adds **open_canvas** for resuming saved drawings through MCP or
+the native agent CLI, preserving existing windows and live edits. **Save As**
+starts in `~/Documents/SideSketch` for new drawings (respecting your configured
+Documents directory), or in the drawing's current folder for project files.
+Automatic saves for new drawings remain in the internal application data folder
+until you choose a location with Save As.
 Version 0.5.1 adds **Copy as SVG** for pasting vector artwork into Figma Design.
 Version 0.5 adds native gradients, custom corners, alpha backgrounds and editable
 SVG icons to agent-authored HTML/CSS pages while keeping the native canvas

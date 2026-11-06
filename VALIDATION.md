@@ -1,3 +1,55 @@
+# Validation — 2026-11-06: SideSketch 0.5.2
+
+Added `open_canvas` to the shared MCP/native CLI catalog (17 tools). Existing
+resolved file paths reuse their live canvas, including human edits; unopened
+files use a separate native editor with a bounded private startup response.
+Strict startup acquires the document lock before loading, preserves saved
+identity and HTML metadata, waits for the initial layout/fit, and never restores
+a backup or falls back to a blank document. An additive `opening` state flag
+prevents discovery from reusing a window before that initial fit completes.
+Ordinary desktop opening retains its previous recovery behavior.
+
+Save As now starts in the configured Documents directory's SideSketch folder
+for internally managed drawings, or in the current folder for project drawings.
+Automatic initial saves remain internal. Existing files were not migrated.
+The SideSketch skill, connection tutorial, MCP guide and bridge guide describe
+the new workflow, revision handling, errors, old-adapter fallback and save paths.
+
+Focused validation passed:
+
+- `make test`: 49 core and 9 visual tests.
+- `make test-ui`: native interactions, clipboard/export regressions, and actual
+  Save As dialogs selecting isolated Documents/SideSketch and project folders.
+- `python3 tests/integration.py`: 21 bridge/CLI tests.
+- `python3 tests/mcp.py`: 13 protocol/canvas tests, including updated discovery.
+- `python3 tests/saved_open.py`: five scenario groups covering saved identity,
+  revision, object order/connectors, full HTML metadata, unchanged source and
+  backups, exact-path/symlink reuse, live edits/view preservation, concurrent
+  openers, CLI parity, missing/relative/unreadable/oversized/malformed/locked
+  files, display failure, bridge startup failure, timeout and cancellation.
+  A test-only GTK interposer pauses startup deterministically; resuming the
+  editor after the status reader closes verifies it survives a broken pipe.
+- Skill creator validation passed using `/usr/bin/python`; the default Python
+  environment lacks the validator's YAML dependency. No dependency was installed.
+- Clean build and `git diff --check`; no compiler or GTK critical warnings in
+  the focused logs.
+- Installed 0.5.2 reports 17 tools. A separate temporary drawing opened and
+  inspected through the installed CLI with unchanged source bytes; installed
+  documentation matches the repository.
+
+The first focused run exposed a concurrent-open readiness race; the next run
+exposed the initial fit occurring after success. Both were fixed and the final
+saved-file run passed. Temporary windows/drawings were cleaned up. User drawings
+were not opened, recreated, or edited for testing.
+
+Logs: `build/saved-open-{build,core,ui,integration,mcp}.log` and
+`build/saved-open.log`. One small five-object editor snapshot is recorded in
+`build/saved-open-memory.json`: RSS 55,436 KiB, PSS 26,882 KiB. This excludes the
+MCP host and is not a heavy-workload or total-app benchmark. No stress matrix or
+new CPU/large-scene performance claims are made for this update.
+
+---
+
 # Validation — 2026-11-05: SideSketch 0.5.1
 
 Copy as SVG is a selection-only clipboard action in the main menu and Ctrl+Shift+C.

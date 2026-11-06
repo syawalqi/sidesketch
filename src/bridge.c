@@ -1,7 +1,9 @@
 #include "ld.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -247,6 +249,7 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
   json_object_set_string_member(o, "undo_actor", undo ? undo->actor : "");
   json_object_set_string_member(o, "redo_actor", redo ? redo->actor : "");
   json_object_set_string_member(o, "path", a->doc->path ? a->doc->path : "");
+  json_object_set_boolean_member(o, "opening", a->opening);
   json_object_set_int_member(o, "generation", a->doc->generation);
   json_object_set_double_member(o, "zoom", a->zoom);
   JsonObject *v = json_object_new();
@@ -2125,11 +2128,152 @@ JsonNode *bridge_call(const char *session, JsonNode *n, GError **error) {
   g_free(path);
   return result;
 }
+/* Reuse only an exact resolved file, never merely a matching document ID or
+ * name: copied drawings may deliberately share those. No navigation occurs. */
+static JsonNode *open_canvas_find(const char *path, GPid pid, GError **error) {
+  JsonNode *sessions = bridge_discover(error), *out = NULL;
+  JsonArray *items = json_node_get_array(sessions);
+  for (guint i = 0; i < json_array_get_length(items); i++) {
+    JsonObject *s = json_array_get_object_element(items, i);
+    if (jbool(s, "opening", FALSE))
+      continue;
+    char *resolved = realpath(jstr(s, "path", ""), NULL);
+    gboolean matches = resolved && !strcmp(resolved, path);
+    free(resolved);
+    if (!matches)
+      continue;
+    out = json_object_node();
+    JsonObject *o = json_node_get_object(out);
+    json_object_set_member(o, "canvas",
+                           json_node_copy(json_object_get_member(s, "canvas")));
+    json_object_set_int_member(o, "pid", jnum(s, "pid", 0));
+    json_object_set_string_member(o, "name", jstr(s, "name", ""));
+    json_object_set_string_member(o, "path", path);
+    json_object_set_boolean_member(o, "reused",
+                                   !pid || jnum(s, "pid", 0) != pid);
+    break;
+  }
+  json_node_free(sessions);
+  return out;
+}
+static gboolean open_canvas_cancelled(void) {
+  GCancellable *cancel = g_private_get(&client_cancel);
+  return cancel && g_cancellable_is_cancelled(cancel);
+}
+static JsonNode *open_canvas_remote(JsonObject *args, GError **error) {
+  const char *input = jstr(args, "path", "");
+  if (!g_path_is_absolute(input)) {
+    fail(error, "FILE_ACCESS: Use an absolute path to an existing drawing");
+    return NULL;
+  }
+  char *path = realpath(input, NULL);
+  if (!path) {
+    fail(error, "%s: %s", errno == ENOENT ? "FILE_NOT_FOUND" : "FILE_ACCESS",
+         g_strerror(errno));
+    return NULL;
+  }
+  GStatBuf info;
+  if (g_stat(path, &info) < 0 || !S_ISREG(info.st_mode) ||
+      access(path, R_OK) < 0) {
+    fail(error, "FILE_ACCESS: Drawing must be a readable regular file");
+    free(path);
+    return NULL;
+  }
+  JsonNode *out = open_canvas_find(path, 0, error);
+  if (out || open_canvas_cancelled())
+    goto done;
+  char *exe = g_file_read_link("/proc/self/exe", error);
+  if (!exe)
+    goto done;
+  gchar *argv[] = {exe, "--open-existing", path, NULL};
+  GPid pid = 0;
+  int status_fd = -1;
+  gboolean spawned =
+      g_spawn_async_with_pipes(NULL, argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL,
+                               NULL, NULL, &pid, NULL, &status_fd, NULL, error);
+  g_free(exe);
+  if (!spawned)
+    goto done;
+  fcntl(status_fd, F_SETFD, FD_CLOEXEC);
+  int flags = fcntl(status_fd, F_GETFL);
+  if (flags < 0 || fcntl(status_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    fail(error, "STARTUP_FAILED: Cannot read editor startup status; list "
+                "canvases before retrying");
+    close(status_fd);
+    g_spawn_close_pid(pid);
+    goto done;
+  }
+  GString *status = g_string_sized_new(512);
+  gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+  gboolean complete = FALSE;
+  while (!open_canvas_cancelled() && g_get_monotonic_time() < deadline) {
+    char chunk[512];
+    ssize_t count = read(status_fd, chunk, sizeof chunk);
+    if (count > 0) {
+      g_string_append_len(status, chunk, count);
+      if (status->len > 4096) {
+        fail(error, "STARTUP_FAILED: Invalid editor startup response");
+        break;
+      }
+      if (strchr(status->str, '\n')) {
+        complete = TRUE;
+        break;
+      }
+    } else if (count == 0 || (errno != EAGAIN && errno != EINTR)) {
+      fail(error, "STARTUP_FAILED: Editor exited without readiness; check "
+                  "desktop access and editor version");
+      break;
+    } else
+      g_usleep(10000);
+  }
+  close(status_fd);
+  g_spawn_close_pid(pid);
+  if (complete) {
+    JsonNode *reply = json_parse(status->str, NULL);
+    if (!reply || !JSON_NODE_HOLDS_OBJECT(reply))
+      fail(error, "STARTUP_FAILED: Invalid editor startup response");
+    else {
+      JsonObject *o = json_node_get_object(reply);
+      const char *message =
+          jstr(o, "message", "STARTUP_FAILED: Editor did not become ready");
+      if (jbool(o, "ready", FALSE))
+        out = open_canvas_find(path, pid, error);
+      else if (g_str_has_prefix(message, "LOCKED:")) {
+        /* The competing opener may still be parsing/building its window. */
+        do {
+          out = open_canvas_find(path, pid, error);
+          if (out || open_canvas_cancelled() || (error && *error))
+            break;
+          g_usleep(50000);
+        } while (g_get_monotonic_time() < deadline);
+      }
+      if (!out)
+        fail(error, "%s",
+             jbool(o, "ready", FALSE)
+                 ? "STARTUP_FAILED: Opened canvas is unavailable; list "
+                   "canvases before retrying"
+                 : message);
+    }
+    if (reply)
+      json_node_free(reply);
+  } else if (!error || !*error)
+    fail(error, "%s: Opening may still finish; list canvases before retrying",
+         open_canvas_cancelled() ? "CANCELLED" : "TIMEOUT");
+  g_string_free(status, TRUE);
+done:
+  if (!out && open_canvas_cancelled() && (!error || !*error))
+    fail(error, "CANCELLED: List canvases before retrying; opening may already "
+                "have finished");
+  free(path);
+  return out;
+}
 JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error) {
   if (!agent_validate(tool, args, error))
     return NULL;
   if (!strcmp(tool, "list_canvases"))
     return bridge_discover(error);
+  if (!strcmp(tool, "open_canvas"))
+    return open_canvas_remote(args, error);
   if (!strcmp(tool, "create_canvas")) {
     const char *name = jstr(args, "name", "Untitled");
     if (!*name) {

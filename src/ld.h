@@ -5,7 +5,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.5.1"
+#define LD_VERSION "0.5.2"
 /* Keep existing drawings and preferences accessible after the SideSketch
  * rename. */
 #define LD_STORAGE_ID "lazydraw-desktop"
@@ -105,7 +105,7 @@ typedef struct {
   double line_width, zoom, pan_x, pan_y, start_x, start_y, mouse_x, mouse_y,
       drag_pan_x, drag_pan_y;
   gboolean dashed, grid, snap, dragging, panning, space, gesture_select;
-  gboolean save_failed, syncing, toolbar_hidden;
+  gboolean save_failed, syncing, toolbar_hidden, opening;
   int drag_kind, resize_handle;
   int compact;
   guint save_timer, preview_timer, presence_timer, view_timer, raster_timer;
@@ -261,6 +261,7 @@ void app_fit(App *app);
 gboolean app_save(App *app);
 int app_run(int argc, char **argv, const char *path);
 int app_new(int argc, char **argv, const char *name);
+int app_open_existing(int argc, char **argv, const char *path);
 int mcp_run(void);
 JsonNode *agent_catalog(void);
 gboolean agent_validate(const char *tool, JsonObject *args, GError **error);

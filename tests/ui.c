@@ -635,6 +635,57 @@ static void html_native_interactions(App *a) {
   json_node_free(objects);
   app_fit(a);
 }
+typedef struct {
+  const char *folder;
+  guint attempts;
+  gboolean checked;
+} SaveFolderCheck;
+static gboolean check_save_folder(gpointer data) {
+  SaveFolderCheck *check = data;
+  g_assert_cmpuint(check->attempts++, <, 80);
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next) {
+    if (!GTK_IS_FILE_CHOOSER(l->data) || !gtk_widget_get_visible(l->data))
+      continue;
+    char *folder =
+        gtk_file_chooser_get_current_folder(GTK_FILE_CHOOSER(l->data));
+    gboolean matches = !g_strcmp0(folder, check->folder);
+    g_free(folder);
+    if (matches) {
+      check->checked = TRUE;
+      gtk_dialog_response(GTK_DIALOG(l->data), GTK_RESPONSE_CANCEL);
+      g_list_free(windows);
+      return G_SOURCE_REMOVE;
+    }
+  }
+  g_list_free(windows);
+  return G_SOURCE_CONTINUE;
+}
+static void test_save_folder(App *a) {
+  const char *documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+  g_assert_nonnull(documents);
+  /* run-ui.py isolates Documents as well as data/config directories. */
+  g_assert_true(g_str_has_prefix(documents, "/tmp/ld-ui-test-"));
+  char *folder = g_build_filename(documents, "SideSketch", NULL);
+  SaveFolderCheck check = {.folder = folder};
+  char *original = a->doc->path;
+  g_timeout_add(25, check_save_folder, &check);
+  action(a, "saveas");
+  g_assert_true(check.checked);
+  g_assert_true(a->doc->path == original);
+  g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+  g_free(folder);
+  folder = g_build_filename(g_get_user_data_dir(), "project", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(folder, 0700), ==, 0);
+  a->doc->path = g_build_filename(folder, "drawing.ldv.json", NULL);
+  check = (SaveFolderCheck){.folder = folder};
+  g_timeout_add(25, check_save_folder, &check);
+  action(a, "saveas");
+  g_assert_true(check.checked);
+  g_free(a->doc->path);
+  a->doc->path = original;
+  g_free(folder);
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   /* Sanitized startup may reach the timer before the first canvas draw. */
@@ -646,6 +697,7 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_cmpint(a->width, >, 500);
     g_assert_cmpint(a->height, >, 400);
     check_toolbar(a);
+    test_save_folder(a);
     g_print("Create rectangle\n");
     drag(a, "rectangle", 300, 200, 480, 310, 0);
     g_assert_cmpuint(a->doc->shapes->len, ==, 1);

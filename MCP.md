@@ -52,7 +52,8 @@ For design guidance and visible-window startup, use the portable
 guides and a native CLI fallback. Codex can use it explicitly as `$sidesketch` or
 select it for matching requests when installed with implicit invocation enabled.
 
-1. Call `list_canvases`, or `create_canvas` to open a separate empty drawing.
+1. Call `list_canvases`, `create_canvas` for a separate empty drawing, or
+   `open_canvas` with an absolute path to resume a saved drawing (0.5.2+).
 2. Copy the returned `canvas` object into subsequent tool calls. It contains
    `session`, `document`, `generation`, and `revision`.
 3. Inspect the intended canvas, then compose or edit in atomic batches.
@@ -73,6 +74,7 @@ Undo remains chronological across authors, so inspect history before using it.
 |---|---|
 | `list_canvases` | Discover sessions, document identities and editor versions |
 | `create_canvas` | Open a separate empty canvas, preserving other windows |
+| `open_canvas` | Open an existing absolute drawing path, or reuse its live canvas |
 | `inspect_canvas` | Read objects, text facts, group bounds and a PNG |
 | `apply_edits` | Batch native create/update/move/resize/connect/group/reorder/delete commands |
 | `compose` | Create primitives and recipes with an optional row/column/grid layout |
@@ -86,6 +88,26 @@ Undo remains chronological across authors, so inspect history before using it.
 | `save_canvas` | Save the editable `.ldv.json` document durably |
 | `export_canvas` | Export SVG, PNG or text to an explicit path |
 | `focus_canvas` | Deliberately frame the document, object, group, viewport or region |
+
+### Opening saved drawings
+
+Call `open_canvas` with `{"path":"/absolute/path/drawing.ldv.json"}`. It returns
+`canvas`, `pid`, `name`, resolved `path`, and `reused`. A symlink resolves to its
+target. When that exact file is already open, `reused:true` returns the live
+session, retaining unsaved edits and the human viewport. Otherwise a separate
+visible editor opens. Inspect the returned reference before editing; normal
+revision protection applies. A newly opened file starts fresh in-memory undo
+history, because undo history is not persisted in the drawing.
+
+The file must exist and be readable by the connector, which also needs desktop
+access. It uses the normal native loader, format/object/size limits and file
+locks. It does not create missing documents, restore backups, overwrite the
+source, or fall back to an empty canvas on failure. Error codes include
+`FILE_NOT_FOUND`, `FILE_ACCESS`, `LOAD_FAILED`, `LOCKED`, `DISPLAY_UNAVAILABLE`,
+`STARTUP_FAILED`, `CANCELLED`, and `TIMEOUT`. Startup waits up to ten seconds;
+after cancellation or timeout, discover canvases before retrying because the
+editor may still finish opening. Access comes from the local connector's
+existing permissions, not from a sandbox bypass.
 
 Scopes use `{"kind":"document"}`, `{"kind":"viewport"}`,
 `{"kind":"object","id":"submit"}`, `{"kind":"group","id":"email"}`, or

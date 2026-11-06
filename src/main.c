@@ -26,6 +26,12 @@ int main(int argc, char **argv) {
       return 2;
     return app_new(1, argv, argc == 3 ? argv[2] : "Untitled");
   }
+  /* Connector startup: stdout is a private, bounded readiness pipe. */
+  if (argc > 1 && !strcmp(argv[1], "--open-existing")) {
+    if (argc != 3 || !g_path_is_absolute(argv[2]))
+      return 2;
+    return app_open_existing(1, argv, argv[2]);
+  }
   if (argc > 1 && !strcmp(argv[1], "--version")) {
     puts(LD_VERSION);
     return 0;

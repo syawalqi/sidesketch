@@ -786,10 +786,15 @@ gboolean doc_lock(Doc *d, const char *path, GError **error) {
   char *lp = g_strconcat(path, ".lock", NULL);
   int fd = open(lp, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
   g_free(lp);
-  if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) < 0) {
-    if (fd >= 0)
-      close(fd);
-    return fail(error, "Document is already open or cannot be locked");
+  if (fd < 0)
+    return fail(error, "Cannot lock document: %s", g_strerror(errno));
+  if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+    int saved_errno = errno;
+    close(fd);
+    return fail(error,
+                saved_errno == EWOULDBLOCK ? "Document is already open"
+                                           : "Cannot lock document: %s",
+                g_strerror(saved_errno));
   }
   if (d->lock_fd >= 0)
     close(d->lock_fd);
@@ -1008,7 +1013,10 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
     return fail(error, "Visual features/profile require drawing format 4 (HTML "
                        "metadata requires 3)");
   }
-  if (!doc_lock(d, path, error)) {
+  /* Strict startup acquires the same-path lock before reading, so a writer
+   * cannot save between our read and publication of the loaded document. */
+  if (!(d->lock_fd >= 0 && !g_strcmp0(d->path, path)) &&
+      !doc_lock(d, path, error)) {
     g_clear_pointer(&pages, g_hash_table_unref);
     g_ptr_array_unref(a);
     json_node_free(n);

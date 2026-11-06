@@ -19,6 +19,11 @@ offline image alone:
 - **Existing design:** list canvases and inspect the intended one. Use the named
   session, supplied file, or clear match to the user's request. If several are
   equally plausible, ask which to edit before writing.
+- **Saved drawing supplied:** use `open_canvas` (SideSketch 0.5.2+) with its
+  absolute file path, then inspect the returned `canvas`. It opens a separate
+  visible editor or reuses that exact file's current canvas, including unsaved
+  edits. Do not rebuild its objects into a new document to simulate opening.
+  See [connection.md](references/connection.md) for examples and failures.
 - Verify that discovery/inspection identifies the ready editor and document.
   Use desktop window inspection/activation if available to reveal a hidden
   window. `focus_canvas` frames content inside a window; it does not activate

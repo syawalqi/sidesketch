@@ -103,9 +103,56 @@ Save with the current full canvas reference. Inspect again after uncertain
 writes, connection failures, or session switches before attempting a retry.
 Do not directly rewrite the JSON file of an open document.
 
+## Resume a saved drawing (0.5.2+)
+
+Use MCP `open_canvas` with `{"path":"/absolute/path/drawing.ldv.json"}`.
+The equivalent CLI call uses the shared catalog:
+
+```python
+result = subprocess.run(
+    ["sidesketch", "bridge", "agent", "open_canvas"],
+    input=json.dumps({"path": "/absolute/path/drawing.ldv.json"}),
+    text=True, capture_output=True, check=True, start_new_session=True,
+)
+opened = json.loads(result.stdout)
+```
+
+This example uses the `json` and `subprocess` imports shown above. Resolve the
+actual user-supplied path; do not use the example path literally. Inspect
+`opened["canvas"]` before editing and retain each updated reference. `reused:true`
+means the same resolved file was already open: its live edits and view are kept.
+Otherwise a separate native editor opens; other windows are left intact.
+Opening preserves saved document/object identities and HTML source metadata.
+Undo history starts in memory when a file is newly opened; it is not saved in
+the drawing file.
+
+New drawings are automatically saved under the application data directory
+(`~/.local/share/lazydraw-desktop/drawings` by default). In the editor, Save As
+starts in the configured Documents directory's `SideSketch` folder, normally
+`~/Documents/SideSketch`. Drawings already saved to a project folder start there
+instead. After Save As, normal saves continue at that chosen path. Do not move
+existing drawings as an incidental part of opening one.
+
+The connector must itself have normal file and desktop access. Its permissions
+can differ from a restricted agent shell: a shell display error does not prove
+that the connector cannot open the file. Use the connector rather than trying
+to bypass the shell sandbox. Errors distinguish file access, loading, locks,
+display access, and startup failure. This operation never creates a missing file,
+silently restores `.bak`, or substitutes a blank drawing. Backup recovery remains
+an explicit desktop task. After cancellation or timeout, discover canvases before
+retrying because the editor may still finish opening.
+
+If an older adapter lacks `open_canvas`, check the installed CLI's `bridge tools`
+and use its `bridge agent open_canvas` when supported. With an older installation,
+ordinary `sidesketch /absolute/path/drawing.ldv.json` is a fallback only when the
+shell has desktop access; normal desktop startup has its existing recovery
+behavior. Verify the actual document/path through discovery and inspection.
+If access remains blocked, report the limitation. Do not silently recreate the
+drawing, restart the user's editors, or overwrite its saved JSON.
+
 ## Window visibility
 
-`create_canvas` launches the actual native editor and returns its session and
+`create_canvas` and a non-reused `open_canvas` launch the native editor and return its session and
 PID after it becomes available. Verify it still appears in discovery after the
 launching command finishes; do not mistake a short-lived test window for a
 persistent shared canvas. Keep the window open for the user. If the host

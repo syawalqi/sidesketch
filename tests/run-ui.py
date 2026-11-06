@@ -12,6 +12,9 @@ resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 
 with tempfile.TemporaryDirectory(prefix="ld-ui-test-") as root:
     env=os.environ | {"XDG_CONFIG_HOME":root+"/config", "XDG_DATA_HOME":root+"/data"}
+    config_dir=pathlib.Path(root)/'config'
+    config_dir.mkdir(parents=True,exist_ok=True)
+    (config_dir/'user-dirs.dirs').write_text('XDG_DOCUMENTS_DIR="'+root+'/Documents"\n')
     if os.environ.get('SIDESKETCH_TEST_TOOLBAR_HIDDEN'):
         config=pathlib.Path(root)/'config/lazydraw-desktop/settings.json'
         config.parent.mkdir(parents=True)
