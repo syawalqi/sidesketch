@@ -1,3 +1,86 @@
+# Validation — 2026-11-07: SideSketch 0.5.4 audit fixes
+
+Audit findings A1–A6 and A8 are addressed. A7 is reduced through focused
+file-I/O, document-recovery and client-transport extractions; UI/navigation,
+clipboard and dispatch restructuring remain maintenance work. No drawing-format
+migration, runtime dependency, new MCP tool or render-budget change is included.
+
+Final verification on this Linux/GTK desktop:
+
+- `make check` passed: 3 stress-fixture checks; 49 core, 9 visual and 7 file-I/O
+  groups; native widget scenarios; 23 bridge/CLI integrations; 13 MCP checks;
+  21 HTML checks; 5 saved-opening, 2 desktop recovery and 8 discovery groups.
+  The native UI suite includes the 10k-object overview, still retaining
+  3,150,724 raster bytes within the unchanged cache cap.
+- `make check-headless` passed with DISPLAY and WAYLAND_DISPLAY unset, covering
+  core/visual/I/O, fixtures, protocol, discovery and both HTML compiler profiles.
+  The Ubuntu 24.04 workflow is parsed and pinned to an upstream checkout revision;
+  **hosted CI has not run** because this work has not been pushed.
+- `make check-sanitize` passed on the final source with address, undefined and
+  float-cast-overflow instrumentation, including saved opening, recovery,
+  discovery and HTML helper tests. Leak checks are enabled for core, visual,
+  I/O, protocol, discovery and compiler tests; GTK runs disable leak reporting
+  for retained toolkit globals. Final logs contain no sanitizer diagnostics,
+  compiler warnings or GTK critical messages.
+- All **17 production C translation units** received Clang static analysis;
+  final results have **zero warnings and zero timeouts**. The original loader
+  invariant is explicit, the two dead stores are gone, and new module warnings
+  prompted descriptor/error guards plus caller-owned PNG stream cleanup. This
+  result does not prove absence of memory or ownership defects.
+- All 27 test Python files parsed; 9 tracked JSON files and both XML/SVG files
+  parsed. Workflow YAML and `git diff --check` passed. Built ELF has PIE,
+  non-executable stack, stack protection, RELRO and BIND_NOW.
+- Codex's actual app-server discovered all 17 catalog tools, exercising the
+  repaired required-name smoke assertion. The optional combined host check did
+  **not** pass: Hermes exceeded 45 seconds while bootstrapping dependencies in
+  its temporary profile; that profile was cleaned up. Separately, OpenCode
+  reported no configured MCP servers. Those host checks remain unverified;
+  no user host configuration was changed.
+- Installed 0.5.4 reports 17 tools. The stripped editor is 336,264 bytes and
+  HTML helper 80,072 bytes (libraries and documentation are additional). Both
+  installed binaries passed ELF hardening checks; installed guides match this
+  checkout. An installed-MCP smoke check reused a private saved drawing with
+  unchanged document identity and source bytes. Existing user windows and
+  long-running MCP adapters require reopening/reconnection to load the update.
+
+Earlier gate attempts exposed an outdated saved-open expectation (inaccessible
+discovery now reports FILE_ACCESS before launch), a pointer-coordinate equality
+assertion and one deadline-fixture failure during a concurrent executable rebuild.
+The assertions were corrected without weakening gesture immutability, and the
+final normal and sanitizer gates ran without concurrent executable replacement.
+
+## Short 10k-object resource comparison
+
+One isolated sample per executable, frozen 0.5.3 versus final 0.5.4, using the
+same generated version-2 drawing: 10,000 labelled rectangles, one move and an
+explicit save. CPU work/builds and other test windows were finished for the
+final sample. Editor plus child processes were sampled from startup; separately
+spawned CLI clients, MCP hosts, compositor and the user's other windows are
+excluded. This is an open/edit/save check, not a full workload or idle benchmark.
+
+| Metric | 0.5.3 | 0.5.4 |
+| --- | ---: | ---: |
+| Sampled peak RSS | 71.9 MiB | 72.7 MiB |
+| Sampled peak PSS | 47.7 MiB | 47.4 MiB |
+| Open | 0.624 s | 0.624 s |
+| Explicit save | 0.162 s | 0.149 s |
+| Sampled editor/child CPU time | 0.92 s | 0.93 s |
+
+RSS counts resident mapped memory; PSS apportions shared pages. Peaks are
+sampled independently. Short-lived processes can escape the CPU sampler.
+One sample does not establish a speedup, maximum-RAM guarantee or fan/power
+improvement. It shows the measured safety update's small memory increase in
+this case; a full performance matrix was intentionally not repeated.
+
+Evidence is in ignored `build/audit/`: `release-check-final.log`,
+`release-headless.log`, `release-sanitize-verified.log`,
+`final-analyzer-summary.json`, `release-clients.log`, `release-opencode.log` and
+`io-resource-{baseline,final}.json`. Tests use private drawings and windows;
+user drawings were not modified. Hardware power-loss behavior, fuzzing, external
+dependency/CVE review and Figma paste remain outside this validation.
+
+---
+
 # Audit fixes — transport deadlines, 2026-11-07
 
 Client transport, discovery, CLI orchestration and editor launching are now in

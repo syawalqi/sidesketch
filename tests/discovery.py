@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import signal
 import socket
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
 import uuid
 from mcp import MCP
+from integration import BIN
 from startup import startup_interposer, paused_environment
 
 
@@ -123,6 +125,37 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(reply['canvas']['session'], owner.session)
         self.assertFalse(Path(str(self.drawing) + '.lock').exists())
 
+    def test_full_uuid_cli_does_not_scan_unrelated_peers(self):
+        self.peer(delay=None)
+        owner = self.peer(path=self.drawing)
+        start = time.monotonic()
+        result = subprocess.run([BIN, 'bridge', 'list', '--session', owner.session],
+                                env=self.env, text=True, capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['session'], owner.session)
+        self.assertLess(time.monotonic() - start, .8)
+
+    def test_uuid_shaped_canvas_name_retains_cli_lookup(self):
+        owner = self.peer(path=self.drawing)
+        owner.state['name'] = str(uuid.uuid4())
+        result = subprocess.run([BIN, 'bridge', 'list', '--session', owner.state['name']],
+                                env=self.env, text=True, capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['session'], owner.session)
+
+    @unittest.skipIf(os.geteuid() == 0, 'requires ordinary directory permissions')
+    def test_unreadable_directory_is_not_an_empty_scan(self):
+        directory = self.root / 'sidesketch'
+        directory.mkdir()
+        directory.chmod(0)
+        try:
+            reply = self.client.call('open_canvas', path=str(self.drawing))['result']
+            self.assertTrue(reply['isError'])
+            self.assertEqual(reply['structuredContent']['code'], 'FILE_ACCESS')
+            self.assertFalse(Path(str(self.drawing) + '.lock').exists())
+        finally:
+            directory.chmod(0o700)
+
     def test_total_open_deadline_includes_discovery(self):
         for _ in range(8): self.peer(delay=.5)
         interposer = startup_interposer(self.root)
@@ -136,7 +169,7 @@ class DiscoveryTests(unittest.TestCase):
             reply = client.read(timeout=13)['result']
             elapsed = time.monotonic() - start
             self.assertTrue(reply['isError'])
-            self.assertEqual(reply['structuredContent']['code'], 'TIMEOUT')
+            self.assertEqual(reply['structuredContent']['code'], 'TIMEOUT', reply)
             self.assertGreater(elapsed, 9)
             self.assertLess(elapsed, 11.8)
             self.assertTrue(marker.exists())

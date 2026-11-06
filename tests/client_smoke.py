@@ -11,6 +11,8 @@ import time
 
 BIN=str(Path(os.environ.get('SIDESKETCH_TEST_BIN','build/sidesketch')).resolve())
 results={}
+catalog=json.loads(subprocess.check_output([BIN,'bridge','tools'],text=True))
+required_tools={tool['name'] for tool in catalog}
 if shutil.which('codex'):
     override='mcp_servers={sidesketch={command='+json.dumps(BIN)+',args=["mcp"]}}'
     with tempfile.TemporaryFile() as errors:
@@ -38,14 +40,14 @@ if shutil.which('codex'):
             entries=r['result'].get('data',r['result'].get('servers',[]))
             found=next(item for item in entries if item['name']=='sidesketch')
             tools=found.get('tools',{})
-            assert len(tools)==13,{'tool_count':len(tools),'status':found.get('connectionStatus')}
+            assert required_tools.issubset(set(tools)),{'missing_tools':sorted(required_tools-set(tools)),'status':found.get('connectionStatus')}
             results['codex']={'tools':len(tools),'server_info':found.get('serverInfo'),'status':found.get('connectionStatus')}
         finally:
             p.stdin.close()
             try:p.wait(timeout=8)
             except subprocess.TimeoutExpired:p.terminate();p.wait(timeout=5)
             p.stdout.close()
-    print('Codex: discovered 13 native tools',flush=True)
+    print(f'Codex: discovered {results["codex"]["tools"]} native tools',flush=True)
 with tempfile.TemporaryDirectory(prefix='ss-host-smoke-') as directory:
     root=Path(directory)
     if shutil.which('hermes'):

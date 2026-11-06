@@ -282,6 +282,30 @@ static void recovery(void) {
   remove_tree(dir);
   g_free(dir);
 }
+static void directory_creation(void) {
+  char *dir = root();
+  for (guint skip = 0; skip < 4; skip++) {
+    char *parent = g_strdup_printf("%s/nested%u", dir, skip);
+    char *child = g_build_filename(parent, "child", NULL);
+    GError *error = NULL;
+    file_io_test_fail(IO_DIRECTORY_SYNC, skip);
+    g_assert_false(file_make_parents(child, &error));
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    file_io_test_reset();
+    g_assert_true(file_make_parents(child, &error));
+    g_assert_no_error(error);
+    char *path = g_build_filename(child, "drawing", NULL);
+    g_assert_true(file_write_contents(path, NULL, "durable", 7, &error));
+    g_assert_no_error(error);
+    expect_contents(path, "durable");
+    g_free(path);
+    g_free(child);
+    g_free(parent);
+  }
+  remove_tree(dir);
+  g_free(dir);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -290,5 +314,6 @@ int main(int argc, char **argv) {
   g_test_add_func("/io/pinned-concurrent", pinned_and_concurrent);
   g_test_add_func("/io/injected-failures", failures);
   g_test_add_func("/io/recovery-retry-save-as", recovery);
+  g_test_add_func("/io/directory-creation-retry", directory_creation);
   return g_test_run();
 }

@@ -93,12 +93,16 @@ static GtkWidget *find_type(GtkWidget *w, GType type) {
 }
 static GtkWidget *find_accessible(GtkWidget *w, const char *name) {
   const char *actual = atk_object_get_name(gtk_widget_get_accessible(w));
-  if (actual && !strcmp(actual, name)) return w;
+  if (actual && !strcmp(actual, name))
+    return w;
   if (GTK_IS_CONTAINER(w)) {
     GList *children = gtk_container_get_children(GTK_CONTAINER(w));
     for (GList *l = children; l; l = l->next) {
       GtkWidget *found = find_accessible(l->data, name);
-      if (found) { g_list_free(children); return found; }
+      if (found) {
+        g_list_free(children);
+        return found;
+      }
     }
     g_list_free(children);
   }
@@ -478,8 +482,18 @@ static void visual_native_interactions(App *a) {
 }
 
 static void svg_clipboard_interactions(App *a) {
-  JsonNode *reply=agent(a,"[{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-a\",\"type\":\"rounded\",\"x\":-400,\"y\":-200,\"w\":120,\"h\":70,\"fill\":\"#2563eb\",\"label\":\"Copy\",\"text_color\":\"#ffffff\"}},{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-b\",\"type\":\"ellipse\",\"x\":-100,\"y\":-200,\"w\":70,\"h\":70,\"label\":\"Unselected\"}},{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-edge\",\"type\":\"arrow\",\"from\":\"svg-ui-a\",\"to\":\"svg-ui-b\",\"width\":4,\"label\":\"link\"}}]",NULL);
-  g_assert_nonnull(reply);json_node_free(reply);
+  JsonNode *reply = agent(
+      a,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"svg-ui-a\",\"type\":\"rounded\","
+      "\"x\":-400,\"y\":-200,\"w\":120,\"h\":70,\"fill\":\"#2563eb\",\"label\":"
+      "\"Copy\",\"text_color\":\"#ffffff\"}},{\"op\":\"create\",\"shape\":{"
+      "\"id\":\"svg-ui-b\",\"type\":\"ellipse\",\"x\":-100,\"y\":-200,\"w\":70,"
+      "\"h\":70,\"label\":\"Unselected\"}},{\"op\":\"create\",\"shape\":{"
+      "\"id\":\"svg-ui-edge\",\"type\":\"arrow\",\"from\":\"svg-ui-a\",\"to\":"
+      "\"svg-ui-b\",\"width\":4,\"label\":\"link\"}}]",
+      NULL);
+  g_assert_nonnull(reply);
+  json_node_free(reply);
   GtkClipboard *cb = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
   gtk_clipboard_set_text(cb, "keep previous clipboard", -1);
   g_hash_table_remove_all(a->selection);
@@ -694,13 +708,28 @@ static void test_save_folder(App *a) {
   a->doc->path = original;
   g_free(folder);
 }
+typedef struct {
+  App *app;
+  gboolean painted;
+} NavigationWait;
+static void navigation_painted(GdkFrameClock *clock, gpointer data) {
+  NavigationWait *wait = data;
+  if (!wait->app->view_timer)
+    wait->painted = TRUE;
+}
 static void wait_navigation(App *a) {
-  gint64 until = g_get_monotonic_time() + 300000;
-  do {
-    while (g_main_context_iteration(NULL, FALSE)) {
-    }
+  NavigationWait wait = {.app = a};
+  GdkFrameClock *clock = gtk_widget_get_frame_clock(a->area);
+  gulong handler = g_signal_connect(clock, "after-paint",
+                                    G_CALLBACK(navigation_painted), &wait);
+  gint64 deadline = g_get_monotonic_time() + 3000000;
+  while ((!wait.painted || a->view_timer || a->raster_timer) &&
+         g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(NULL, FALSE);
     g_usleep(1000);
-  } while (g_get_monotonic_time() < until);
+  }
+  g_signal_handler_disconnect(clock, handler);
+  g_assert_true(wait.painted);
   g_assert_cmpuint(a->view_timer, ==, 0);
   g_assert_cmpuint(a->raster_timer, ==, 0);
 }
@@ -743,7 +772,7 @@ static void check_navigation(App *a) {
                   shape_new("rectangle", 900000, 900000, 100, 100));
   for (guint i = 0; i < 9998; i++)
     g_ptr_array_add(wide->shapes, shape_new("rectangle", (i % 100) * 1000,
-                                          (i / 100) * 1000, 100, 100));
+                                            (i / 100) * 1000, 100, 100));
   a->doc = wide;
   app_fit(a);
   wait_navigation(a);
@@ -795,10 +824,11 @@ static gboolean run_scenario(gpointer unused) {
     set_tool(a, "select");
     g_hash_table_remove_all(a->selection);
     selection_add(a, rect_id);
+    double rectangle_x = doc_find(a->doc, rect_id)->x;
     mouse(a, 350, 250, 1, 0);
     mouse(a, 390, 280, 2, 0);
     g_assert_cmpuint(g_hash_table_size(a->locked), ==, 1);
-    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 300);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, rectangle_x);
     char *cmd = g_strdup_printf(
         "[{\"op\":\"move\",\"id\":\"%s\",\"dx\":100,\"expected_revision\":1}]",
         rect_id);
@@ -850,8 +880,8 @@ static gboolean run_scenario(gpointer unused) {
     json_node_free(n);
     g_free(cmd);
     mouse(a, 390, 280, 3, 0);
-    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 340);
-    g_assert_cmpfloat(doc_find(a->doc, ellipse_id)->y, ==, 220);
+    g_assert_cmpfloat_with_epsilon(doc_find(a->doc, rect_id)->x, 340, 1e-8);
+    g_assert_cmpfloat_with_epsilon(doc_find(a->doc, ellipse_id)->y, 220, 1e-8);
     g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
     /* A failed image after commit must not report the mutation as failed. */
     char *preview_path = a->bridge->preview_path;
@@ -887,11 +917,12 @@ static gboolean run_scenario(gpointer unused) {
     check_note_edits(a);
     check_background_save(a);
     check_navigation(a);
+    rectangle_x = doc_find(a->doc, rect_id)->x;
     double wx = (450 - a->pan_x) / a->zoom, wy = (350 - a->pan_y) / a->zoom;
     zoom_at(a, .5, 450, 350);
     g_assert_cmpfloat_with_epsilon((450 - a->pan_x) / a->zoom, wx, 1e-8);
     g_assert_cmpfloat_with_epsilon((350 - a->pan_y) / a->zoom, wy, 1e-8);
-    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, 340);
+    g_assert_cmpfloat(doc_find(a->doc, rect_id)->x, ==, rectangle_x);
     zoom_at(a, 1, 450, 350);
     drag(a, "pen", 450, 450, 470, 480, 0);
     g_assert_cmpuint(a->doc->shapes->len, ==, 4);

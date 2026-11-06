@@ -2,6 +2,10 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.5.4 protects exports across file aliases, refreshes recovery backups
+for every supported drawing format, reports failed recovery saves, and bounds
+canvas discovery/opening with one deadline. It also adds regression gates and
+explicit Linux build hardening; drawing formats and the 17 MCP tools are unchanged.
 Version 0.5.3 restores settled detail after navigation pauses and expands zoom
 to 0.001–800%, including Fit Drawing for widely separated content.
 Version 0.5.2 adds **open_canvas** for resuming saved drawings through MCP or
@@ -31,6 +35,36 @@ app; measurements and verification are recorded in `VALIDATION.md`.
 SideSketch was previously named LazyDraw Desktop. The old `lazydraw-desktop`
 command remains a symlink to `sidesketch`, so existing command references keep
 working without a second executable. Existing `.ldv.json` drawings still open.
+
+## Building and checking
+
+Supported build target: Linux with GCC or Clang, GNU make, pkg-config, GTK 3,
+Pango/Cairo, GLib/GIO (including gio-unix), JSON-GLib and libxml2 development
+packages. Tests also need Python 3 and installed fonts. On Ubuntu 24.04, the
+headless CI installs `build-essential pkg-config libgtk-3-dev libjson-glib-dev
+libxml2-dev fonts-dejavu-core`. This is the CI dependency recipe, not a
+promise of support for older library versions or other operating systems.
+
+```sh
+make -j2
+make check-headless  # core, file I/O, protocol, discovery and HTML compiler
+make check           # complete normal suite; needs a working desktop display
+make -j2 check-sanitize  # address/undefined/float-cast-overflow checks; display required
+make check-clients   # optional: installed Codex/Hermes/OpenCode host adapters
+```
+
+Desktop suites run sequentially because they share focus. Resource benchmarks
+and experimental 20k-object builds are optional, outside these regression gates.
+Default flags enable format warnings, stack protection, fortification, RELRO and
+immediate symbol binding. Standard `CC`, `CPPFLAGS`, `CFLAGS`, `LDFLAGS` and
+`LDLIBS` variables are supported; `HARDENING_CFLAGS`/`HARDENING_LDFLAGS` can be
+overridden for toolchains that need different flags. Sanitizer leak checks stay
+enabled for headless code; GUI runs suppress toolkit-global leak reporting.
+
+Some C helpers deliberately support testing and compatibility: `render_stats`,
+`scene_cache_warm` and cache-byte accessors expose render diagnostics, while
+`export_image` wraps the options-based export API for existing callers and tests.
+Their absence from ordinary UI call sites does not make them unused code.
 
 ## Agent tools (MCP)
 

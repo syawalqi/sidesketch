@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import shlex
 from integration import BIN
 
 
@@ -25,7 +26,7 @@ int gtk_init_check(int *argc, char ***argv) {
 }
 ''')
     library = Path(root) / 'pause.so'
-    subprocess.run([os.environ.get('CC', 'cc'), '-shared', '-fPIC', str(source), '-ldl', '-o', str(library)], check=True)
+    subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-shared', '-fPIC', str(source), '-ldl', '-o', str(library)], check=True)
     return library
 
 

@@ -29,6 +29,8 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
         ok = backup && file_target_write(backup, old, length, error) &&
              file_target_commit(backup, error);
         file_target_free(backup);
+        if (!ok)
+          g_prefix_error(error, "Drawing not replaced; backup update failed: ");
       }
     }
     if (metadata)

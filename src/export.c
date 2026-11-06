@@ -287,8 +287,6 @@ static gboolean png_stream(Doc *d, FILE *file, ExportOptions *o, double x,
   g_free(previous);
   g_free(row);
   g_free(filtered);
-  if (fclose(file))
-    ok = FALSE;
   if (!ok)
     fail(error, "PNG export failed");
   return ok;
@@ -371,8 +369,11 @@ gboolean export_image_options(Doc *d, const char *path, ExportOptions *o,
       if (fd >= 0)
         close(fd);
       fail(error, "Cannot open PNG stream: %s", g_strerror(errno));
-    } else
+    } else {
       ok = png_stream(d, file, o, x, y, w, h, scale, pw, ph, error);
+      if (fclose(file) && ok)
+        ok = fail(error, "Cannot close PNG stream: %s", g_strerror(errno));
+    }
   } else {
     ExportOutput out = {target, error};
     cairo_surface_t *surface = cairo_svg_surface_create_for_stream(

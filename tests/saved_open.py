@@ -147,15 +147,15 @@ class SavedOpenTests(unittest.TestCase):
         try: self.error(path, "DISPLAY_UNAVAILABLE", client)
         finally: client.close()
         self.assertEqual(path.read_bytes(), self.fixture)
-        # A functioning display is insufficient if bridge publication fails.
+        # An inaccessible discovery directory must fail before attempting launch.
         runtime = self.app.root / "bad-runtime"
         runtime.mkdir()
         (runtime / "sidesketch").write_text("not a directory")
         client = MCP(self.app.env | {"XDG_RUNTIME_DIR": str(runtime), "GDK_BACKEND": "x11"})
-        try: self.error(path, "STARTUP_FAILED", client)
+        try: self.error(path, "FILE_ACCESS", client)
         finally: client.close()
         self.assertEqual(path.read_bytes(), self.fixture)
-        # A failed launch released the lock; CLI uses exactly the same tool.
+        # The failed open left no lock behind; CLI uses exactly the same tool.
         result = subprocess.run([BIN, "bridge", "agent", "open_canvas"],
                                 input=json.dumps({"path": str(path)}), text=True,
                                 capture_output=True, env=self.app.env, timeout=15)

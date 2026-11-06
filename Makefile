@@ -1,77 +1,117 @@
 CC ?= cc
 PKGS = gtk+-3.0 pangocairo gio-unix-2.0 json-glib-1.0
+HTML_PKGS = libxml-2.0 json-glib-1.0 pangocairo
 CPPFLAGS += $(shell pkg-config --cflags $(PKGS)) -Isrc
 CFLAGS ?= -Os -g
-CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter
+HARDENING_CFLAGS ?= -fstack-protector-strong -D_FORTIFY_SOURCE=2
+HARDENING_LDFLAGS ?= -Wl,-z,relro,-z,now
+CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter $(HARDENING_CFLAGS)
+LDFLAGS += $(HARDENING_LDFLAGS)
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
-SOURCES = src/main.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/bridge.c src/bridge_client.c src/ui.c src/agent.c src/mcp.c
+CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
+AGENT_SOURCES = src/agent.c src/bridge_client.c
+SOURCES = src/main.c $(CORE_SOURCES) src/bridge.c src/ui.c $(AGENT_SOURCES) src/mcp.c
+NATIVE_HEADERS = src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+HTML_SOURCES = src/html_compile.c src/svg.c src/text.c src/visual.c
+HTML_HEADERS = src/svg.h src/text.h src/visual.h
+HTML_FLAGS = $(shell pkg-config --cflags $(HTML_PKGS))
+HTML_LIBS = $(shell pkg-config --libs $(HTML_PKGS)) -lm
 OBJECTS = $(SOURCES:src/%.c=build/%.o)
+SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
+
 all: build/sidesketch build/sidesketch-html
-build/%.o: src/%.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+build/%.o: src/%.c Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+-include $(OBJECTS:.o=.d)
 build/sidesketch: $(OBJECTS)
-	$(CC) $(CFLAGS) $^ $(LDLIBS) -o $@
-build/test: tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
+build/sidesketch-html: $(HTML_SOURCES) $(HTML_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
+	$(CC) $(CFLAGS) $(LDFLAGS) $(HTML_FLAGS) $(HTML_SOURCES) $(HTML_LIBS) -o $@
+
+build/test: tests/test.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(LDLIBS) -o $@
+build/test-io: tests/io.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DSIDESKETCH_TEST_IO $< $(CORE_SOURCES) $(LDLIBS) -o $@
+build/test-visual: tests/visual.c src/visual.c src/svg.c $(HTML_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc $(HTML_FLAGS) $< src/svg.c src/visual.c $(HTML_LIBS) -o $@
+build/test-ui: tests/ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 test: build/test build/test-visual build/test-io
 	./build/test
 	./build/test-visual
 	./build/test-io
-build/test-ui: tests/ui.c src/agent.c src/bridge_client.c src/ui.c src/bridge.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
-	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
 test-ui: build/test-ui
 	python3 tests/run-ui.py
-build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+
+# Optional resource tools, isolated from normal and sanitizer regression gates.
+build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/dialog_resources.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-build/test-font-resources: tests/font_resources.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/test-font-resources: tests/font_resources.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/font_resources.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c $(LDLIBS) -ldl -o $@
-build/test-large-scene: tests/large_scene.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(LDLIBS) -ldl -o $@
+build/test-large-scene: tests/large_scene.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/large_scene.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
-build/test-fullscreen: tests/fullscreen.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(LDLIBS) -o $@
+build/test-fullscreen: tests/fullscreen.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c $(LDLIBS) -o $@
-build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(LDLIBS) -o $@
+build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/fullscreen_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/navigation_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-# Experimental binaries only: never installed by `make install`.
-build/sidesketch-stress20k: $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/test-html-resource: tests/html_resource_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 $(SOURCES) $(LDLIBS) -o $@
-build/test-navigation-stress20k: tests/navigation_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+
+# Experimental 20k binaries are never installed.
+build/sidesketch-stress20k: $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/navigation_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-build/test-stress20k: tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $(SOURCES) $(LDLIBS) -o $@
+build/test-navigation-stress20k: tests/navigation_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
-SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
-build/test-sanitize: tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/test-html-resource20k: tests/html_resource_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/test.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
-build/sidesketch-sanitize: $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/test-stress20k: tests/test.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) $(SOURCES) $(LDLIBS) -o $@
-build/test-ui-sanitize: tests/ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(LDLIBS) -o $@
+
+build/test-sanitize: tests/test.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SANITIZERS) tests/ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-check-sanitize: build/test-visual-sanitize build/sidesketch-html-sanitize build/test-sanitize build/sidesketch-sanitize build/test-ui-sanitize
-	ASAN_OPTIONS=detect_leaks=1 ./build/test-visual-sanitize
-	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize
-	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize -p /model
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/integration.py
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py
-	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py ProtocolTests
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py
-	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py CompilerTests.test_flex_geometry_and_hidden_gaps CompilerTests.test_cascade_inheritance_whitespace_and_stable_ids Native2Tests
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $< $(CORE_SOURCES) $(LDLIBS) -o $@
+build/test-io-sanitize: tests/io.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) -DSIDESKETCH_TEST_IO $< $(CORE_SOURCES) $(LDLIBS) -o $@
+build/test-visual-sanitize: tests/visual.c src/visual.c src/svg.c $(HTML_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) -Isrc $(HTML_FLAGS) $< src/svg.c src/visual.c $(HTML_LIBS) -o $@
+build/sidesketch-sanitize: $(SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $(SOURCES) $(LDLIBS) -o $@
+build/test-ui-sanitize: tests/ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/sidesketch-html-sanitize: $(HTML_SOURCES) $(HTML_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $(HTML_FLAGS) $(HTML_SOURCES) $(HTML_LIBS) -o $@
+
+check-headless: all
+	$(MAKE) test
+	python3 tests/stress_fixtures.py
+	python3 tests/mcp.py ProtocolTests
+	python3 tests/discovery.py
+	python3 tests/html.py CompilerTests Native2Tests
+# These suites share desktop focus: keep the recipes sequential, even with -j.
 check: all
 	python3 tests/stress_fixtures.py
 	$(MAKE) test
@@ -79,6 +119,25 @@ check: all
 	python3 tests/integration.py
 	python3 tests/mcp.py
 	python3 tests/html.py
+	python3 tests/saved_open.py
+	python3 tests/recovery.py
+	python3 tests/discovery.py
+check-sanitize: build/test-visual-sanitize build/sidesketch-html-sanitize build/test-sanitize build/test-io-sanitize build/sidesketch-sanitize build/test-ui-sanitize
+	ASAN_OPTIONS=detect_leaks=1 ./build/test-visual-sanitize
+	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize
+	ASAN_OPTIONS=detect_leaks=1 ./build/test-io-sanitize
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/integration.py
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py
+	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py ProtocolTests
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/saved_open.py
+	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/recovery.py
+	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/discovery.py
+	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py CompilerTests Native2Tests
+check-clients: all
+	python3 tests/client_smoke.py
+
 install: build/sidesketch build/sidesketch-html
 	install -Dm755 build/sidesketch $(HOME)/.local/bin/sidesketch
 	strip $(HOME)/.local/bin/sidesketch
@@ -111,31 +170,4 @@ install: build/sidesketch build/sidesketch-html
 	update-mime-database $(HOME)/.local/share/mime
 clean:
 	rm -rf build
-.PHONY: all test test-ui check check-sanitize install clean
-
-HTML_PKGS = libxml-2.0 json-glib-1.0 pangocairo
-build/sidesketch-html: src/html_compile.c src/svg.c src/svg.h src/text.c src/visual.c src/text.h src/visual.h src/file_io.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) $(shell pkg-config --cflags $(HTML_PKGS)) src/html_compile.c src/svg.c src/text.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
-
-build/sidesketch-html-sanitize: src/html_compile.c src/svg.c src/svg.h src/text.c src/visual.c src/text.h src/visual.h src/file_io.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) $(SANITIZERS) $(shell pkg-config --cflags $(HTML_PKGS)) src/html_compile.c src/svg.c src/text.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
-
-build/test-html-resource: tests/html_resource_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
-	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/html_resource_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-build/test-html-resource20k: tests/html_resource_ui.c $(SOURCES) src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
-	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DLD_MAX_OBJECTS=20000 tests/html_resource_ui.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/agent.c src/bridge_client.c $(LDLIBS) -o $@
-
-build/test-visual: tests/visual.c src/visual.c src/visual.h src/svg.c src/svg.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc $(shell pkg-config --cflags $(HTML_PKGS)) tests/visual.c src/svg.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
-build/test-visual-sanitize: tests/visual.c src/visual.c src/visual.h src/svg.c src/svg.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) $(SANITIZERS) -Isrc $(shell pkg-config --cflags $(HTML_PKGS)) tests/visual.c src/svg.c src/visual.c $(shell pkg-config --libs $(HTML_PKGS)) -lm -o $@
-
-build/test-io: tests/io.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c src/ld.h src/file_io.h
-	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DSIDESKETCH_TEST_IO tests/io.c src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c $(LDLIBS) -o $@
+.PHONY: all test test-ui check check-headless check-sanitize check-clients install clean

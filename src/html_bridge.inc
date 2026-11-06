@@ -283,10 +283,8 @@ static void html_done(GObject *object, GAsyncResult *res, gpointer data) {
     if (strcmp(jstr(o, "profile", ""),
                j->profile == 2 ? "native-2" : "native-1")) {
       fail(&error, "HTML compiler returned the wrong profile");
-      ok = FALSE;
     } else if (!on || !JSON_NODE_HOLDS_ARRAY(on)) {
       fail(&error, "HTML compiler omitted objects");
-      ok = FALSE;
     } else {
       JsonArray *objects = json_node_get_array(on);
       HtmlPage *old = a->doc->html_pages

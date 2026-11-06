@@ -20,14 +20,33 @@ not executed. No user drawing was opened or modified.
 
 ## Remediation progress
 
-The findings below describe the original audited snapshot. The first functional
-fix stage addresses A1–A4 through shared file I/O and recovery modules: export
-identity checks/pinned destinations, exclusive temporary files, backups for
-formats 1–4, file/directory synchronization, and dirty recovered content on write
-failure. A7 is reduced by these extractions; additional UI/dispatch debt remains.
-See current VALIDATION.md for regression evidence. A5 is addressed by extracted
-client transport with one deadline and conservative incomplete-discovery errors.
-A6 and dead-store cleanup remain pending until the build/check stage is verified.
+The findings and source references below describe the original **0.5.3** snapshot;
+they are retained as historical evidence. The **0.5.4** fixes are:
+
+- **A1–A4 addressed** in `72df164`: shared file identity checks and pinned
+  destinations, exclusive temporary files, backups for formats 1–4, file and
+  directory synchronization, and shared recovery retaining dirty content on
+  failed writes. Recovery snapshots preserve the validated backup on retries.
+- **A5 addressed** in `c3a32ec`: extracted client transport uses one call deadline,
+  one-second peer probes and explicit incomplete-discovery errors. Targeted
+  ownership checks can reuse a known canvas despite unrelated stalled peers.
+- **A6 addressed** in the 0.5.4 regression/build stage: normal and sanitizer gates
+  include saved opening, recovery and discovery; host smoke checks require the
+  catalog's tool names; headless Linux CI is added. Navigation tests wait for
+  settled frames, and pointer-converted coordinates use appropriate comparisons.
+- **A7 reduced, still open as maintenance debt**: `file_io.c`, `document_io.c` and
+  `bridge_client.c` establish I/O, recovery and transport boundaries. The bridge
+  server shrinks from 2,365 to about 1,370 lines. UI/navigation, clipboard and
+  dispatch extraction remain future incremental work; no wholesale rewrite.
+- **A8 addressed**: the two redundant assignments are removed, the loader
+  invariant has an explicit guard, and diagnostic/compatibility helpers are
+  documented in README rather than purged. Static analysis also prompted clearer
+  PNG stream ownership and defensive error/descriptor guards in the new modules.
+
+The Makefile now explicitly enables stack protection, fortification, RELRO and
+immediate binding. See [VALIDATION.md](VALIDATION.md) for final regression,
+analysis and short resource-comparison evidence and its limits. Adding CI does
+not establish a successful hosted run before this branch is pushed.
 
 ## Findings, highest priority first
 

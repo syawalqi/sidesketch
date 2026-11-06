@@ -38,6 +38,8 @@ static gboolean injected(FileIOStage stage) {
 #define injected(stage) FALSE
 #endif
 static gboolean sync_directory(int fd, GError **error) {
+  if (fd < 0)
+    return fail(error, "Cannot sync an unopened directory");
   if (injected(IO_DIRECTORY_SYNC) || fsync(fd) < 0)
     return fail(error, "Cannot sync directory: %s", g_strerror(errno));
   return TRUE;
@@ -229,6 +231,8 @@ gboolean file_target_read(FileTarget *t, gsize maximum, char **data,
   return ok;
 }
 gboolean file_target_commit(FileTarget *t, GError **error) {
+  if (t->fd < 0)
+    return fail(error, "Output is not open for commit");
   if (!protected_target(t, error))
     return FALSE;
   if (injected(IO_FILE_SYNC) || fsync(t->fd) < 0)

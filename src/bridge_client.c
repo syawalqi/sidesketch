@@ -582,9 +582,47 @@ int bridge_cli(int argc, char **argv) {
   JsonNode *state = NULL;
   int count = 0;
   GError *discovery_error = NULL;
-  JsonNode *sessions = bridge_discover(&discovery_error);
+  JsonNode *sessions = NULL;
+  if (session && g_uuid_string_is_valid(session)) {
+    gint64 previous = deadline_enter();
+    char *name = g_strdup_printf("live-%s.sock", session);
+    char *path =
+        g_build_filename(g_get_user_runtime_dir(), "sidesketch", name, NULL);
+    if (link_open(&chosen, path, &discovery_error)) {
+      JsonNode *probe = req("state", actor);
+      json_object_set_boolean_member(json_node_get_object(probe), "compact",
+                                     TRUE);
+      JsonNode *reply = request(&chosen, probe, &discovery_error);
+      json_node_free(probe);
+      if (reply && jbool(json_node_get_object(reply), "ok", FALSE)) {
+        sessions = json_array_node();
+        json_array_add_element(json_node_get_array(sessions),
+                               json_node_copy(json_object_get_member(
+                                   json_node_get_object(reply), "result")));
+      } else if (!discovery_error)
+        fail(&discovery_error, "Canvas rejected the discovery request");
+      if (reply)
+        json_node_free(reply);
+    }
+    /* Names may themselves look like UUIDs. If no live exact-ID endpoint
+     * exists, retain the legacy name/prefix lookup within this same budget. */
+    if (!sessions &&
+        (g_error_matches(discovery_error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ||
+         g_error_matches(discovery_error, G_IO_ERROR,
+                         G_IO_ERROR_CONNECTION_REFUSED))) {
+      g_clear_error(&discovery_error);
+      link_close(&chosen);
+      sessions = bridge_discover(&discovery_error);
+    }
+    g_free(name);
+    g_free(path);
+    context()->deadline = previous;
+  } else
+    sessions = bridge_discover(&discovery_error);
   if (!sessions) {
-    g_printerr("%s\n", discovery_error->message);
+    link_close(&chosen);
+    g_printerr("%s\n", discovery_error ? discovery_error->message
+                                      : "Canvas discovery failed");
     g_clear_error(&discovery_error);
     json_node_free(opts);
     return 1;
@@ -614,7 +652,7 @@ int bridge_cli(int argc, char **argv) {
       state = json_node_copy(json_array_get_element(items, i));
   }
   json_node_free(sessions);
-  if (count == 1 && strcmp(action, "list")) {
+  if (count == 1 && strcmp(action, "list") && !chosen.conn) {
     char *name = g_strdup_printf(
         "live-%s.sock", jstr(json_node_get_object(state), "session", ""));
     char *path =
@@ -814,9 +852,20 @@ static JsonNode *discover(const char *wanted_path, GPid wanted_pid,
                           GError **error) {
   JsonNode *out = json_array_node();
   char *dir = g_build_filename(g_get_user_runtime_dir(), "sidesketch", NULL);
-  GDir *directory = g_dir_open(dir, 0, NULL);
+  GError *directory_error = NULL;
+  GDir *directory = g_dir_open(dir, 0, &directory_error);
   if (!directory) {
+    gboolean absent =
+        g_error_matches(directory_error, G_FILE_ERROR, G_FILE_ERROR_NOENT);
+    if (!absent)
+      fail(error, "FILE_ACCESS: Cannot discover canvases: %s",
+           directory_error->message);
+    g_clear_error(&directory_error);
     g_free(dir);
+    if (!absent) {
+      json_node_free(out);
+      return NULL;
+    }
     return out;
   }
   gboolean incomplete = FALSE, found = FALSE;
@@ -1197,7 +1246,10 @@ static JsonNode *agent_remote_inner(const char *tool, JsonObject *args,
 
 JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error) {
   gint64 previous = deadline_enter();
-  JsonNode *result = agent_remote_inner(tool, args, error);
+  GError *local = NULL;
+  JsonNode *result = agent_remote_inner(tool, args, &local);
   context()->deadline = previous;
+  if (local)
+    g_propagate_error(error, local);
   return result;
 }
