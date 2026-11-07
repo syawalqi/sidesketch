@@ -718,6 +718,7 @@ static void navigation_painted(GdkFrameClock *clock, gpointer data) {
     wait->painted = TRUE;
 }
 static void wait_navigation(App *a) {
+  gtk_widget_queue_draw(a->area);
   NavigationWait wait = {.app = a};
   GdkFrameClock *clock = gtk_widget_get_frame_clock(a->area);
   gulong handler = g_signal_connect(clock, "after-paint",
@@ -737,6 +738,20 @@ static void check_navigation(App *a) {
   double old_zoom = a->zoom, old_x = a->pan_x, old_y = a->pan_y;
   zoom_at(a, 1, 400, 300);
   wait_navigation(a);
+  /* No-op zooms do not create a new coarse interval. A burst moves the
+   * deadline of one existing source, rather than allocating one per event. */
+  zoom_at(a, a->zoom, 400, 300);
+  g_assert_cmpuint(a->view_timer, ==, 0);
+  view_changed(a);
+  guint source = a->view_timer;
+  gint64 deadline = g_source_get_ready_time(
+      g_main_context_find_source_by_id(NULL, source));
+  g_usleep(2000);
+  view_changed(a);
+  g_assert_cmpuint(a->view_timer, ==, source);
+  g_assert_cmpint(g_source_get_ready_time(
+      g_main_context_find_source_by_id(NULL, source)), >, deadline);
+  wait_navigation(a);
   a->space = TRUE;
   a->panning = TRUE;
   view_changed(a);
@@ -749,12 +764,12 @@ static void check_navigation(App *a) {
   GdkEventKey release = {.keyval = GDK_KEY_space};
   key_release(a->window, &release, a);
   g_assert_false(a->panning);
-  g_assert_cmpuint(a->view_timer, !=, 0);
+  g_assert_cmpuint(a->view_timer, ==, 0);
   wait_navigation(a);
   a->panning = TRUE;
   focus_out(a->window, NULL, a);
   g_assert_false(a->panning);
-  g_assert_cmpuint(a->view_timer, !=, 0);
+  g_assert_cmpuint(a->view_timer, ==, 0);
   wait_navigation(a);
   double wx = (400 - a->pan_x) / a->zoom;
   zoom_at(a, 0, 400, 300);
@@ -765,6 +780,11 @@ static void check_navigation(App *a) {
   g_assert_cmpuint(scene_cache_bytes(a->scene), <=, LD_MAX_RASTER);
   zoom_at(a, 100, 400, 300);
   g_assert_cmpfloat(a->zoom, ==, LD_MAX_ZOOM);
+  gtk_widget_hide(a->area);
+  g_assert_cmpuint(a->view_timer, ==, 0);
+  g_assert_cmpuint(a->raster_timer, ==, 0);
+  gtk_widget_show(a->area);
+  wait_navigation(a);
   Doc *original = a->doc, *wide = doc_new("Wide navigation fixture");
   g_ptr_array_add(wide->shapes,
                   shape_new("rectangle", -900000, -900000, 100, 100));

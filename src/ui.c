@@ -329,45 +329,10 @@ void app_schedule_cleanup(App *a) {
     a->cleanup_timer =
         g_timeout_add_full(G_PRIORITY_LOW, 500, cleanup_idle, a, NULL);
 }
-static gboolean settle_view(gpointer data) {
-  App *a = data;
-  a->view_timer = 0;
-  gtk_widget_queue_draw(a->area);
-  return G_SOURCE_REMOVE;
-}
-static void view_changed(App *a) {
-  a->last_activity = g_get_monotonic_time();
-  if (a->view_timer)
-    g_source_remove(a->view_timer);
-  a->view_timer = g_timeout_add(100, settle_view, a);
-}
-static void finish_pan(App *a) {
-  if (!a->panning)
-    return;
-  a->panning = FALSE;
-  view_changed(a);
-  gtk_widget_queue_draw(a->area);
-}
-static gboolean approximate_view(App *a) {
-  return a->view_timer || a->dragging;
-}
-static gboolean warm_view(gpointer data) {
-  App *a = data;
-  gboolean changed;
-  /* Leave more headroom for GTK presentation while input is arriving. The
-   * deadline is soft because a single Pango/Cairo operation is atomic. */
-  gint64 budget = approximate_view(a) ? 1500 : 4000;
-  gboolean pending = scene_cache_step(
-      a->scene, a->doc, g_get_monotonic_time() + budget, &changed);
-  if (changed)
-    gtk_widget_queue_draw(a->area);
-  if (pending)
-    return G_SOURCE_CONTINUE;
-  if (changed)
-    app_schedule_cleanup(a);
-  a->raster_timer = 0;
-  return G_SOURCE_REMOVE;
-}
+/* Thin input adapters; scheduling and camera math live in navigation.c. */
+static void view_changed(App *a) { app_navigation_changed(a); }
+static void finish_pan(App *a) { app_navigation_finish_pan(a); }
+static gboolean approximate_view(App *a) { return app_navigation_approximate(a); }
 struct SaveJob {
   GThread *thread;
   char *path, *document;
@@ -538,9 +503,7 @@ void app_refresh(App *a) {
       gtk_button_set_label(GTK_BUTTON(a->html_status),
                            page->paused ? "HTML paused" : "HTML page");
   }
-  s = g_strdup_printf(a->zoom < .01 ? "%.3g%%" : "%.0f%%", a->zoom * 100);
-  gtk_label_set_text(GTK_LABEL(a->zoom_label), s);
-  g_free(s);
+  app_navigation_refresh(a);
   s = g_strdup_printf("SideSketch  /  %s%s", a->doc->name,
                       a->doc->dirty ? " •" : "");
   gtk_header_bar_set_title(GTK_HEADER_BAR(a->title_label), s);
@@ -579,33 +542,8 @@ void app_refresh(App *a) {
   g_list_free(children);
   gtk_widget_queue_draw(a->area);
 }
-void app_fit(App *a) {
-  double x, y, w, h;
-  doc_bounds(a->doc, &x, &y, &w, &h);
-  int width = a->width > 0 ? a->width : 640;
-  int height = a->height > 0 ? a->height : 400;
-  double left =
-      MIN(gtk_widget_get_visible(a->appearance) ? 280 : 50, width * .35);
-  double top = MIN(100, height * .2);
-  double available_w = MAX(1, width - left - MIN(80, width * .1));
-  double available_h = MAX(1, height - top - MIN(80, height * .15));
-  a->zoom = CLAMP(MIN(available_w / (w + 60), available_h / (h + 60)),
-                  LD_MIN_ZOOM, LD_MAX_ZOOM);
-  if (!a->doc->shapes->len)
-    a->zoom = 1;
-  a->pan_x = left + available_w / 2 - (x + w / 2) * a->zoom;
-  a->pan_y = top + available_h / 2 - (y + h / 2) * a->zoom;
-  app_refresh(a);
-}
 static void zoom_at(App *a, double z, double sx, double sy) {
-  if (a->dragging || isnan(z))
-    return;
-  double wx = (sx - a->pan_x) / a->zoom, wy = (sy - a->pan_y) / a->zoom;
-  a->zoom = CLAMP(z, LD_MIN_ZOOM, LD_MAX_ZOOM);
-  a->pan_x = sx - wx * a->zoom;
-  a->pan_y = sy - wy * a->zoom;
-  view_changed(a);
-  app_refresh(a);
+  app_navigation_zoom_at(a, z, sx, sy);
 }
 static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   App *a = data;
@@ -664,8 +602,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   }
   scene_cache_paint(a->scene, c, a->doc, hidden, a->zoom, a->pan_x, a->pan_y,
                     a->width, a->height, approximate_view(a), a->grid);
-  if (!a->raster_timer)
-    a->raster_timer = g_idle_add_full(G_PRIORITY_LOW, warm_view, a, NULL);
+  app_navigation_schedule(a);
   cairo_save(c);
   cairo_translate(c, a->pan_x, a->pan_y);
   cairo_scale(c, a->zoom, a->zoom);
@@ -964,8 +901,12 @@ static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
   a->mouse_x = e->x;
   a->mouse_y = e->y;
   if (a->panning) {
-    a->pan_x = a->drag_pan_x + e->x - a->start_x;
-    a->pan_y = a->drag_pan_y + e->y - a->start_y;
+    double px = a->drag_pan_x + e->x - a->start_x,
+           py = a->drag_pan_y + e->y - a->start_y;
+    if (px == a->pan_x && py == a->pan_y)
+      return TRUE;
+    a->pan_x = px;
+    a->pan_y = py;
     view_changed(a);
     gtk_widget_queue_draw(w);
     return TRUE;
@@ -1127,12 +1068,15 @@ static gboolean scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
   if (e->state & GDK_CONTROL_MASK)
     zoom_at(a, a->zoom * pow(1.15, -dy), e->x, e->y);
   else if (!a->dragging) {
+    double px = a->pan_x, py = a->pan_y;
     if (e->state & GDK_SHIFT_MASK) {
       a->pan_x -= dy * 40;
     } else {
       a->pan_x -= dx * 40;
       a->pan_y -= dy * 40;
     }
+    if (px == a->pan_x && py == a->pan_y)
+      return TRUE;
     view_changed(a);
     gtk_widget_queue_draw(w);
   }
@@ -1979,6 +1923,7 @@ static gboolean switch_doc(App *a, Doc *next) {
     return FALSE;
   }
   end_gesture(a);
+  app_navigation_stop(a);
   scene_cache_free(a->scene);
   a->scene = NULL;
   doc_free(a->doc);
@@ -3139,6 +3084,7 @@ static int app_run_full(int argc, char **argv, const char *path,
   gtk_container_add(GTK_CONTAINER(a.window), root);
   box_add(root, overlay, TRUE);
   a.area = gtk_drawing_area_new();
+  app_navigation_init(&a);
   gtk_widget_set_can_focus(a.area, TRUE);
   gtk_widget_set_hexpand(a.area, TRUE);
   gtk_widget_set_vexpand(a.area, TRUE);
@@ -3321,10 +3267,7 @@ finish:
     g_source_remove(a.preview_timer);
   if (a.presence_timer)
     g_source_remove(a.presence_timer);
-  if (a.view_timer)
-    g_source_remove(a.view_timer);
-  if (a.raster_timer)
-    g_source_remove(a.raster_timer);
+  app_navigation_stop(&a);
   if (a.cleanup_timer)
     g_source_remove(a.cleanup_timer);
   if (sigterm)

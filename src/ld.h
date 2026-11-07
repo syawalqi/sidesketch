@@ -6,7 +6,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.5.4"
+#define LD_VERSION "0.5.5"
 #define LD_MIN_ZOOM 0.00001
 #define LD_MAX_ZOOM 8.0
 #define LD_MAX_CAMERA 1000000000.0
@@ -96,6 +96,15 @@ typedef struct {
 } ExportOptions;
 typedef struct Bridge Bridge;
 typedef struct SceneCache SceneCache;
+#define LD_FRAME_NAVIGATION 1
+typedef struct {
+  guint64 slices;
+  gint64 work_us, max_slice_us;
+} NavigationStats;
+typedef struct {
+  gint64 last_motion, last_frame;
+  NavigationStats stats;
+} Navigation;
 typedef struct SaveJob SaveJob;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
@@ -114,6 +123,7 @@ typedef struct {
   int drag_kind, resize_handle;
   int compact;
   guint save_timer, preview_timer, presence_timer, view_timer, raster_timer;
+  Navigation navigation;
   guint64 next_generation;
   gint64 last_presence, last_activity;
   guint cleanup_timer;
@@ -125,6 +135,19 @@ typedef struct {
   SaveJob *saving;
   gboolean save_pending;
 } App;
+
+/* Private UI navigation and bounded benchmark diagnostics. Camera fields stay
+ * synchronous for bridge callers; raster_timer is a widget tick callback ID. */
+void app_navigation_init(App *a);
+void app_navigation_stop(App *a);
+void app_navigation_changed(App *a);
+void app_navigation_schedule(App *a);
+void app_navigation_zoom_at(App *a, double zoom, double x, double y);
+void app_navigation_finish_pan(App *a);
+void app_navigation_refresh(App *a);
+gboolean app_navigation_approximate(App *a);
+NavigationStats app_navigation_stats(App *a);
+void app_navigation_reset_stats(App *a);
 
 GQuark ld_error_quark(void);
 #define LD_ERROR (ld_error_quark())
@@ -228,6 +251,9 @@ void scene_cache_paint(SceneCache *cache, cairo_t *cr, Doc *doc,
 gboolean scene_cache_step(SceneCache *cache, Doc *doc, gint64 deadline,
                           gboolean *changed);
 gboolean scene_cache_warm(SceneCache *cache, Doc *doc);
+gboolean scene_cache_pending(SceneCache *cache);
+gboolean scene_cache_damage(SceneCache *cache, double zoom, double px, double py,
+                            int width, int height, GdkRectangle *damage);
 gsize scene_cache_bytes(SceneCache *cache);
 void scene_cache_end_drag(SceneCache *cache);
 gsize scene_cache_drag_bytes(SceneCache *cache);

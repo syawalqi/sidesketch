@@ -1,3 +1,102 @@
+# Validation — 2026-11-07: SideSketch 0.5.5 navigation
+
+Camera operations and refinement source ownership now live in a private
+navigation module. Rebuilding runs at most once per frame, with soft 1.5 ms
+moving / 4 ms settled budgets and up to 8 ms after 200 ms without movement.
+One settle source tracks the 100 ms movement deadline; stationary pan release
+does not restart a coarse interval. Mapping, document switching and shutdown
+cancel or resume work through the same lifecycle. Camera updates remain
+synchronous for UI/bridge callers.
+
+Scene preparation skips empty/unchanged hidden sets and unchanged label-detail
+decisions; viewport emptiness uses an early-exit query. Font-DPI changes reset
+cached geometry as well as label visibility. Refinement redraws only committed
+patch bounds when the native raster matches the displayed camera, with a full
+redraw fallback for moving/resampled views. Preview resolution, label thresholds,
+pixel alignment, drawing formats, 17 MCP tools and the 32 MiB raster cap remain.
+
+Correctness gates passed on the release candidate:
+
+- `make check`: 6 fixture/acceptance checks; 50 core, 9 visual and 7 I/O groups;
+  native UI; 23 bridge/CLI, 13 MCP, 21 HTML, 5 saved-opening, 2 recovery and
+  8 discovery groups.
+- `make check-headless` passed with DISPLAY/WAYLAND_DISPLAY unset.
+- `make check-sanitize` passed with address/undefined/float-cast-overflow
+  instrumentation. Headless leak checks remain enabled; GTK runs suppress
+  toolkit-global leak reporting. No compiler warnings or sanitizer diagnostics
+  were found in these final logs.
+- Clang analysis passed for navigation, scene and UI with zero warnings/timeouts.
+  This is affected-module analysis, not a fresh repository-wide certification.
+- The new pixel regression compares persistent caches against fresh rendering
+  through hidden-set swaps, font edits, undo, font-DPI changes and generations,
+  including clipped patch-only redraws. It exposed the stale DPI-geometry case
+  during development; that case now matches the fresh render. Native checks also
+  cover a reused settle deadline, no-op zoom, stationary pan release, unmap/map,
+  zoom anchoring/limits and fitting the 10k-object overview.
+
+## Paired navigation measurement method
+
+`tests/cpu_navigation.py` uses the same navigation harness for baseline commit
+`8e7b53e` and the candidate. Native and saved native-2 fixtures each contain
+10,000 objects. Before/after order alternates across three runs at overview
+0.1 and detail 1.0 zoom, with half/fullscreen pans, rapid zoom, paused zoom and
+a repeated fullscreen pan. Short phases follow a clock-based trajectory for
+1.5 seconds, followed by a ten-second idle sample at the end of each run.
+No builds, static analysis or other UI tests run alongside measurements.
+
+Presentation statistics cover continuous requested camera motion; deliberate
+pauses are assessed by sharpening latency and idle work. Unknown/missed frames
+during motion remain included. Draw and presentation counts are checked so
+dropping updates cannot create a passing CPU result. CPU is editor process time
+as a percentage of one core, not total laptop utilization. Native driver threads
+inside the process count; compositor, benchmark runners and other user windows
+do not. No fan, temperature or package-power improvement is certified.
+
+Process-tree sampling includes editor children. The conservative memory bound
+sums process high-water marks that need not occur simultaneously; it is not an
+observed physical-memory peak. Fixture, harness and binary hashes, failed gates,
+frame maxima, per-run memory and idle data are retained in ignored build outputs.
+
+## Results and release gate
+
+All 24 before/after runs completed. The aggregate uses the three fullscreen
+phase medians (pan, rapid zoom, paused zoom) for each fixture/zoom, equally
+weighted; half-window and repeated-pan phases remain individual regression
+checks. These definitions were fixed before the final run.
+
+| Fixture / starting zoom | Pan CPU, before → after | Rapid zoom CPU | Paused zoom CPU | Peak RSS, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Native / 0.1 | 79.8 → 69.2% | 92.2 → 74.9% | 65.1 → 54.8% | 97.4 → 93.3 MiB |
+| Native / 1.0 | 79.6 → 72.8% | 77.6 → 65.0% | 65.9 → 55.1% | 101.8 → 99.8 MiB |
+| Native-2 / 0.1 | 82.4 → 71.2% | 89.1 → 76.3% | 54.3 → 48.8% | 95.5 → 93.5 MiB |
+| Native-2 / 1.0 | 78.2 → 70.8% | 78.2 → 63.9% | 67.6 → 54.6% | 101.4 → 98.6 MiB |
+
+**Aggregate CPU reduction: 14.565%, below the agreed 15% release gate.** The
+runner returns failure for that gate; this is not rounded into a passing result.
+Every other gate passed: no scenario median CPU regression over 5%, frame and
+presentation p95 ceilings, sharpening, observed RSS/PSS/conservative memory
+bounds, sufficient draw/presentation evidence, and zero settled idle redraws
+with under 1% of one core during ten-second idle samples. Median memory bounds
+stay within 5 MiB of controls and every sampled process-tree bound stays under
+the 250 MB test budget. These are navigation workloads, not maximum-memory
+guarantees for arbitrary edits, history, exports or drawings.
+
+An initial overview pilot measured 13.7% and missed a paused-zoom timing gate.
+Patch-only redraws and realistic paused-input accounting were then added to
+both harness variants; the revised pilot passed, before the full repeated run
+above. A final opaque-RGB viewport experiment passed pixels but showed no CPU
+benefit in a matched detail pair (fullscreen pan 70.6 → 71.8% of one core); it
+was reverted. The retained implementation uses the original ARGB buffers.
+No new backend, preview-quality reduction or FPS cap was used to chase the gate.
+
+Evidence: `build/cpu-{check,headless,sanitize,analyzer}.log`,
+`build/cpu-final.json` and its `cpu-final-artifacts/` directory; exploratory
+pilots and opaque-buffer experiment are retained separately. Source fixtures
+were byte-for-byte unchanged. Hosted CI, hardware fan/power measurements and
+broader renderer/backend work are outside these checks.
+
+---
+
 # Validation — 2026-11-07: SideSketch 0.5.4 audit fixes
 
 Audit findings A1–A6 and A8 are addressed. A7 is reduced through focused

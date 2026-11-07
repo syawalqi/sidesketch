@@ -9,8 +9,9 @@ CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter 
 LDFLAGS += $(HARDENING_LDFLAGS)
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
 CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
+GUI_SOURCES = src/navigation.c
 AGENT_SOURCES = src/agent.c src/bridge_client.c
-SOURCES = src/main.c $(CORE_SOURCES) src/bridge.c src/ui.c $(AGENT_SOURCES) src/mcp.c
+SOURCES = src/main.c $(CORE_SOURCES) src/bridge.c src/ui.c $(GUI_SOURCES) $(AGENT_SOURCES) src/mcp.c
 NATIVE_HEADERS = src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
 HTML_SOURCES = src/html_compile.c src/svg.c src/text.c src/visual.c
 HTML_HEADERS = src/svg.h src/text.h src/visual.h
@@ -41,7 +42,7 @@ build/test-visual: tests/visual.c src/visual.c src/svg.c $(HTML_HEADERS) Makefil
 	$(CC) $(CFLAGS) $(LDFLAGS) -Isrc $(HTML_FLAGS) $< src/svg.c src/visual.c $(HTML_LIBS) -o $@
 build/test-ui: tests/ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 test: build/test build/test-visual build/test-io
 	./build/test
 	./build/test-visual
@@ -52,7 +53,7 @@ test-ui: build/test-ui
 # Optional resource tools, isolated from normal and sanitizer regression gates.
 build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/test-font-resources: tests/font_resources.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(LDLIBS) -ldl -o $@
@@ -64,13 +65,13 @@ build/test-fullscreen: tests/fullscreen.c $(CORE_SOURCES) $(NATIVE_HEADERS) Make
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(LDLIBS) -o $@
 build/test-fullscreen-ui: tests/fullscreen_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/test-html-resource: tests/html_resource_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 
 # Experimental 20k binaries are never installed.
 build/sidesketch-stress20k: $(SOURCES) $(NATIVE_HEADERS) Makefile
@@ -78,10 +79,10 @@ build/sidesketch-stress20k: $(SOURCES) $(NATIVE_HEADERS) Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $(SOURCES) $(LDLIBS) -o $@
 build/test-navigation-stress20k: tests/navigation_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/test-html-resource20k: tests/html_resource_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/test-stress20k: tests/test.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(LDLIBS) -o $@
@@ -100,7 +101,7 @@ build/sidesketch-sanitize: $(SOURCES) $(NATIVE_HEADERS) Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $(SOURCES) $(LDLIBS) -o $@
 build/test-ui-sanitize: tests/ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $< $(CORE_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/sidesketch-html-sanitize: $(HTML_SOURCES) $(HTML_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $(HTML_FLAGS) $(HTML_SOURCES) $(HTML_LIBS) -o $@

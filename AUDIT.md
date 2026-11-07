@@ -38,6 +38,9 @@ they are retained as historical evidence. The **0.5.4** fixes are:
   `bridge_client.c` establish I/O, recovery and transport boundaries. The bridge
   server shrinks from 2,365 to about 1,370 lines. UI/navigation, clipboard and
   dispatch extraction remain future incremental work; no wholesale rewrite.
+  The 0.5.5 follow-up also extracts camera operations and refinement scheduling
+  into `navigation.c`. UI input handlers delegate to that module; clipboard,
+  export-dialog and command-dispatch responsibilities remain outstanding.
 - **A8 addressed**: the two redundant assignments are removed, the loader
   invariant has an explicit guard, and diagnostic/compatibility helpers are
   documented in README rather than purged. Static analysis also prompted clearer

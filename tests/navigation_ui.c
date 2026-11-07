@@ -25,6 +25,7 @@ static void measured_paint(SceneCache *c, cairo_t *cr, Doc *d,
 }
 static double slices[SAMPLES];
 static guint slice_count;
+#ifndef LD_FRAME_NAVIGATION
 static gboolean measured_step(SceneCache *c, Doc *d, gint64 deadline,
                                gboolean *changed) {
   gint64 start = g_get_monotonic_time();
@@ -35,16 +36,28 @@ static gboolean measured_step(SceneCache *c, Doc *d, gint64 deadline,
     slices[slice_count++] = (g_get_monotonic_time() - start) / 1000.;
   return pending;
 }
+#endif
 #include "../src/bridge.c"
+#ifndef LD_FRAME_NAVIGATION
 #define scene_cache_step measured_step
+#endif
 #define scene_cache_paint measured_paint
 #include "../src/ui.c"
 #undef scene_cache_step
 #undef scene_cache_paint
 static JsonArray *reports;
 static guint stage, frames, draws;
+static guint frame_limit = 180, stage_limit = 7;
+static guint camera_updates;
+static gint64 first_input_frame;
+static guint8 moving_frames[SAMPLES]; /* 0 unknown, 1 stationary, 2 moving */
+static double idle_cpu;
+static gint64 input_started;
+static double input_pan_x, input_pan_y;
 static double intervals[SAMPLES], durations[SAMPLES];
 static gint64 previous_tick, ready_at, idle_start;
+static gint64 stage_finished;
+static JsonObject *settling_report;
 static guint idle_draws;
 static GPtrArray *timings;
 static App *app;
@@ -119,6 +132,15 @@ static void after_paint(GdkFrameClock *clock, gpointer data) {
   if (t)
     g_ptr_array_add(timings, gdk_frame_timings_ref(t));
 }
+static gboolean moving_interval(gint64 from, gint64 to) {
+  gint64 a = from - first_input_frame, b = to - first_input_frame;
+  if (a < 0 || b >= SAMPLES || moving_frames[a] != 2 || moving_frames[b] != 2)
+    return FALSE;
+  for (gint64 i = a + 1; i < b; i++)
+    if (moving_frames[i] == 1)
+      return FALSE; /* deliberate pause; unknown/missed frames still count */
+  return TRUE;
+}
 static void report(void) {
   double cpu = cpu_ms() - stage_cpu,
          wall = g_get_monotonic_time() / 1000. - stage_wall;
@@ -139,6 +161,8 @@ static void report(void) {
   json_object_set_double_member(o, "visibility_query_overhead_ms", query_ms);
   json_object_set_double_member(o, "cpu_percent_one_core",
                                 wall > 0 ? 100 * cpu / wall : 0);
+  json_object_set_double_member(o, "cpu_ms", cpu);
+  json_object_set_double_member(o, "wall_ms", wall);
   json_object_set_double_member(o, "cold_first_canvas_ms",
                                 (first_paint - launched) / 1000.);
   json_object_set_double_member(o, "cold_first_paint_duration_ms",
@@ -154,18 +178,36 @@ static void report(void) {
   stats(o, "frame_interval", intervals, frames ? frames - 1 : 0);
   stats(o, "draw", durations, draws);
   stats(o, "work_slice", slices, slice_count);
+#ifdef LD_FRAME_NAVIGATION
+  NavigationStats work = app_navigation_stats(app);
+  json_object_set_int_member(o, "work_slices", work.slices);
+  json_object_set_double_member(o, "work_slice_total_ms", work.work_us / 1000.);
+  json_object_set_double_member(o, "work_slice_max_ms", work.max_slice_us / 1000.);
+#else
+  double total = 0;
+  for (guint i = 0; i < slice_count; i++) total += slices[i];
+  json_object_set_int_member(o, "work_slices", slice_count);
+  json_object_set_double_member(o, "work_slice_total_ms", total);
+#endif
+  json_object_set_int_member(o, "draw_calls", draws);
+  json_object_set_int_member(o, "input_frames", frames);
+  json_object_set_int_member(o, "camera_updates", camera_updates);
   double presented[SAMPLES];
   guint count = 0;
-  gint64 last = 0;
+  gint64 last = 0, last_frame = 0;
   for (guint i = 0; i < timings->len; i++) {
     GdkFrameTimings *t = g_ptr_array_index(timings, i);
     if (!gdk_frame_timings_get_complete(t))
       continue;
     gint64 p = gdk_frame_timings_get_presentation_time(t);
-    if (p && last && p > last && count < SAMPLES)
+    gint64 frame = gdk_frame_timings_get_frame_counter(t);
+    if (p && last && p > last && count < SAMPLES &&
+        (!g_getenv("SIDESKETCH_BENCH_SHORT") || moving_interval(last_frame, frame)))
       presented[count++] = (p - last) / 1000.;
-    if (p)
+    if (p) {
       last = p;
+      last_frame = frame;
+    }
   }
   stats(o, "presentation_interval", presented, count);
   json_object_set_int_member(o, "presentation_samples", count);
@@ -236,15 +278,24 @@ static gboolean finish(gpointer data) {
     return G_SOURCE_CONTINUE;
   if (!idle_start) {
     idle_start = g_get_monotonic_time();
+    idle_cpu = cpu_ms();
     draws = 0;
     return G_SOURCE_CONTINUE;
   }
-  if (g_get_monotonic_time() - idle_start < 2000000)
+  gint64 idle_time = g_getenv("SIDESKETCH_BENCH_IDLE_SECONDS")
+      ? MAX(2, atoi(g_getenv("SIDESKETCH_BENCH_IDLE_SECONDS"))) * G_USEC_PER_SEC
+      : 2000000;
+  if (g_get_monotonic_time() - idle_start < idle_time)
     return G_SOURCE_CONTINUE;
   JsonObject *last = json_array_get_object_element(
       reports, json_array_get_length(reports) - 1);
   json_object_set_int_member(last, "idle_draws", idle_draws);
+  json_object_set_double_member(last, "idle_cpu_percent_one_core",
+      100 * (cpu_ms() - idle_cpu) /
+      ((g_get_monotonic_time() - idle_start) / 1000.));
   json_object_set_double_member(last, "final_raster_settle_ms",
+                                (raster_settled - finishing) / 1000.);
+  json_object_set_double_member(last, "settle_ms",
                                 (raster_settled - finishing) / 1000.);
   json_object_set_double_member(last, "final_settle_save_cleanup_ms",
                                 (idle_start - finishing) / 1000.);
@@ -266,13 +317,23 @@ static gboolean finish(gpointer data) {
 }
 static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   gint64 now = g_get_monotonic_time();
+  if (settling_report && !app->view_timer && !app->raster_timer) {
+    json_object_set_double_member(settling_report, "settle_ms",
+                                  (now - stage_finished) / 1000.);
+    settling_report = NULL;
+  }
   if (now < ready_at)
     return G_SOURCE_CONTINUE;
   if (stage && !(gdk_window_get_state(gtk_widget_get_window(app->window)) &
                  GDK_WINDOW_STATE_FULLSCREEN))
     return G_SOURCE_CONTINUE;
-  if (frames == 180) {
+  if (g_getenv("SIDESKETCH_BENCH_SHORT")
+          ? frames && now - input_started >= 1500000
+          : frames == frame_limit) {
     report();
+    settling_report = json_array_get_object_element(
+        reports, json_array_get_length(reports) - 1);
+    stage_finished = now;
     if (stage == 5) {
       edit_id = g_strdup(drag_pick->id);
       end_gesture(app);
@@ -282,7 +343,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     frames = draws = slice_count = 0;
     previous_tick = 0;
     g_ptr_array_set_size(timings, 0);
-    if (stage == 7) {
+    if (stage == stage_limit) {
       finishing = g_get_monotonic_time();
       g_timeout_add(100, finish, NULL);
       return G_SOURCE_REMOVE;
@@ -305,6 +366,12 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     return G_SOURCE_CONTINUE;
   }
   if (!frames) {
+    memset(moving_frames, 0, sizeof moving_frames);
+    camera_updates = 0;
+    first_input_frame = gdk_frame_clock_get_frame_counter(clock);
+#ifdef LD_FRAME_NAVIGATION
+    app_navigation_reset_stats(app);
+#endif
     draws = slice_count = 0;
     visible_min = G_MAXUINT;
     visible_max = visible_samples = 0;
@@ -312,6 +379,9 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     stage_cpu = cpu_ms();
     stage_wall = g_get_monotonic_time() / 1000.;
     stage_zoom = app->zoom;
+    input_started = now;
+    input_pan_x = app->pan_x;
+    input_pan_y = app->pan_y;
     if (stage == 5) begin_drag();
   }
   if (stage == 0 || stage == 1 || stage == 4)
@@ -320,11 +390,20 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   if (previous_tick)
     intervals[frames - 1] = (time - previous_tick) / 1000.;
   previous_tick = time;
+  gboolean short_run = g_getenv("SIDESKETCH_BENCH_SHORT") != NULL;
+  double position = (now - input_started) * 60. / G_USEC_PER_SEC;
+  double previous_zoom = app->zoom, previous_x = app->pan_x, previous_y = app->pan_y;
   if (stage == 0 || stage == 1 || stage == 4) {
     double dx = g_getenv("SIDESKETCH_BENCH_LONG_PAN") ? 32 : .8,
            dy = g_getenv("SIDESKETCH_BENCH_LONG_PAN") ? 8 : .6;
-    app->pan_x += frames % 80 < 40 ? dx : -dx;
-    app->pan_y += frames % 80 < 40 ? dy : -dy;
+    if (short_run) {
+      double phase = fmod(position, 80), distance = MIN(phase, 80 - phase);
+      app->pan_x = input_pan_x + distance * dx;
+      app->pan_y = input_pan_y + distance * dy;
+    } else {
+      app->pan_x += frames % 80 < 40 ? dx : -dx;
+      app->pan_y += frames % 80 < 40 ? dy : -dy;
+    }
     view_changed(app);
     gtk_widget_queue_draw(app->area);
   } else if (stage == 5) {
@@ -342,12 +421,27 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
       app_changed(app,"human");
     }
     gtk_widget_queue_draw(app->area);
+  } else if (short_run && (stage == 2 || stage == 3)) {
+    double phase = fmod(position, 32), exponent;
+    if (stage == 2)
+      exponent = MIN(phase, 32 - phase);
+    else
+      exponent = phase < 16 ? MIN(phase, 6) : 6 - MIN(phase - 16, 6);
+    double target = CLAMP(stage_zoom * pow(stage == 2 ? 1.2 : 1.15, exponent),
+                          LD_MIN_ZOOM, LD_MAX_ZOOM);
+    if (target != app->zoom)
+      zoom_at(app, target, app->width / 2., app->height / 2.);
   } else if (stage == 2 || frames % 16 < 6) {
     double ratio = stage == 2 ? 1.2 : 1.15;
     zoom_at(app, app->zoom * (frames % 32 < 16 ? ratio : 1 / ratio),
             app->width / 2., app->height / 2.);
   } else
     gtk_widget_queue_draw(app->area);
+  gboolean moved = app->zoom != previous_zoom || app->pan_x != previous_x || app->pan_y != previous_y;
+  camera_updates += moved;
+  gint64 index = gdk_frame_clock_get_frame_counter(clock) - first_input_frame;
+  if (index >= 0 && index < SAMPLES)
+    moving_frames[index] = moved ? 2 : 1;
   frames++;
   return G_SOURCE_CONTINUE;
 }
@@ -386,6 +480,10 @@ static gboolean start(gpointer data) {
 int main(int argc, char **argv) {
   launched = g_get_monotonic_time();
   g_assert_cmpint(argc, ==, 2);
+  if (g_getenv("SIDESKETCH_BENCH_SHORT")) {
+    frame_limit = 90;
+    stage_limit = 5;
+  }
   reports = json_array_new();
   timings = g_ptr_array_new_with_free_func((GDestroyNotify)gdk_frame_timings_unref);
   g_timeout_add(1200, start, NULL);

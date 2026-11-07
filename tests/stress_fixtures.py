@@ -2,6 +2,7 @@
 import copy
 import unittest
 from stress import make_fixture, summarize, validate
+from cpu_navigation import summarize as summarize_cpu
 
 
 class FixtureTests(unittest.TestCase):
@@ -57,6 +58,48 @@ class SummaryTests(unittest.TestCase):
             self.assertTrue(value['frame_within_10percent_control'])
             self.assertFalse(value['presentation_within_10percent_control'])
             self.assertFalse(value['within_10percent_control'])
+
+
+class CPUAcceptanceTests(unittest.TestCase):
+    def report(self):
+        report = {'config': {'zooms': [.1]}, 'jobs': []}
+        for case in ('native', 'native2'):
+            for variant in ('before', 'after'):
+                for run in range(3):
+                    data = [dict(cpu_percent_one_core=80 if variant == 'before' else 60,
+                                 frame_interval_p95_ms=16.7, presentation_interval_p95_ms=16.7,
+                                 settle_ms=100, draw_calls=90, input_frames=90, camera_updates=90,
+                                 presentation_samples=88, raster_MiB=20,
+                                 idle_draws=0, idle_cpu_percent_one_core=.1) for _ in range(5)]
+                    report['jobs'].append(dict(case=case, zoom=.1, variant=variant,
+                        data=data, memory=dict(conservative_peak_bytes=80*1048576,
+                                               peak_pss_bytes=40*1048576,
+                                               peak=dict(rss_bytes=80*1048576))))
+        return report
+
+    def test_complete_evidence_passes(self):
+        report = self.report()
+        summarize_cpu(report)
+        self.assertTrue(all(report['acceptance'].values()))
+
+    def test_cpu_average_cannot_hide_a_regression(self):
+        report = self.report()
+        for job in report['jobs']:
+            if job['variant'] == 'after' and job['case'] == 'native2':
+                job['data'][1]['cpu_percent_one_core'] = 99
+        summarize_cpu(report)
+        self.assertTrue(report['acceptance']['cpu_reduction_gate'])
+        self.assertFalse(report['acceptance']['no_cpu_regressions'])
+
+    def test_missing_or_dropped_presentations_cannot_pass(self):
+        report = self.report()
+        for job in report['jobs']:
+            if job['variant'] == 'after':
+                job['data'][1].pop('presentation_interval_p95_ms')
+                job['data'][1]['draw_calls'] = 40
+        summarize_cpu(report)
+        self.assertFalse(report['acceptance']['frame_gates'])
+        self.assertFalse(report['acceptance']['evidence_gates'])
 
 
 if __name__ == '__main__':

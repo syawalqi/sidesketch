@@ -29,7 +29,7 @@ typedef struct {
 struct SceneCache {
   Doc *doc;
   char *document;
-  guint64 revision, generation, serial;
+  guint64 revision, generation, serial, detail_serial;
   GPtrArray *array, *ordered, *large;
   GHashTable *entries, *cells, *hidden;
   guint count;
@@ -39,8 +39,10 @@ struct SceneCache {
   cairo_t *build_cr;
   GPtrArray *build_shapes;
   guint build_index;
+  cairo_rectangle_int_t damage;
+  gboolean damaged;
   gsize bytes;
-  double scale;
+  double scale, font_dpi;
   gboolean interactive, overview;
   double detail_zoom, detail_scale, font_pixels;
   gboolean raster_grid;
@@ -226,8 +228,10 @@ static void grid_add(SceneCache *c, Entry *e) {
     }
 }
 static void sync_scene(SceneCache *c, Doc *d) {
+  double dpi = pango_cairo_font_map_get_resolution(
+      PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default()));
   gboolean reset = c->doc != d || g_strcmp0(c->document, d->id) ||
-                   c->generation != d->generation;
+                       c->generation != d->generation || c->font_dpi != dpi;
   if (!reset && c->array == d->shapes && c->count == d->shapes->len &&
       c->revision == d->rev)
     return;
@@ -240,6 +244,7 @@ static void sync_scene(SceneCache *c, Doc *d) {
     c->document = g_strdup(d->id);
   }
   c->doc = d;
+  c->font_dpi = dpi;
   c->array = d->shapes;
   c->revision = d->rev;
   c->generation = d->generation;
@@ -305,10 +310,15 @@ static void detail_prepare(SceneCache *c, double zoom, double scale) {
     scene_cache_end_drag(c);
     c->overview = overview;
   }
+  double font_pixels = (c->font_dpi > 0 ? c->font_dpi : 96) / 72.;
+  double detail_scale = scale * (overview ? .5 : 1);
+  if (c->detail_serial == c->serial && c->detail_zoom == zoom &&
+      c->detail_scale == detail_scale && c->font_pixels == font_pixels)
+    return;
+  c->detail_serial = c->serial;
   c->detail_zoom = zoom;
-  c->detail_scale = scale * (overview ? .5 : 1);
-  double dpi=pango_cairo_font_map_get_resolution(PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default()));
-  c->font_pixels=(dpi>0?dpi:96)/72.;
+  c->detail_scale = detail_scale;
+  c->font_pixels = font_pixels;
   for (guint i = 0; i < c->ordered->len; i++) {
     Entry *e = g_ptr_array_index(c->ordered, i);
     double size =
@@ -395,22 +405,68 @@ GPtrArray *scene_cache_query(SceneCache *c, Doc *d, double x, double y,
 }
 static void prepare(SceneCache *c, Doc *d, GHashTable *hidden) {
   sync_scene(c, d);
-  for (guint i = 0; i < c->ordered->len; i++) {
-    Entry *e = g_ptr_array_index(c->ordered, i);
-    if (g_hash_table_contains(c->hidden, e->id) !=
-        (hidden && g_hash_table_contains(hidden, e->id))) {
+  if (hidden == c->hidden ||
+      (!g_hash_table_size(c->hidden) &&
+       (!hidden || !g_hash_table_size(hidden))))
+    return;
+  /* Only members of the symmetric difference can change pixels. An ordinary
+   * camera frame has no hidden objects and never visits the document here. */
+  GHashTableIter it;
+  gpointer id;
+  g_hash_table_iter_init(&it, c->hidden);
+  while (g_hash_table_iter_next(&it, &id, NULL)) {
+    if (!hidden || !g_hash_table_contains(hidden, id)) {
+      Entry *e = g_hash_table_lookup(c->entries, id);
       cancel_build(c);
-      invalidate(c, e);
+      if (e)
+        invalidate(c, e);
     }
+  }
+  if (hidden) {
+    g_hash_table_iter_init(&it, hidden);
+    while (g_hash_table_iter_next(&it, &id, NULL))
+      if (!g_hash_table_contains(c->hidden, id)) {
+        Entry *e = g_hash_table_lookup(c->entries, id);
+        cancel_build(c);
+        if (e)
+          invalidate(c, e);
+      }
   }
   g_hash_table_remove_all(c->hidden);
   if (hidden) {
-    GHashTableIter it;
-    gpointer id;
     g_hash_table_iter_init(&it, hidden);
     while (g_hash_table_iter_next(&it, &id, NULL))
       g_hash_table_add(c->hidden, g_strdup(id));
   }
+}
+static gboolean has_visible(SceneCache *c, double x, double y, double w,
+                             double h) {
+  int x0 = floor(x / 512), y0 = floor(y / 512), x1 = floor((x + w) / 512),
+      y1 = floor((y + h) / 512);
+  if ((gint64)(x1 - x0 + 1) * (y1 - y0 + 1) > 4096) {
+    for (guint i = 0; i < c->ordered->len; i++) {
+      Entry *e = g_ptr_array_index(c->ordered, i);
+      if (intersects(e->x, e->y, e->w, e->h, x, y, w, h))
+        return TRUE;
+    }
+  } else {
+    for (int yy = y0; yy <= y1; yy++)
+      for (int xx = x0; xx <= x1; xx++) {
+        gint64 key = cell_key(xx, yy);
+        GPtrArray *bucket = g_hash_table_lookup(c->cells, &key);
+        for (guint i = 0; bucket && i < bucket->len; i++) {
+          Entry *e = g_ptr_array_index(bucket, i);
+          if (intersects(e->x, e->y, e->w, e->h, x, y, w, h))
+            return TRUE;
+        }
+      }
+    for (guint i = 0; i < c->large->len; i++) {
+      Entry *e = g_ptr_array_index(c->large, i);
+      if (intersects(e->x, e->y, e->w, e->h, x, y, w, h))
+        return TRUE;
+    }
+  }
+  return FALSE;
 }
 static void direct_shapes(SceneCache *c, cairo_t *cr, Doc *d) {
   double x, y, right, bottom;
@@ -607,10 +663,7 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
     clear_views(c);
     c->raster_grid = grid;
   }
-  GPtrArray *visible =
-      scene_cache_query(c, d, -px / zoom, -py / zoom, w / zoom, h / zoom);
-  gboolean empty = visible->len == 0;
-  g_ptr_array_unref(visible);
+  gboolean empty = !has_visible(c, -px / zoom, -py / zoom, w / zoom, h / zoom);
   if (empty) {
     clear_views(c);
     if (grid) {
@@ -747,6 +800,8 @@ static gboolean begin_patch(SceneCache *c, Doc *d) {
 gboolean scene_cache_step(SceneCache *c, Doc *d, gint64 deadline,
                           gboolean *changed) {
   *changed = FALSE;
+  if (c)
+    c->damaged = FALSE;
   if (!c || c->doc != d || !c->current)
     return FALSE;
   sync_scene(c, d);
@@ -782,6 +837,17 @@ gboolean scene_cache_step(SceneCache *c, Doc *d, gint64 deadline,
       cairo_region_union_rectangle(v->valid, &r);
       cairo_rectangle_int_t bounds = view_bounds(v);
       cairo_region_intersect_rectangle(v->valid, &bounds);
+      if (!c->damaged)
+        c->damage = r;
+      else {
+        int right = MAX(c->damage.x + c->damage.width, r.x + r.width),
+            bottom = MAX(c->damage.y + c->damage.height, r.y + r.height);
+        c->damage.x = MIN(c->damage.x, r.x);
+        c->damage.y = MIN(c->damage.y, r.y);
+        c->damage.width = right - c->damage.x;
+        c->damage.height = bottom - c->damage.y;
+      }
+      c->damaged = TRUE;
       *changed = TRUE;
     }
   }
@@ -795,6 +861,26 @@ gboolean scene_cache_step(SceneCache *c, Doc *d, gint64 deadline,
 gboolean scene_cache_warm(SceneCache *c, Doc *d) {
   gboolean changed;
   return scene_cache_step(c, d, g_get_monotonic_time() + 4000, &changed);
+}
+gboolean scene_cache_pending(SceneCache *c) {
+  return c && c->current && (c->building || !view_complete(c->current));
+}
+gboolean scene_cache_damage(SceneCache *c, double zoom, double px, double py,
+                            int width, int height, GdkRectangle *damage) {
+  View *v = c ? c->current : NULL;
+  /* Moving/coarse views can be resampled or shifted by the next draw. Only
+   * narrow damage when these are native pixels at the exact displayed camera. */
+  if (!v || !c->damaged || v->coarse || v->zoom != zoom ||
+      v->px != px || v->py != py)
+    return FALSE;
+  double left = v->left + c->damage.x / v->scale,
+         top = v->top + c->damage.y / v->scale;
+  int x = CLAMP(floor(left) - 1, 0, width),
+      y = CLAMP(floor(top) - 1, 0, height),
+      right = CLAMP(ceil(left + c->damage.width / v->scale) + 1, 0, width),
+      bottom = CLAMP(ceil(top + c->damage.height / v->scale) + 1, 0, height);
+  *damage = (GdkRectangle){x, y, right - x, bottom - y};
+  return right > x && bottom > y;
 }
 gsize scene_cache_bytes(SceneCache *c) {
   if (!c)

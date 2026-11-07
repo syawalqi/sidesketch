@@ -2,6 +2,12 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.5.5 extracts navigation scheduling, paces progressive rebuilding by
+displayed frames, and redraws only changed patches while sharpening. It avoids
+unchanged scene scans and full-toolbar refreshes during zoom without reducing
+preview sampling or changing the 32 MiB raster budget. Font-DPI changes also
+invalidate cached text geometry. Measured CPU/frame/memory results and their
+limits are recorded in [VALIDATION.md](VALIDATION.md).
 Version 0.5.4 protects exports across file aliases, refreshes recovery backups
 for every supported drawing format, reports failed recovery saves, and bounds
 canvas discovery/opening with one deadline. It also adds regression gates and
@@ -55,6 +61,12 @@ make check-clients   # optional: installed Codex/Hermes/OpenCode host adapters
 
 Desktop suites run sequentially because they share focus. Resource benchmarks
 and experimental 20k-object builds are optional, outside these regression gates.
+`tests/cpu_navigation.py` compares a frozen baseline with the candidate using
+the same navigation harness and explicitly supplied 10k native/native-2 saved
+fixtures. It runs paired, fixed-duration pan/zoom phases and ten-second idle
+samples, preserves source hashes, and fails if CPU, frame, sharpening, memory or
+evidence gates fail. Run it after builds and other desktop tests finish; see
+`--help` for fixture/binary arguments. It does not alter the user's live window.
 Default flags enable format warnings, stack protection, fortification, RELRO and
 immediate symbol binding. Standard `CC`, `CPPFLAGS`, `CFLAGS`, `LDFLAGS` and
 `LDLIBS` variables are supported; `HARDENING_CFLAGS`/`HARDENING_LDFLAGS` can be

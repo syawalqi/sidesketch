@@ -1313,6 +1313,76 @@ static void raster_invalidation(void) {
   scene_cache_free(tiles);
   doc_free(d);
 }
+static void interactive_invalidation(void) {
+  Doc *d = fixture();
+  SceneCache *cached = scene_cache_new();
+  scene_cache_set_interactive(cached, TRUE);
+  GHashTable *hidden = g_hash_table_new(g_str_hash, g_str_equal);
+  PangoCairoFontMap *fonts = PANGO_CAIRO_FONT_MAP(pango_cairo_font_map_get_default());
+  double original_dpi = pango_cairo_font_map_get_resolution(fonts);
+  for (guint op = 0; op < 9; op++) {
+    if (op == 1) g_hash_table_add(hidden, "box");
+    if (op == 2) {
+      g_hash_table_remove_all(hidden);
+      g_hash_table_add(hidden, "edge");
+    }
+    if (op == 3) g_hash_table_remove_all(hidden);
+    if (op == 4)
+      apply(d, "[{\"op\":\"update\",\"id\":\"box\",\"changes\":{\"font_size\":10}}]");
+    if (op == 5)
+      apply(d, "[{\"op\":\"update\",\"id\":\"box\",\"changes\":{\"font_size\":30,\"label\":\"New label\"}}]");
+    if (op == 6) g_assert_true(doc_undo(d, FALSE, NULL));
+    if (op == 7) pango_cairo_font_map_set_resolution(fonts, 144);
+    if (op == 8) d->generation++;
+    SceneCache *fresh = scene_cache_new();
+    scene_cache_set_interactive(fresh, TRUE);
+    cairo_surface_t *images[2];
+    for (int i = 0; i < 2; i++) {
+      images[i] = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1600, 1000);
+      cairo_surface_set_device_scale(images[i], 2, 2);
+      cairo_t *cr = cairo_create(images[i]);
+      SceneCache *cache = i ? cached : fresh;
+      if (!i)
+        settled_paint(cache, cr, d, hidden, .4, 100.33, 80.125,
+                      800, 500, FALSE, FALSE);
+      else {
+        scene_cache_paint(cache, cr, d, hidden, .4, 100.33, 80.125,
+                          800, 500, FALSE, FALSE);
+        for (guint work = 0; scene_cache_pending(cache) && work < 1000; work++) {
+          gboolean changed;
+          scene_cache_step(cache, d, g_get_monotonic_time() + 200, &changed);
+          if (changed) {
+            cairo_save(cr);
+            GdkRectangle damage;
+            g_assert_true(scene_cache_damage(cache, .4, 100.33, 80.125, 800, 500, &damage));
+            cairo_rectangle(cr, damage.x, damage.y, damage.width, damage.height);
+            cairo_clip(cr);
+            scene_cache_paint(cache, cr, d, hidden, .4, 100.33, 80.125,
+                              800, 500, FALSE, FALSE);
+            cairo_restore(cr);
+          }
+        }
+      }
+      g_assert_false(scene_cache_pending(i ? cached : fresh));
+      cairo_destroy(cr);
+      cairo_surface_flush(images[i]);
+    }
+    guint8 *a = cairo_image_surface_get_data(images[0]),
+           *b = cairo_image_surface_get_data(images[1]);
+    gsize bytes = cairo_image_surface_get_stride(images[0]) * 1000;
+    guint64 difference = 0;
+    for (gsize i = 0; i < bytes; i++) difference += abs(a[i] - b[i]);
+    g_test_message("interactive mutation=%u mean pixel difference=%g", op,
+                   (double)difference / bytes);
+    g_assert_cmpfloat((double)difference / bytes, <, .01);
+    for (int i = 0; i < 2; i++) cairo_surface_destroy(images[i]);
+    scene_cache_free(fresh);
+  }
+  pango_cairo_font_map_set_resolution(fonts, original_dpi);
+  scene_cache_free(cached);
+  g_hash_table_unref(hidden);
+  doc_free(d);
+}
 static void raster_budget(void) {
   Doc *d = doc_new("Raster budget");
   g_ptr_array_add(d->shapes, shape_new("rectangle", 0, 0, 200000, 512));
@@ -2111,6 +2181,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/render/embedded-label-position", embedded_label_position);
   g_test_add_func("/render/oversized-drag-fallback", oversized_drag_fallback);
   g_test_add_func("/render/raster-invalidation", raster_invalidation);
+  g_test_add_func("/render/interactive-invalidation", interactive_invalidation);
   g_test_add_func("/render/raster-budget", raster_budget);
   g_test_add_func("/render/raster-zoom-grid", raster_zoom_grid);
   g_test_add_func("/render/grid-alignment", grid_alignment);
