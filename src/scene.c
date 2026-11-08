@@ -19,8 +19,8 @@ typedef struct {
 } View;
 typedef struct {
   char *id;
-  Shape *shape, *from, *to;
-  guint64 rev, from_rev, to_rev, seen;
+  Shape *shape, *from, *to, *frame;
+  guint64 rev, from_rev, to_rev, frame_rev, seen;
   guint order;
   double x, y, w, h;
   double fitted_font;
@@ -255,6 +255,7 @@ static void sync_scene(SceneCache *c, Doc *d) {
     Shape *s = g_ptr_array_index(d->shapes, i);
     Entry *e = g_hash_table_lookup(c->entries, s->id);
     Shape *from = doc_find(d, s->from), *to = doc_find(d, s->to);
+    Shape *frame = shape_screen(d, s);
     if (!e) {
       e = g_new0(Entry, 1);
       e->id = g_strdup(s->id);
@@ -262,7 +263,8 @@ static void sync_scene(SceneCache *c, Doc *d) {
     }
     gboolean changed = e->shape != s || e->rev != s->rev || e->from != from ||
                        e->to != to || e->from_rev != (from ? from->rev : 0) ||
-                       e->to_rev != (to ? to->rev : 0);
+                       e->to_rev != (to ? to->rev : 0) ||
+                       e->frame != frame || e->frame_rev != (frame ? frame->rev : 0);
     if (changed || e->order != i)
       invalidate(c, e);
     if (changed) {
@@ -281,6 +283,8 @@ static void sync_scene(SceneCache *c, Doc *d) {
     e->rev = s->rev;
     e->from = from;
     e->to = to;
+    e->frame = frame;
+    e->frame_rev = frame ? frame->rev : 0;
     e->from_rev = from ? from->rev : 0;
     e->to_rev = to ? to->rev : 0;
     e->order = i;

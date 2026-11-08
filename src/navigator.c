@@ -49,14 +49,14 @@ static void selected(GtkTreeSelection *selection, gpointer data) {
     GPtrArray *members = doc_group(a->doc, id);
     for (guint i = 0; members && i < members->len; i++)
       g_hash_table_add(a->selection,
-                      g_strdup(((Shape *)members->pdata[i])->id));
+                       g_strdup(((Shape *)members->pdata[i])->id));
   } else if (doc_find(a->doc, id))
     g_hash_table_add(a->selection, g_strdup(id));
   g_free(id);
   app_refresh(a);
 }
 static void activated(GtkTreeView *tree, GtkTreePath *path,
-                       GtkTreeViewColumn *column, gpointer data) {
+                      GtkTreeViewColumn *column, gpointer data) {
   Navigator *n = data;
   GtkTreeIter row;
   if (gtk_tree_model_get_iter(GTK_TREE_MODEL(n->store), &row, path)) {
@@ -69,15 +69,14 @@ static void activated(GtkTreeView *tree, GtkTreePath *path,
 static gboolean match(Shape *s, const char *query) {
   if (!*query)
     return TRUE;
-  char *text = g_utf8_casefold(s->label, -1),
-       *id = g_utf8_casefold(s->id, -1);
+  char *text = g_utf8_casefold(s->label, -1), *id = g_utf8_casefold(s->id, -1);
   gboolean found = strstr(text, query) || strstr(id, query);
   g_free(text);
   g_free(id);
   return found;
 }
 static gboolean sync_row(GtkTreeModel *model, GtkTreePath *path,
-                          GtkTreeIter *row, gpointer data) {
+                         GtkTreeIter *row, gpointer data) {
   Navigator *n = data;
   char *id;
   gboolean group;
@@ -98,39 +97,72 @@ static gboolean rebuild(gpointer data) {
   n->syncing = TRUE;
   gtk_tree_store_clear(n->store);
   char *query = g_utf8_casefold(gtk_entry_get_text(GTK_ENTRY(n->search)), -1);
-  GHashTable *groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
-                                            g_free);
+  GHashTable *groups =
+                 g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free),
+             *frames =
+                 g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free),
+             *matches = g_hash_table_new(g_str_hash, g_str_equal),
+             *needed = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < n->app->doc->shapes->len; i++) {
+    Shape *s = n->app->doc->shapes->pdata[i];
+    if (match(s, query)) {
+      g_hash_table_add(matches, s->id);
+      if (*s->screen)
+        g_hash_table_add(needed, s->screen);
+      if (shape_is_frame(s))
+        g_hash_table_add(needed, s->id);
+    }
+  }
+  for (guint i = 0; i < n->app->doc->shapes->len; i++) {
+    Shape *s = n->app->doc->shapes->pdata[i];
+    if (!shape_is_frame(s) || !g_hash_table_contains(needed, s->id))
+      continue;
+    GtkTreeIter *row = g_new(GtkTreeIter, 1);
+    gtk_tree_store_append(n->store, row, NULL);
+    gtk_tree_store_set(n->store, row, NAV_ID, s->id, NAV_TEXT,
+                       *s->label ? s->label : "Screen", NAV_GROUP, FALSE, -1);
+    g_hash_table_insert(frames, s->id, row);
+  }
   guint count = 0;
   for (guint i = 0; i < n->app->doc->shapes->len; i++) {
     Shape *s = n->app->doc->shapes->pdata[i];
-    if (!match(s, query))
+    if (shape_is_frame(s)) {
+      count += g_hash_table_contains(matches, s->id);
       continue;
-    GtkTreeIter *parent = NULL, row;
+    }
+    if (!g_hash_table_contains(matches, s->id) &&
+        !g_hash_table_contains(matches, s->screen))
+      continue;
+    GtkTreeIter *screen_row = g_hash_table_lookup(frames, s->screen),
+                *parent = screen_row, row;
     if (*s->parent) {
       parent = g_hash_table_lookup(groups, s->parent);
       if (!parent) {
         parent = g_new(GtkTreeIter, 1);
-        gtk_tree_store_append(n->store, parent, NULL);
+        gtk_tree_store_append(n->store, parent, screen_row);
         char *name = g_strdup_printf("Group · %s", s->parent);
-        gtk_tree_store_set(n->store, parent, NAV_ID, s->parent, NAV_TEXT,
-                            name, NAV_GROUP, TRUE, -1);
+        gtk_tree_store_set(n->store, parent, NAV_ID, s->parent, NAV_TEXT, name,
+                           NAV_GROUP, TRUE, -1);
         g_free(name);
         g_hash_table_insert(groups, g_strdup(s->parent), parent);
       }
     }
-    char *name = g_strdup_printf("%s · %s", *s->label ? s->label : s->type,
-                                 s->id);
+    char *name =
+        g_strdup_printf("%s · %s", *s->label ? s->label : s->type, s->id);
     /* One fixed-height renderer keeps geometry work bounded while scrolling. */
     for (char *p = name; *p; p++)
       if (*p == '\n' || *p == '\r')
         *p = ' ';
     gtk_tree_store_append(n->store, &row, parent);
-    gtk_tree_store_set(n->store, &row, NAV_ID, s->id, NAV_TEXT, name,
-                        NAV_GROUP, FALSE, -1);
+    gtk_tree_store_set(n->store, &row, NAV_ID, s->id, NAV_TEXT, name, NAV_GROUP,
+                       FALSE, -1);
     g_free(name);
     count++;
   }
   g_hash_table_unref(groups);
+  g_hash_table_unref(frames);
+  g_hash_table_unref(matches);
+  g_hash_table_unref(needed);
   g_free(query);
   if (*gtk_entry_get_text(GTK_ENTRY(n->search)))
     gtk_tree_view_expand_all(GTK_TREE_VIEW(n->tree));
@@ -207,7 +239,8 @@ void navigator_create(App *a, GtkWidget *overlay) {
   n->app = a;
   n->panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
   gtk_widget_set_name(n->panel, "object-navigator");
-  gtk_style_context_add_class(gtk_widget_get_style_context(n->panel), "toolbar");
+  gtk_style_context_add_class(gtk_widget_get_style_context(n->panel),
+                              "toolbar");
   gtk_widget_set_size_request(n->panel, 280, -1);
   gtk_widget_set_halign(n->panel, GTK_ALIGN_START);
   gtk_widget_set_valign(n->panel, GTK_ALIGN_FILL);
@@ -225,15 +258,15 @@ void navigator_create(App *a, GtkWidget *overlay) {
   gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(n->tree), FALSE);
   GtkCellRenderer *cell = gtk_cell_renderer_text_new();
   g_object_set(cell, "ellipsize", PANGO_ELLIPSIZE_END, "width-chars", 28, NULL);
-  gtk_tree_view_insert_column_with_attributes(GTK_TREE_VIEW(n->tree), -1,
-                                              "Objects", cell, "text",
-                                              NAV_TEXT, NULL);
-  GtkTreeViewColumn *column = gtk_tree_view_get_column(GTK_TREE_VIEW(n->tree), 0);
+  gtk_tree_view_insert_column_with_attributes(
+      GTK_TREE_VIEW(n->tree), -1, "Objects", cell, "text", NAV_TEXT, NULL);
+  GtkTreeViewColumn *column =
+      gtk_tree_view_get_column(GTK_TREE_VIEW(n->tree), 0);
   gtk_tree_view_column_set_sizing(column, GTK_TREE_VIEW_COLUMN_FIXED);
   gtk_tree_view_set_fixed_height_mode(GTK_TREE_VIEW(n->tree), TRUE);
   GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
-                                  GTK_POLICY_AUTOMATIC);
+                                 GTK_POLICY_AUTOMATIC);
   gtk_container_add(GTK_CONTAINER(scroll), n->tree);
   gtk_box_pack_start(GTK_BOX(n->panel), scroll, TRUE, TRUE, 0);
   n->count = gtk_label_new("");
@@ -244,7 +277,7 @@ void navigator_create(App *a, GtkWidget *overlay) {
   g_signal_connect(n->search, "changed", G_CALLBACK(search_changed), n);
   g_signal_connect(n->tree, "row-activated", G_CALLBACK(activated), n);
   g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(n->tree)),
-                    "changed", G_CALLBACK(selected), n);
+                   "changed", G_CALLBACK(selected), n);
   gtk_overlay_add_overlay(GTK_OVERLAY(overlay), n->panel);
   gtk_widget_show_all(n->panel);
   gtk_widget_set_no_show_all(n->panel, TRUE);

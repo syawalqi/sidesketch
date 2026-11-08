@@ -8,8 +8,8 @@ HARDENING_LDFLAGS ?= -Wl,-z,relro,-z,now
 CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter $(HARDENING_CFLAGS)
 LDFLAGS += $(HARDENING_LDFLAGS)
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
-CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
-GUI_SOURCES = src/navigation.c src/navigator.c
+CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/frames.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
+GUI_SOURCES = src/navigation.c src/navigator.c src/frame_ui.c
 AGENT_SOURCES = src/agent.c src/bridge_client.c
 SOURCES = src/main.c $(CORE_SOURCES) src/bridge.c src/ui.c $(GUI_SOURCES) $(AGENT_SOURCES) src/mcp.c
 NATIVE_HEADERS = src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h

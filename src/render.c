@@ -148,6 +148,9 @@ static void shape_path(cairo_t *c, Doc *d, Shape *s) {
     cairo_rectangle(c, x, y, w, h);
 }
 gboolean shape_hit(Doc *d, Shape *s, double x, double y, double tolerance) {
+  Shape *frame = shape_screen(d, s);
+  if (frame && (x < frame->x || y < frame->y || x > frame->x + frame->w ||
+                y > frame->y + frame->h)) return FALSE;
   if (visual_has_vector(s->visual))
     return visual_vector_hit(s->visual, s->x, s->y, s->w, s->h, x, y,
                              tolerance);
@@ -481,6 +484,11 @@ void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
 void draw_shape_detail(cairo_t *c, Doc *d, Shape *s, gboolean text,
                        gboolean bars, double min_width) {
   cairo_save(c);
+  Shape *frame = shape_screen(d, s);
+  if (frame) {
+    cairo_rectangle(c, frame->x, frame->y, frame->w, frame->h);
+    cairo_clip(c);
+  }
   if (visual_has_vector(s->visual)) {
     visual_vector_draw(s->visual, c, s->x, s->y, s->w, s->h, s->fill_opacity);
     cairo_restore(c);
@@ -540,7 +548,7 @@ void draw_shape_detail(cairo_t *c, Doc *d, Shape *s, gboolean text,
       line = end + 1;
     }
   }
-  if (*s->label && text) {
+  if (*s->label && text && !shape_is_frame(s)) {
     TextMetrics m;
     PangoLayout *l = shape_layout(c, d, s, &m);
     source(c, label_color(c, s), 1);

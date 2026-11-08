@@ -23,7 +23,7 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
       JsonNode *objects = json_object_has_member(o, "objects")
                               ? json_object_get_member(o, "objects")
                               : NULL;
-      if (version >= 1 && version <= 4 && floor(version) == version &&
+      if (version >= 1 && version <= 5 && floor(version) == version &&
           objects && JSON_NODE_HOLDS_ARRAY(objects)) {
         FileTarget *backup = file_target_sibling(target, ".bak", error);
         ok = backup && file_target_write(backup, old, length, error) &&

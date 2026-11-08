@@ -49,6 +49,16 @@ Search labels or IDs, select a row to select that object, and activate a row or
 choose **Zoom to object** to find it on the canvas. Groups keep their matching
 children together. The panel starts closed and releases its tree model on close.
 
+**Screens** creates named screen frames with custom dimensions or Phone/Desktop
+presets. **Frame selection** wraps existing artwork; **Move selection to screen**
+assigns it explicitly. Moving a frame carries its contents, while resizing changes
+the boundary without scaling them. Objects dropped between frames move into the
+destination screen; existing groups stay together. Frame names are editable by
+double-clicking. **Unframe** keeps the artwork; deleting a frame deletes its contents.
+All of these edits support undo. Screens and click interactions require drawing
+format 5; older formats remain readable, and ordinary drawings retain their
+existing format. Contents clip to their frame in both the canvas and exports.
+
 Supported build target: Linux with GCC or Clang, GNU make, pkg-config, GTK 3,
 Pango/Cairo, GLib/GIO (including gio-unix), JSON-GLib and libxml2 development
 packages. Tests also need Python 3 and installed fonts. On Ubuntu 24.04, the

@@ -99,6 +99,32 @@ static void drag(App *a, const char *tool, double x, double y, double xx,
   mouse(a, xx, yy, 2, state);
   mouse(a, xx, yy, 3, state);
 }
+
+static void frame_native_interactions(App *a) {
+  gboolean saved_snap=a->snap; a->snap=FALSE;
+  JsonNode *n=json_parse("[{\"op\":\"create\",\"shape\":{\"id\":\"screen-a\",\"type\":\"frame\",\"label\":\"Login\",\"x\":2000,\"y\":2000,\"w\":500,\"h\":800,\"fill\":\"#ffffff\",\"fill_opacity\":1}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"screen-b\",\"type\":\"frame\",\"label\":\"Register\",\"x\":2700,\"y\":2000,\"w\":500,\"h\":1600}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"screen-button\",\"type\":\"rounded\",\"screen\":\"screen-a\",\"label\":\"Continue\",\"x\":2050,\"y\":2020,\"w\":120,\"h\":44}}]",NULL);
+  g_assert_true(app_apply(a,json_node_get_array(n),"test",NULL));json_node_free(n);
+  navigator_focus(a,"screen-a");
+  drag(a,"select",2050,1990,2150,2090,0);
+  g_assert_cmpfloat(doc_find(a->doc,"screen-a")->x,==,2100);
+  g_assert_cmpfloat(doc_find(a->doc,"screen-button")->x,==,2150);
+  drag(a,"select",2170,2140,2770,2040,0);
+  g_assert_cmpstr(doc_find(a->doc,"screen-button")->screen,==,"screen-b");
+  g_hash_table_remove_all(a->selection);selection_add(a,"screen-b");
+  copy_selection(a,FALSE);
+  char *text=gtk_clipboard_wait_for_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
+  g_assert_nonnull(text);g_assert_nonnull(strstr(text,"\"sidesketch\":3"));
+  guint before=a->doc->shapes->len;
+  paste_text(a,text);g_assert_cmpuint(a->doc->shapes->len,==,before+2);
+  App other={.doc=doc_new("Foreign"),.selection=g_hash_table_new_full(g_str_hash,g_str_equal,g_free,NULL)};
+  paste_text(&other,text);g_assert_cmpuint(other.doc->shapes->len,==,2);
+  Shape *frame=other.doc->shapes->pdata[0], *child=other.doc->shapes->pdata[1];
+  g_assert_true(shape_is_frame(frame));g_assert_cmpstr(child->screen,==,frame->id);
+  if(other.save_timer)g_source_remove(other.save_timer);
+  doc_free(other.doc);g_hash_table_unref(other.selection);g_free(other.last_actor);g_free(text);a->snap=saved_snap;
+}
 static JsonNode *req(const char *method, const char *actor) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
@@ -1145,6 +1171,7 @@ static gboolean run_scenario(gpointer unused) {
     html_native_interactions(a);
     visual_native_interactions(a);
     svg_clipboard_interactions(a);
+    frame_native_interactions(a);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

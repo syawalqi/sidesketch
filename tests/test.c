@@ -2169,6 +2169,114 @@ static void clipboard_svg_limit(void) {
   g_clear_error(&error);
   doc_free(d);
 }
+
+static Doc *frame_fixture(void) {
+  Doc *d = doc_new("Frames");
+  apply(d, "[{\"op\":\"create\",\"shape\":{\"id\":\"login\",\"type\":\"frame\",\"x\":0,\"y\":0,\"w\":100,\"h\":200,\"fill\":\"#ffffff\",\"fill_opacity\":1,\"prototype_start\":true}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"register\",\"type\":\"frame\",\"x\":300,\"y\":0,\"w\":100,\"h\":200}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"button\",\"type\":\"rectangle\",\"screen\":\"login\",\"x\":80,\"y\":20,\"w\":60,\"h\":40,\"fill\":\"#ff0000\",\"fill_opacity\":1,\"interaction\":{\"action\":\"navigate\",\"target\":\"register\"}}}]");
+  return d;
+}
+static void frame_transactions(void) {
+  Doc *d = frame_fixture();
+  g_assert_cmpint(d->format, ==, 5);
+  g_assert_cmpstr(((Shape *)d->shapes->pdata[1])->id, ==, "button");
+  apply(d, "[{\"op\":\"move\",\"id\":\"login\",\"dx\":10,\"dy\":5}]");
+  g_assert_cmpfloat(doc_find(d,"button")->x, ==, 90);
+  apply(d, "[{\"op\":\"move\",\"id\":\"login\",\"dx\":10},{\"op\":\"move\",\"id\":\"button\",\"dx\":10}]");
+  g_assert_cmpfloat(doc_find(d,"button")->x, ==, 100);
+  apply(d, "[{\"op\":\"update\",\"id\":\"login\",\"changes\":{\"x\":0,\"w\":200}}]");
+  g_assert_cmpfloat(doc_find(d,"button")->x, ==, 100);
+  apply(d, "[{\"op\":\"delete\",\"id\":\"register\"}]");
+  g_assert_cmpstr(doc_find(d,"button")->action, ==, "");
+  g_assert_true(doc_undo(d,FALSE,NULL));
+  g_assert_cmpstr(doc_find(d,"button")->target, ==, "register");
+  apply(d, "[{\"op\":\"delete\",\"id\":\"login\"},{\"op\":\"delete\",\"id\":\"button\"}]");
+  g_assert_null(doc_find(d,"button"));
+  g_assert_true(doc_undo(d,FALSE,NULL));
+  g_assert_nonnull(doc_find(d,"button"));
+  g_assert_cmpstr(doc_find(d,"button")->screen, ==, "login");
+  apply(d, "[{\"op\":\"unframe\",\"id\":\"login\"}]");
+  g_assert_nonnull(doc_find(d,"button"));
+  g_assert_cmpstr(doc_find(d,"button")->screen, ==, "");
+  g_assert_true(doc_undo(d,FALSE,NULL));
+  char *before = doc_serialize(d, NULL);
+  const char *bad[] = {
+    "[{\"op\":\"update\",\"id\":\"login\",\"changes\":{\"screen\":\"register\"}}]",
+    "[{\"op\":\"update\",\"id\":\"button\",\"changes\":{\"screen\":\"missing\"}}]",
+    "[{\"op\":\"update\",\"id\":\"register\",\"changes\":{\"prototype_start\":true}}]",
+    "[{\"op\":\"update\",\"id\":\"button\",\"changes\":{\"interaction\":{\"action\":\"navigate\",\"target\":\"button\"}}}]"
+  };
+  for (guint i=0;i<G_N_ELEMENTS(bad);i++) {
+    JsonNode *n=json_parse(bad[i],NULL); GError *e=NULL;
+    g_assert_false(doc_apply(d,json_node_get_array(n),"test",&e));
+    g_assert_nonnull(e); g_clear_error(&e); json_node_free(n);
+    char *after=doc_serialize(d,NULL); g_assert_cmpstr(before,==,after); g_free(after);
+  }
+  g_free(before); doc_free(d);
+}
+static void frame_storage(void) {
+  Doc *d=frame_fixture();
+  char *dir=g_dir_make_tmp("ss-frames-XXXXXX",NULL), *path=g_build_filename(dir,"frames.ldv.json",NULL);
+  g_assert_true(doc_lock(d,path,NULL)); g_assert_true(doc_save(d,NULL));
+  apply(d,"[{\"op\":\"move\",\"id\":\"login\",\"dx\":10}]");
+  g_assert_true(doc_save(d,NULL)); doc_free(d);
+  Doc *loaded=doc_new("Loaded"); g_assert_true(doc_load(loaded,path,NULL));
+  g_assert_cmpint(loaded->format,==,5);
+  g_assert_cmpstr(doc_find(loaded,"button")->target,==,"register");
+  g_assert_cmpuint(loaded->frame_count,==,2); doc_free(loaded);
+  char *backup=g_strconcat(path,".bak",NULL), *lock=g_strconcat(path,".lock",NULL), *backlock=g_strconcat(backup,".lock",NULL);
+  loaded=doc_new("Backup"); g_assert_true(doc_load(loaded,backup,NULL));
+  g_assert_cmpfloat(doc_find(loaded,"login")->x,==,0); doc_free(loaded);
+  g_assert_true(g_file_set_contents(path,"broken",-1,NULL));
+  gboolean saved=FALSE; loaded=doc_recover(path,&saved,NULL);
+  g_assert_nonnull(loaded); g_assert_true(saved);
+  g_assert_cmpstr(doc_find(loaded,"button")->screen,==,"login"); doc_free(loaded);
+  g_unlink(path);g_unlink(backup);g_unlink(lock);g_unlink(backlock);g_rmdir(dir);
+  g_free(path);g_free(backup);g_free(lock);g_free(backlock);g_free(dir);
+}
+static void frame_clipping(void) {
+  Doc *d=frame_fixture();
+  cairo_surface_t *image=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,200,220);
+  cairo_t *cr=cairo_create(image); SceneCache *cache=scene_cache_new();
+  cairo_set_source_rgb(cr,0,0,0);cairo_paint(cr);
+  scene_cache_draw(cache,cr,d,NULL); cairo_surface_flush(image);
+  guint32 *pixels=(guint32 *)cairo_image_surface_get_data(image);
+  int stride=cairo_image_surface_get_stride(image)/4;
+  g_assert_cmphex(pixels[40*stride+90],==,0xffff0000);
+  g_assert_cmphex(pixels[40*stride+120],==,0xff000000);
+  g_assert_false(shape_hit(d,doc_find(d,"button"),120,40,1));
+  apply(d,"[{\"op\":\"resize\",\"id\":\"login\",\"changes\":{\"w\":160}}]");
+  cairo_set_source_rgb(cr,0,0,0);cairo_paint(cr);
+  scene_cache_draw(cache,cr,d,NULL);cairo_surface_flush(image);
+  g_assert_cmphex(pixels[40*stride+120],==,0xffff0000);
+  g_assert_true(doc_undo(d,FALSE,NULL));
+  cairo_set_source_rgb(cr,0,0,0);cairo_paint(cr);
+  scene_cache_draw(cache,cr,d,NULL);cairo_surface_flush(image);
+  g_assert_cmphex(pixels[40*stride+120],==,0xff000000);
+  scene_cache_free(cache);cairo_destroy(cr);cairo_surface_destroy(image);doc_free(d);
+}
+
+static void frame_html_metadata(void) {
+  Doc *d=frame_fixture();
+  JsonNode *objects=json_parse("[{\"id\":\"compiled\",\"type\":\"rectangle\",\"x\":10,\"y\":80,\"w\":70,\"h\":30,\"_html_element\":\"button\"}]",NULL);
+  HtmlPage *page=html_page_new("page","<button>Next</button>",json_node_get_array(objects),0,0,100,200,96,NULL);
+  g_assert_nonnull(page);
+  g_assert_true(doc_apply_html(d,"page",page,json_node_get_array(objects),"test",FALSE,NULL));
+  html_page_unref(page);json_node_free(objects);
+  apply(d,"[{\"op\":\"update\",\"id\":\"compiled\",\"changes\":{\"screen\":\"login\",\"interaction\":{\"action\":\"navigate\",\"target\":\"register\"}}}]");
+  g_assert_false(((HtmlPage *)g_hash_table_lookup(d->html_pages,"page"))->paused);
+  objects=json_parse("[{\"id\":\"compiled\",\"type\":\"rectangle\",\"x\":10,\"y\":80,\"w\":70,\"h\":30,\"label\":\"Updated\",\"_html_element\":\"button\"},{\"id\":\"new-member\",\"type\":\"text\",\"x\":10,\"y\":120,\"w\":70,\"h\":30,\"_html_element\":\"label\"}]",NULL);
+  page=html_page_new("page","<button>Updated</button><p>New</p>",json_node_get_array(objects),0,0,100,200,96,NULL);
+  g_assert_true(doc_apply_html(d,"page",page,json_node_get_array(objects),"test",FALSE,NULL));
+  html_page_unref(page);json_node_free(objects);
+  g_assert_cmpstr(doc_find(d,"compiled")->screen,==,"login");
+  g_assert_cmpstr(doc_find(d,"compiled")->target,==,"register");
+  g_assert_cmpstr(doc_find(d,"new-member")->screen,==,"login");
+  apply(d,"[{\"op\":\"move\",\"id\":\"login\",\"dx\":5}]");
+  g_assert_true(((HtmlPage *)g_hash_table_lookup(d->html_pages,"page"))->paused);
+  doc_free(d);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -2224,6 +2332,10 @@ int main(int argc, char **argv) {
   g_test_add_func("/storage/incremental-atomic", incremental_load_atomic);
   g_test_add_func("/render/overview-detail", overview_detail);
   g_test_add_func("/storage/object-count-limit", object_count_limit);
+  g_test_add_func("/frames/transactions",frame_transactions);
+  g_test_add_func("/frames/storage-recovery",frame_storage);
+  g_test_add_func("/frames/clipping-cache",frame_clipping);
+  g_test_add_func("/frames/html-metadata",frame_html_metadata);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

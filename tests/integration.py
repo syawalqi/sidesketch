@@ -352,6 +352,31 @@ class BridgeTests(unittest.TestCase):
         state=self.app.state()
         self.assertTrue(self.app.apply([{'op':'delete','id':o['id'],'expected_revision':o['revision']} for o in state['objects'] if o['id'] in ids],compact=True)['ok'])
 
+    def test_22_frames_agent_scope(self):
+        def call(tool, **fields):
+            state = self.app.state()
+            canvas = dict(session=state['session'], document=state['id'],
+                          generation=state['generation'], revision=state['revision'])
+            result = self.app.connection.request(method='agent', tool=tool,
+                                                  arguments=dict(canvas=canvas, **fields))
+            self.assertTrue(result['ok'], result)
+            return result['result']
+        call('apply_edits', commands=[dict(op='create', shape=dict(
+            id='agent-screen', type='frame', x=20000, y=0, w=500, h=900))])
+        call('compose', items=[dict(id='agent-button', kind='button',
+                                   screen='agent-screen', x=20020, y=20, label='Next')])
+        result = call('inspect_canvas', scope=dict(kind='frame', id='agent-screen'), limit=200)
+        self.assertEqual({s['id'] for s in result['objects']}, {'agent-screen', 'agent-button'})
+        call('apply_edits', commands=[dict(op='update', id='agent-button', changes=dict(
+            interaction=dict(action='navigate', target='agent-screen')))])
+        call('apply_edits', commands=[dict(op='move', id='agent-screen', dx=40)])
+        self.assertEqual(next(s for s in self.app.state()['objects'] if s['id']=='agent-button')['x'], 20060)
+        call('apply_edits', commands=[dict(op='unframe', id='agent-screen')])
+        state=self.app.state()
+        button=next(s for s in state['objects'] if s['id']=='agent-button')
+        self.assertNotIn('screen', button)
+        self.assertNotIn('interaction', button)
+
     def test_98_export_source_aliases(self):
         self.assertEqual(self.app.cli('save','--compact').returncode,0)
         source=Path(self.app.state()['path'])

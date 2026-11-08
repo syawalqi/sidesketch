@@ -45,7 +45,7 @@ static char *document(int version, const char *name) {
 }
 static void backups(void) {
   char *dir = root();
-  for (int version = 1; version <= 4; version++) {
+  for (int version = 1; version <= 5; version++) {
     char *path = g_strdup_printf("%s/v%d.ldv.json", dir, version);
     char *bak = g_strconcat(path, ".bak", NULL);
     char *before = document(version, "before"),

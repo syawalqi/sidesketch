@@ -42,6 +42,8 @@ typedef struct Shape {
   guint64 rev;
   GArray *points;
   char *font, *text_color, *align, *valign, *fit;
+  char *screen, *action, *target;
+  gboolean prototype_start;
   double font_size, padding, fill_opacity, line_height;
   gboolean bold;
   GBytes *encoded;
@@ -74,10 +76,12 @@ typedef struct Doc {
   gboolean last_reverse;
   int format;
   struct Doc *runtime_owner;
+  struct Doc *frame_context; /* borrowed clipping context for selection exports */
   GHashTable *by_id, *positions, *groups;
   GPtrArray *indexed_shapes;
-  guint indexed_count;
+  guint indexed_count, frame_count;
   GHashTable *staged, *reordered;
+  GHashTable *explicit_geometry, *deleted; /* transaction-only borrowed IDs */
   GHashTable *html_pages; /* lazy; absent for ordinary native drawings */
 } Doc;
 typedef struct {
@@ -144,6 +148,12 @@ void navigator_refresh(App *a);
 void navigator_free(App *a);
 gboolean navigator_visible(App *a);
 void navigator_focus(App *a, const char *id);
+void frame_ui_create(App *a);
+void frame_ui_draw(App *a, cairo_t *cr);
+void frame_drag_expand(App *a);
+void frame_drop(App *a, JsonArray *commands);
+GHashTable *frame_selection(App *a);
+void frame_assign(App *a, const char *screen);
 
 /* Private UI navigation and bounded benchmark diagnostics. Camera fields stay
  * synchronous for bridge callers; raster_timer is a widget tick callback ID. */
@@ -171,6 +181,11 @@ const char *jstr(JsonObject *o, const char *key, const char *fallback);
 double jnum(JsonObject *o, const char *key, double fallback);
 gboolean jbool(JsonObject *o, const char *key, gboolean fallback);
 Shape *shape_new(const char *type, double x, double y, double w, double h);
+gboolean shape_is_frame(const Shape *s);
+Shape *shape_screen(Doc *d, const Shape *s);
+gboolean frames_validate(Doc *d, GError **error);
+void frames_order(Doc *d);
+Shape *frame_at(Doc *d, double x, double y);
 Shape *shape_clone(const Shape *s);
 void shape_detach_geometry(Doc *d, Shape *s);
 void shape_free(Shape *s);

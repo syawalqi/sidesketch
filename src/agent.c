@@ -135,7 +135,7 @@ static JsonNode *shape_schema(gboolean complete) {
     property(n, "id", string_schema(128), FALSE);
     property(n, "type",
              enum_schema("rectangle rounded ellipse triangle diamond hexagon "
-                         "line arrow pen text vector"),
+                         "line arrow pen text vector frame"),
              TRUE);
     property(n, "revision", numeric("integer", 1, 9007199254740991.), FALSE);
   }
@@ -144,9 +144,14 @@ static JsonNode *shape_schema(gboolean complete) {
   const char *coords[] = {"x", "y", "w", "h", NULL};
   for (int i = 0; coords[i]; i++)
     property(n, coords[i], numeric("number", -1000000, 1000000), FALSE);
-  const char *refs[] = {"parent", "from", "to", NULL};
+  const char *refs[] = {"parent", "from", "to", "screen", NULL};
   for (int i = 0; refs[i]; i++)
     property(n, refs[i], string_schema(128), FALSE);
+  property(n, "prototype_start", schema("boolean"), FALSE);
+  JsonNode *interaction = object_schema();
+  property(interaction, "action", enum_schema("navigate back"), TRUE);
+  property(interaction, "target", string_schema(128), FALSE);
+  property(n, "interaction", either(interaction, schema("null")), FALSE);
   property(n, "elbow", schema("boolean"), FALSE);
   JsonNode *point = array_schema(numeric("number", -1000000, 1000000), 2);
   json_object_set_int_member(json_node_get_object(point), "minItems", 2);
@@ -164,7 +169,7 @@ static JsonNode *canvas_schema(void) {
 static JsonNode *scope_schema(void) {
   JsonNode *n = object_schema();
   property(n, "kind",
-           enum_schema("document viewport object group region html_page"),
+           enum_schema("document viewport object group region html_page frame"),
            TRUE);
   property(n, "id", string_schema(128), FALSE);
   property(n, "x", numeric("number", -1000000, 1000000), FALSE);
@@ -199,7 +204,7 @@ static JsonNode *commands_schema(void) {
   JsonNode *n = object_schema();
   property(
       n, "op",
-      enum_schema("create move resize update connect group delete reorder"),
+      enum_schema("create move resize update connect group delete reorder unframe"),
       TRUE);
   property(n, "shape", shape_schema(TRUE), FALSE);
   property(n, "changes", shape_schema(FALSE), FALSE);
@@ -347,6 +352,7 @@ JsonNode *agent_catalog(void) {
       property(item, "id", string_schema(112), TRUE);
       property(item, "kind", enum_schema("primitive button input card"), TRUE);
       property(item, "shape", shape_schema(TRUE), FALSE);
+      property(item, "screen", string_schema(128), FALSE);
       property(item, "label", string_schema(16384), FALSE);
       property(item, "placeholder", string_schema(16384), FALSE);
       property(item, "body", string_schema(16384), FALSE);
@@ -835,6 +841,8 @@ static gboolean add_recipe(GPtrArray *shapes, JsonObject *item,
     Shape *s = g_ptr_array_index(shapes, i);
     JsonNode *n = shape_json(s);
     JsonObject *o = json_node_get_object(n);
+    if (json_object_has_member(item, "screen"))
+      json_object_set_string_member(o, "screen", jstr(item, "screen", ""));
     if (json_object_has_member(item, "style")) {
       JsonObject *style = json_object_get_object_member(item, "style");
       if (i == start)
@@ -1000,6 +1008,14 @@ static gboolean scope_bounds(App *app, JsonObject *args, ExportOptions *options,
                           : NULL;
   const char *kind = scope ? jstr(scope, "kind", "document") : "document",
              *id = scope ? jstr(scope, "id", "") : "";
+  if (!strcmp(kind, "frame")) {
+    Shape *frame = doc_find(app->doc, id);
+    if (!shape_is_frame(frame)) return fail(error, "Frame not found: %s", id);
+    options->region = TRUE;
+    options->x = frame->x; options->y = frame->y;
+    options->w = frame->w; options->h = frame->h;
+    return TRUE;
+  }
   if (!strcmp(kind, "document"))
     return TRUE;
   options->region = TRUE;
@@ -1073,6 +1089,9 @@ static gboolean in_scope(App *a, Shape *s, JsonObject *scope,
             : NULL;
     return page && g_hash_table_contains(page->members, s->id);
   }
+  if (!strcmp(kind, "frame"))
+    return !strcmp(s->id, jstr(scope, "id", "")) ||
+           !strcmp(s->screen, jstr(scope, "id", ""));
   if (!strcmp(kind, "group"))
     return !strcmp(s->parent, jstr(scope, "id", ""));
   if (!strcmp(kind, "object"))

@@ -91,6 +91,18 @@ static Shape *hit(App *a, double x, double y) {
   if (!a->scene)
     a->scene = scene_cache_new();
   scene_cache_set_interactive(a->scene, TRUE);
+  if (a->doc->frame_count && a->zoom >= .03) {
+    GPtrArray *frames = scene_cache_query(a->scene, a->doc, x - 1, y - 1,
+                                         2, 26 / a->zoom);
+    Shape *title = NULL;
+    for (gint i = frames->len - 1; i >= 0; i--) {
+      Shape *f = frames->pdata[i];
+      if (shape_is_frame(f) && x >= f->x && x <= f->x + f->w &&
+          y >= f->y - 24 / a->zoom && y < f->y) { title = f; break; }
+    }
+    g_ptr_array_unref(frames);
+    if (title) return title;
+  }
   double tolerance = 6 / a->zoom;
   GPtrArray *near =
       scene_cache_query(a->scene, a->doc, x - tolerance, y - tolerance,
@@ -591,12 +603,14 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     g_hash_table_iter_init(&selected, a->selection);
     while (g_hash_table_iter_next(&selected, &id, NULL))
       g_hash_table_add(hidden, id);
+    for (guint i = 0; a->drag_shapes && i < a->drag_shapes->len; i++)
+      g_hash_table_add(hidden, ((Shape *)a->drag_shapes->pdata[i])->id);
     if (a->drag_shapes)
       for (guint i = 0; i < a->doc->shapes->len; i++) {
         Shape *shape = g_ptr_array_index(a->doc->shapes, i);
         if (!g_hash_table_contains(hidden, shape->id) &&
-            (g_hash_table_contains(a->selection, shape->from) ||
-             g_hash_table_contains(a->selection, shape->to))) {
+            (g_hash_table_contains(hidden, shape->from) ||
+             g_hash_table_contains(hidden, shape->to))) {
           g_hash_table_add(hidden, shape->id);
           g_ptr_array_add(dependent, shape);
         }
@@ -690,6 +704,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     g_object_unref(l);
   }
   cairo_restore(c);
+  frame_ui_draw(a, c);
   if (!a->doc->shapes->len && !a->dragging) {
     PangoLayout *l = pango_cairo_create_layout(c);
     pango_layout_set_text(
@@ -783,6 +798,10 @@ static void text_edit(App *a, Shape *target, double x, double y) {
       shape_text_autosize(s);
     if (*s->label || existing) {
       JsonArray *cmds = commands_new();
+      if (!existing) {
+        Shape *frame = frame_at(a->doc, s->x + s->w / 2, s->y + s->h / 2);
+        shape_string_set(&s->screen, frame ? frame->id : "");
+      }
       commands_add(cmds, existing ? command_update(s) : command_create(s));
       commit(a, cmds);
       g_hash_table_remove_all(a->selection);
@@ -810,7 +829,8 @@ static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
     return FALSE;
   double x = snap(a, (e->x - a->pan_x) / a->zoom),
          y = snap(a, (e->y - a->pan_y) / a->zoom);
-  Shape *s = hit(a, x, y);
+  Shape *s = hit(a, (e->x - a->pan_x) / a->zoom,
+                    (e->y - a->pan_y) / a->zoom);
   if (e->type == GDK_2BUTTON_PRESS && s && !strcmp(a->tool, "select")) {
     end_gesture(a);
     text_edit(a, s, x, y);
@@ -865,6 +885,7 @@ static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
           g_hash_table_add(a->locked, g_strdup(id));
         }
       }
+      frame_drag_expand(a);
     }
   } else if (!strcmp(a->tool, "erase")) {
     a->drag_kind = 4;
@@ -1019,6 +1040,7 @@ static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
   if (a->drag_kind == 1 || a->drag_kind == 3) {
     for (guint i = 0; i < a->drag_shapes->len; i++)
       commands_add(cmds, command_update(g_ptr_array_index(a->drag_shapes, i)));
+    frame_drop(a, cmds);
   } else if (a->drag_kind == 2) {
     Shape *box = a->preview;
     for (guint i = 0; i < a->doc->shapes->len; i++) {
@@ -1042,6 +1064,7 @@ static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
     Shape *s = a->preview;
     gboolean pen = !strcmp(s->type, "pen");
     if ((pen && s->points->len > 1) || (!pen && hypot(s->w, s->h) > 4)) {
+      frame_drop(a, cmds);
       commands_add(cmds, command_create(s));
       selection_add(a, s->id);
     }
@@ -1104,7 +1127,7 @@ typedef struct {
   char *rich, *text;
   GBytes *svg;
 } ShapeClipboard;
-#define SHAPE_MIME "application/x-sidesketch-objects;version=2"
+#define SHAPE_MIME "application/x-sidesketch-objects;version=3"
 #define SVG_MIME "image/svg+xml"
 static void clipboard_get(GtkClipboard *cb, GtkSelectionData *data, guint info,
                           gpointer user) {
@@ -1142,13 +1165,20 @@ static void copy_svg_selection(App *a) {
                        "Select objects before copying as SVG.");
     return;
   }
-  Doc view = {.shapes =
+  Doc view = {.frame_context = a->doc, .shapes =
                   g_ptr_array_new_with_free_func((GDestroyNotify)shape_free)};
-  GString *native = g_string_new("{\"sidesketch\":2,\"objects\":[");
+  JsonNode *header = json_object_node();
+  json_object_set_int_member(json_node_get_object(header), "sidesketch", 3);
+  json_object_set_string_member(json_node_get_object(header), "source_document", a->doc->id);
+  char *header_text = json_string(header, FALSE);
+  GString *native = g_string_new_len(header_text, strlen(header_text) - 1);
+  g_string_append(native, ",\"objects\":[");
+  g_free(header_text); json_node_free(header);
+  GHashTable *copied_ids = frame_selection(a);
   GError *error = NULL;
   for (guint i = 0; i < a->doc->shapes->len; i++) {
     Shape *s = a->doc->shapes->pdata[i];
-    if (!g_hash_table_contains(a->selection, s->id))
+    if (!g_hash_table_contains(copied_ids, s->id))
       continue;
     Shape *copy = shape_clone(s);
     shape_detach_geometry(a->doc, copy);
@@ -1174,6 +1204,7 @@ static void copy_svg_selection(App *a) {
     shape_string_set(&copy->to, "");
     g_ptr_array_add(view.shapes, copy);
   }
+  g_hash_table_unref(copied_ids);
   g_string_append(native, "]}");
   GBytes *svg = error ? NULL : export_svg_clipboard(&view, &error);
   g_ptr_array_unref(view.shapes);
@@ -1213,38 +1244,45 @@ static void copy_selection(App *a, gboolean cut) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
   json_object_set_int_member(o, "sidesketch", 1);
+  json_object_set_string_member(o, "source_document", a->doc->id);
+  GHashTable *copied_ids = frame_selection(a);
   JsonArray *objects = json_array_new();
   for (guint i = 0; i < a->doc->shapes->len; i++) {
     Shape *s = g_ptr_array_index(a->doc->shapes, i);
-    if (g_hash_table_contains(a->selection, s->id)) {
+    if (g_hash_table_contains(copied_ids, s->id)) {
       Shape *copy = shape_clone(s);
       shape_detach_geometry(a->doc, copy);
       json_array_add_element(objects, shape_json(copy));
       shape_free(copy);
     }
   }
+  g_hash_table_unref(copied_ids);
   json_object_set_array_member(o, "objects", objects);
+  gboolean prototype = FALSE;
   gboolean extended = FALSE;
   for (guint i = 0; i < json_array_get_length(objects); i++) {
     JsonObject *shape = json_array_get_object_element(objects, i);
+    prototype |= !strcmp(jstr(shape, "type", ""), "frame") ||
+                 json_object_has_member(shape, "screen") ||
+                 json_object_has_member(shape, "interaction");
     if (json_object_has_member(shape, "corner_radius") ||
         json_object_has_member(shape, "vector") ||
         json_object_has_member(shape, "fill_gradient") ||
         json_object_has_member(shape, "stroke_opacity"))
       extended = TRUE;
   }
-  if (extended) {
+  if (extended || prototype) {
     ShapeClipboard *clip = g_new0(ShapeClipboard, 1);
-    json_object_set_int_member(o, "sidesketch", 2);
+    json_object_set_int_member(o, "sidesketch", prototype ? 3 : 2);
     clip->rich = json_string(n, FALSE);
-    json_object_set_int_member(o, "sidesketch", 1);
+    json_object_set_int_member(o, "sidesketch", prototype ? 3 : 1);
     for (guint i = 0; i < json_array_get_length(objects); i++) {
       JsonObject *shape = json_array_get_object_element(objects, i);
-      if (json_object_has_member(shape, "vector"))
+      if (!prototype && json_object_has_member(shape, "vector"))
         json_object_set_string_member(shape, "type", "rectangle");
       const char *keys[] = {"corner_radius", "vector", "fill_gradient",
                             "icon_color", "stroke_opacity"};
-      for (int k = 0; k < 5; k++)
+      for (int k = 0; !prototype && k < 5; k++)
         json_object_remove_member(shape, keys[k]);
     }
     clip->text = json_string(n, FALSE);
@@ -1274,6 +1312,7 @@ static void paste_text(App *a, const char *text) {
   if (n && JSON_NODE_HOLDS_OBJECT(n) &&
       (jnum(json_node_get_object(n), "sidesketch", 0) == 1 ||
        jnum(json_node_get_object(n), "sidesketch", 0) == 2 ||
+       jnum(json_node_get_object(n), "sidesketch", 0) == 3 ||
        jnum(json_node_get_object(n), "lazydraw", 0) == 1)) {
     JsonNode *on = json_object_get_member(json_node_get_object(n), "objects");
     if (on && JSON_NODE_HOLDS_ARRAY(on))
@@ -1313,6 +1352,19 @@ static void paste_text(App *a, const char *text) {
            *to = g_strdup(g_hash_table_lookup(ids, s->to));
       shape_string_take(&s->from, from ? from : g_strdup(""));
       shape_string_take(&s->to, to ? to : g_strdup(""));
+      gboolean same_document = !strcmp(jstr(json_node_get_object(n), "source_document", ""), a->doc->id);
+      const char *screen = g_hash_table_lookup(ids, s->screen),
+                 *target = g_hash_table_lookup(ids, s->target);
+      if (screen) shape_string_set(&s->screen, screen);
+      else if (!same_document || !shape_is_frame(doc_find(a->doc, s->screen)))
+        shape_string_set(&s->screen, "");
+      if (target) shape_string_set(&s->target, target);
+      else if (!same_document || !shape_is_frame(doc_find(a->doc, s->target)))
+        shape_string_set(&s->target, "");
+      if (!*s->screen || (!strcmp(s->action, "navigate") && !*s->target)) {
+        shape_string_set(&s->action, ""); shape_string_set(&s->target, "");
+      }
+      s->prototype_start = FALSE;
       if (*s->parent) {
         char *p = g_hash_table_lookup(groups, s->parent);
         if (!p) {
@@ -1364,6 +1416,16 @@ static void paste_selection(App *a) {
                                  pasted_objects, a);
 }
 static void group_selection(App *a, gboolean ungroup) {
+  const char *screen = NULL;
+  for (guint i = 0; i < a->doc->shapes->len; i++) {
+    Shape *s = a->doc->shapes->pdata[i];
+    if (!g_hash_table_contains(a->selection, s->id)) continue;
+    if (shape_is_frame(s) || (screen && strcmp(screen, s->screen))) {
+      gtk_label_set_text(GTK_LABEL(a->status), "Group objects within one screen.");
+      return;
+    }
+    screen = s->screen;
+  }
   if (!g_hash_table_size(a->selection))
     return;
   char *group = ungroup ? g_strdup("") : g_uuid_string_random();
@@ -3107,6 +3169,7 @@ static int app_run_full(int argc, char **argv, const char *path,
                                     GDK_SMOOTH_SCROLL_MASK);
   gtk_container_add(GTK_CONTAINER(overlay), a.area);
   navigator_create(&a, overlay);
+  frame_ui_create(&a);
   a.toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
   gtk_style_context_add_class(gtk_widget_get_style_context(a.toolbar),
                               "toolbar");

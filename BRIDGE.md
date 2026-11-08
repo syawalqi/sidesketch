@@ -1,5 +1,18 @@
 # Local agent interface, version 1
 
+Screen frames use shape type `frame`, with the name in `label` and dimensions in
+`x/y/w/h`. Assign ordinary objects with `screen: FRAME_ID`; existing `parent`
+groups remain flat and cannot span screens. Moving a frame moves its contents;
+explicit child geometry commands in the same transaction take precedence so
+children move once. Resizing does not scale contents. `unframe` removes the
+frame while retaining its artwork; `delete` removes frame and contents together.
+Optional `interaction: {"action":"navigate","target":"FRAME_ID"}` or
+`{"action":"back"}` defines a click action; `interaction:null` clears it.
+One frame may have `prototype_start:true`. These features require drawing
+format 5. Inspection/focus accept scope `{"kind":"frame","id":"FRAME_ID"}`;
+composition recipes accept an optional `screen`. Existing tool names and wire
+protocol version stay unchanged.
+
 SideSketch 0.5 extends native paint and agent HTML operations without changing the wire protocol.
 See [HTML.md](HTML.md). `bridge compose-html`, `inspect-html`, and `detach-html`
 accept the corresponding MCP JSON arguments. Source-containing files use drawing
