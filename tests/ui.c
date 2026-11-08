@@ -20,6 +20,21 @@ static void navigator_interactions(App *a) {
   navigator_toggle(a, TRUE);
   while (g_main_context_iteration(NULL, FALSE)) {}
   g_assert_true(navigator_visible(a));
+  GtkAllocation actual, narrow;
+  gtk_widget_get_allocation(a->area, &actual);
+  narrow = actual;
+  narrow.width = 468;
+  responsive(a->area, &narrow, a);
+  g_assert_cmpint(a->compact, ==, 3);
+  GList *tools = gtk_container_get_children(GTK_CONTAINER(a->toolbar));
+  for (GList *l = tools; l; l = l->next) {
+    const char *tool = g_object_get_data(G_OBJECT(l->data), "tool");
+    if (tool)
+      g_assert_cmpint(gtk_widget_get_visible(l->data), ==,
+                      !strcmp(tool, "select"));
+  }
+  g_list_free(tools);
+  responsive(a->area, &actual, a);
   GtkWidget *tree = NULL, *search = NULL;
   GList *all = gtk_container_get_children(GTK_CONTAINER(a->window));
   g_list_free(all);
@@ -145,6 +160,123 @@ static JsonNode *agent(App *a, const char *cmd, GError **error) {
   g_free(c.actor);
   json_node_free(n);
   return out;
+}
+
+static GtkWidget *find_accessible(GtkWidget *w, const char *name);
+static void prototype_native_interactions(App *a) {
+  JsonNode *n = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"screen-c\",\"type\":\"frame\","
+      "\"label\":\"Dashboard\",\"x\":3400,\"y\":2000,\"w\":500,\"h\":700}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"login-next\",\"type\":"
+      "\"rounded\",\"screen\":\"screen-a\",\"x\":2140,\"y\":2150,\"w\":120,"
+      "\"h\":44}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"login-label\",\"type\":\"text\","
+      "\"label\":\"Next\",\"screen\":\"screen-a\",\"x\":2150,\"y\":2155,\"w\":"
+      "80,\"h\":30}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"register-next\",\"type\":"
+      "\"rounded\",\"screen\":\"screen-b\",\"x\":2740,\"y\":2300,\"w\":120,"
+      "\"h\":44,\"interaction\":{\"action\":\"navigate\",\"target\":\"screen-"
+      "c\"}}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"dashboard-back\",\"type\":"
+      "\"rounded\",\"screen\":\"screen-c\",\"x\":3440,\"y\":2050,\"w\":120,"
+      "\"h\":44,\"interaction\":{\"action\":\"back\"}}}]",
+      NULL);
+  g_assert_true(app_apply(a, json_node_get_array(n), "test", NULL));
+  json_node_free(n);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "login-next");
+  navigator_focus(a, "screen-a");
+  GtkWidget *prototype_toggle = find_accessible(a->window, "Prototype");
+  g_assert_nonnull(prototype_toggle);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(prototype_toggle), TRUE);
+  g_assert_true(a->prototype_editing);
+  double hx = 2260 * a->zoom + a->pan_x + 14, hy = 2172 * a->zoom + a->pan_y;
+  GdkEventButton press = {
+      .type = GDK_BUTTON_PRESS, .button = 1, .x = hx, .y = hy};
+  button_press(a->area, &press, a);
+  g_assert_true(a->dragging);
+  GError *locked_error = NULL;
+  JsonNode *locked_result = agent(
+      a, "[{\"op\":\"move\",\"id\":\"screen-a\",\"dx\":1}]", &locked_error);
+  g_assert_null(locked_result);
+  g_assert_nonnull(strstr(locked_error->message, "BUSY"));
+  g_clear_error(&locked_error);
+  GdkEventMotion move = {.x = 2705 * a->zoom + a->pan_x,
+                         .y = 2005 * a->zoom + a->pan_y};
+  motion(a->area, &move, a);
+  GdkEventButton release = {
+      .type = GDK_BUTTON_RELEASE, .button = 1, .x = move.x, .y = move.y};
+  button_release(a->area, &release, a);
+  g_assert_false(a->dragging);
+  g_assert_cmpstr(doc_find(a->doc, "login-next")->target, ==, "screen-b");
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "screen-a");
+  GtkWidget *start_button = find_accessible(a->window, "Set starting screen");
+  g_assert_nonnull(start_button);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "screen-b");
+  gtk_button_clicked(GTK_BUTTON(start_button));
+  g_assert_true(doc_find(a->doc, "screen-b")->prototype_start);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "screen-a");
+  navigator_toggle(a, TRUE);
+  double z = a->zoom, px = a->pan_x, py = a->pan_y;
+  char *tool = g_strdup(a->tool);
+  guint64 revision = a->doc->rev;
+  g_assert_true(prototype_play(a));
+  g_assert_true(a->playing);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-a");
+  GdkEventKey tab = {.keyval = GDK_KEY_Tab};
+  g_assert_false(key_press(a->window, &tab, a));
+  GdkEventKey save = {.keyval = GDK_KEY_s, .state = GDK_CONTROL_MASK};
+  g_assert_true(key_press(a->window, &save, a));
+  g_assert_false(a->doc->dirty);
+  JsonNode *state = app_state(a);
+  g_assert_cmpstr(jstr(json_node_get_object(state), "mode", ""), ==, "preview");
+  json_node_free(state);
+  GError *error = NULL;
+  JsonNode *result =
+      agent(a, "[{\"op\":\"delete\",\"id\":\"login-next\"}]", &error);
+  g_assert_null(result);
+  g_assert_nonnull(strstr(error->message, "BUSY"));
+  g_clear_error(&error);
+  mouse(a, 2160, 2165, 1, 0);
+  mouse(a, 2160, 2165, 3, 0);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-b");
+  GdkEventScroll wheel = {.type = GDK_SCROLL, .direction = GDK_SCROLL_DOWN};
+  scroll(a->area, &wheel, a);
+  double scrolled_y = a->pan_y;
+  g_assert_cmpfloat(scrolled_y, <, 56 - 2000 * a->zoom);
+  mouse(a, 2760, 2310, 1, 0);
+  mouse(a, 2760, 2310, 3, 0);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-c");
+  mouse(a, 3460, 2060, 1, 0);
+  mouse(a, 3460, 2060, 3, 0);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-b");
+  g_assert_cmpfloat(a->pan_y, ==, scrolled_y);
+  prototype_restart(a);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-a");
+  prototype_back(a);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-a");
+  GdkEventKey escape = {.keyval = GDK_KEY_Escape};
+  key_press(a->window, &escape, a);
+  g_assert_false(a->playing);
+  g_assert_true(navigator_visible(a));
+  g_assert_cmpfloat(a->zoom, ==, z);
+  g_assert_cmpfloat(a->pan_x, ==, px);
+  g_assert_cmpfloat(a->pan_y, ==, py);
+  g_assert_true(g_hash_table_contains(a->selection, "screen-a"));
+  g_assert_cmpstr(a->tool, ==, tool);
+  g_assert_cmpuint(a->doc->rev, ==, revision);
+  g_free(tool);
+  g_hash_table_remove_all(a->selection);
+  g_assert_true(prototype_play(a));
+  g_assert_cmpstr(prototype_active(a), ==, "screen-b");
+  prototype_exit(a);
+  navigator_toggle(a, FALSE);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(prototype_toggle), FALSE);
+  g_test_message("Prototype linking, scrolling, Back, BUSY guards and editor "
+                 "restoration passed");
 }
 static GtkWidget *find_type(GtkWidget *w, GType type) {
   if (G_TYPE_CHECK_INSTANCE_TYPE(w, type))
@@ -1172,6 +1304,7 @@ static gboolean run_scenario(gpointer unused) {
     visual_native_interactions(a);
     svg_clipboard_interactions(a);
     frame_native_interactions(a);
+    prototype_native_interactions(a);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

@@ -1,4 +1,98 @@
-# Validation — 2026-11-07: SideSketch 0.5.5 navigation
+# Validation — 2026-11-08: SideSketch 0.6.0 prototypes
+
+The release adds object navigation, owned screen frames, and native clickable
+prototypes. The drawing format is 5 only when those features require it; old
+formats, the 17 tools, source-file protections and the 32 MiB raster cap remain.
+No browser, JavaScript runtime, extra thread, or new application library is added.
+
+## Correctness and native UI
+
+- `make check` passed: 55 core, 9 visual, 7 I/O, native UI, 24 bridge/CLI,
+  13 MCP, 21 HTML, 5 saved-opening, 2 recovery, 8 discovery and 6 fixture checks.
+- The complete `make check-sanitize` gate passed during implementation. Export
+  changes were subsequently checked with 55 core tests with leak detection,
+  normal/sanitized frame export and source-alias checks, and native UI checks.
+  Final docked/narrow/preview-layout changes passed normal and sanitized UI,
+  plus fresh complete bridge/CLI and MCP runs. GUI toolkit-global leak policy
+  is unchanged; core leak detection remains enabled.
+- New cases exercise frame transforms exactly once, resize without reflow,
+  grouping/membership validation, delete/unframe undo, format-5 backups/recovery,
+  clipping after resize/undo, HTML metadata retention, cross-document clipboard
+  remapping, frame-scoped exports, starting-screen precedence, link dragging,
+  decorative text over buttons, scrolling/Back, BUSY protection, keyboard save,
+  and camera/selection/sidebar restoration.
+- Clang analysis of the four new private modules reports no warnings. The
+  updated SideSketch skill passes the skill-creator validator.
+- A visible isolated example passed Login → Register → Dashboard → Back and
+  Escape with `G_DEBUG=fatal-criticals`. Screenshots were visually reviewed.
+  At a 764-pixel window width, the docked canvas is 468 pixels wide and its
+  compact toolbar fits at x=8 with width=236, before the toggle at x=410.
+  All drawing tools remain in the Tools dropdown at this size.
+
+## Resource checks
+
+The native-2 stress drawings are copied and wrapped in three synthetic frames;
+input hashes are checked unchanged. Each run includes search, 20 preview cycles,
+and five-second idle samples in both editor and Play mode. The monitor samples
+editor process-tree RSS/PSS and Linux high-water marks. Figures below are decimal
+MB; the raster cap is binary MiB.
+
+| Objects | Conservative peak bound | Idle CPU, editor / Play | Idle redraws, editor / Play |
+| --- | ---: | ---: | ---: |
+| 10,000 | 106.6 MB | 0.164% / 0.167% | 0 / 0 |
+| 20,000 | 118.7 MB | 0.174% / 0.165% | 0 / 0 |
+
+Both stay below 250 MB and 32 MiB raster storage. After warming, the last five
+preview samples remain within 5 MiB of the earlier steady samples. Idle CPU
+includes the test harness's 50 ms polling callback; the app adds no idle loop.
+The production object limit remains 10,000; 20,000 uses an experimental binary.
+These are selected fixtures on this laptop, excluding other open editors and
+agent-host processes; they are not a guarantee for every drawing or export.
+
+## Navigation comparison
+
+The control is frozen commit `26fab73` (0.5.5), built with the same camera-timing
+harness and compiler settings. The 10,000-object native-2 fixture is tested in
+three alternating before/after pairs per zoom. The closed-panel study covers
+zoom 0.1 and 1.0; the docked-panel study covers zoom 0.1, including half-width
+and fullscreen pan, rapid zoom, paused zoom and repeated pan. The docked panel
+reduces the allocated canvas width; this is a usability/regression comparison,
+not a claim of equal-pixel rendering speedup.
+
+Both studies pass every 5% CPU-regression, presentation/frame, sharpening,
+evidence and idle gate. The docked-panel worst CPU increase is 4.883% in paused
+zoom; its maximum median presentation p95 is 17.82 ms. The original overlay
+panel missed CPU/frame limits and was replaced by docking and cached selection
+synchronization. Those failed pilot results remain available locally.
+
+`--regression-only` deliberately excludes the old optimization-only requirements
+for a further 15% CPU reduction and at most 5 MiB added RAM. Their diagnostic
+values remain in the raw reports. All resource runners still enforce the
+250 MB process-tree ceiling; UI models are allowed to use part of that budget.
+No thermal, fan-noise, power or multi-hardware guarantee is made.
+
+Local evidence (ignored build artifacts):
+
+- `build/prototype-check-final.log`, `build/prototype-sanitize.log`,
+  `build/prototype-core-sanitize-final.log`, native/sanitized narrow UI logs,
+  frame export/alias logs, and final bridge/MCP logs.
+- `build/prototype-navigation.json`, `build/prototype-navigation-dock.json`
+  and their raw paired artifacts include binary, harness and fixture hashes.
+- `build/prototype-resources-{10k,20k}-release.json` includes binary/fixture
+  hashes, samples, peak RSS/PSS, conservative bounds and idle counters.
+- `build/prototype-walkthrough.log` and editor/Login/Register/Dashboard PNGs.
+
+Optional repeat commands:
+
+```sh
+make build/test-prototype-resources build/test-prototype-resources20k
+python3 tests/prototype_resources.py DRAWING_10K --output build/prototype-10k.json
+python3 tests/prototype_resources.py DRAWING_20K --count 20000 \
+  --binary build/test-prototype-resources20k --output build/prototype-20k.json
+```
+
+## Historical 0.5.5 validation
+
 
 Camera operations and refinement source ownership now live in a private
 navigation module. Rebuilding runs at most once per frame, with soft 1.5 ms

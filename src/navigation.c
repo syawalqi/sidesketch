@@ -95,7 +95,7 @@ void app_navigation_refresh(App *a) {
   }
 }
 void app_navigation_zoom_at(App *a, double zoom, double x, double y) {
-  if (a->dragging || isnan(zoom))
+  if (a->playing || a->dragging || isnan(zoom))
     return;
   zoom = CLAMP(zoom, LD_MIN_ZOOM, LD_MAX_ZOOM);
   if (zoom == a->zoom)
@@ -117,13 +117,14 @@ void app_navigation_finish_pan(App *a) {
   gtk_widget_queue_draw(a->area);
 }
 void app_fit(App *a) {
+  if (a->playing)
+    return;
   double x, y, w, h;
   doc_bounds(a->doc, &x, &y, &w, &h);
   int width = a->width > 0 ? a->width : 640;
   int height = a->height > 0 ? a->height : 400;
-  double left =
-      MIN(a->appearance && gtk_widget_get_visible(a->appearance) ? 280 : 50,
-          width * .35);
+  double left = MIN(a->appearance && gtk_widget_get_visible(a->appearance) ? 280 : 50,
+                    width * .35);
   double top = MIN(100, height * .2);
   double available_w = MAX(1, width - left - MIN(80, width * .1));
   double available_h = MAX(1, height - top - MIN(80, height * .15));

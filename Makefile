@@ -9,7 +9,7 @@ CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter 
 LDFLAGS += $(HARDENING_LDFLAGS)
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
 CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/frames.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
-GUI_SOURCES = src/navigation.c src/navigator.c src/frame_ui.c
+GUI_SOURCES = src/navigation.c src/navigator.c src/frame_ui.c src/prototype.c
 AGENT_SOURCES = src/agent.c src/bridge_client.c
 SOURCES = src/main.c $(CORE_SOURCES) src/bridge.c src/ui.c $(GUI_SOURCES) $(AGENT_SOURCES) src/mcp.c
 NATIVE_HEADERS = src/ld.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
@@ -51,6 +51,12 @@ test-ui: build/test-ui
 	python3 tests/run-ui.py
 
 # Optional resource tools, isolated from normal and sanitizer regression gates.
+build/test-prototype-resources: tests/prototype_resources.c $(SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/test-prototype-resources20k: tests/prototype_resources.c $(SOURCES) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -DLD_MAX_OBJECTS=20000 $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
 build/test-dialog-resources: tests/dialog_resources.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
@@ -156,6 +162,8 @@ install: build/sidesketch build/sidesketch-html
 	install -Dm644 BRIDGE.md $(HOME)/.local/share/doc/sidesketch/BRIDGE.md
 	install -Dm644 MCP.md $(HOME)/.local/share/doc/sidesketch/MCP.md
 	install -Dm644 HTML.md $(HOME)/.local/share/doc/sidesketch/HTML.md
+	install -Dm644 PROTOTYPING.md $(HOME)/.local/share/doc/sidesketch/PROTOTYPING.md
+	install -Dm644 examples/prototype-demo.ldv.json $(HOME)/.local/share/doc/sidesketch/examples/prototype-demo.ldv.json
 	install -Dm644 examples/native2-showcase.html $(HOME)/.local/share/doc/sidesketch/examples/native2-showcase.html
 	install -Dm644 visual-results.json $(HOME)/.local/share/doc/sidesketch/visual-results.json
 	install -Dm644 VALIDATION.md $(HOME)/.local/share/doc/sidesketch/VALIDATION.md

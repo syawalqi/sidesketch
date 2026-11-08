@@ -136,7 +136,7 @@ Shape *shape_new(const char *type, double x, double y, double w, double h) {
   shape_string_set(&s->type, type);
   shape_string_set(&s->label, "");
   shape_string_set(&s->stroke, "#83baff");
-  shape_string_set(&s->fill, "none");
+  shape_string_set(&s->fill, !strcmp(type, "frame") ? "#ffffff" : "none");
   shape_string_set(&s->parent, "");
   shape_string_set(&s->screen, "");
   shape_string_set(&s->action, "");
@@ -156,7 +156,7 @@ Shape *shape_new(const char *type, double x, double y, double w, double h) {
   shape_string_set(&s->fit, !strcmp(type, "text") ? "wrap" : "shrink");
   s->font_size = 14;
   s->padding = !strcmp(type, "text") ? 0 : 4;
-  s->fill_opacity = .16;
+  s->fill_opacity = !strcmp(type, "frame") ? 1 : .16;
   s->line_height = 1;
   s->points = g_array_new(FALSE, FALSE, sizeof(Point));
   return s;
@@ -330,7 +330,7 @@ Shape *shape_parse(JsonObject *o, GError **error) {
   } while (0)
   READ(label, "");
   READ(stroke, "#83baff");
-  READ(fill, "none");
+  READ(fill, !strcmp(type, "frame") ? "#ffffff" : "none");
   READ(parent, "");
   READ(screen, "");
   READ(from, "");
@@ -350,7 +350,7 @@ Shape *shape_parse(JsonObject *o, GError **error) {
   }
   s->font_size = jnum(o, "font_size", 14);
   s->padding = jnum(o, "padding", !strcmp(type, "text") ? 0 : 4);
-  s->fill_opacity = jnum(o, "fill_opacity", .16);
+  s->fill_opacity = jnum(o, "fill_opacity", !strcmp(type, "frame") ? 1 : .16);
   s->line_height = jnum(o, "line_height", 1);
   s->bold = jbool(o, "bold", FALSE);
   s->prototype_start = jbool(o, "prototype_start", FALSE);
@@ -552,6 +552,7 @@ void doc_free(Doc *d) {
   g_free(d->path);
   g_free(d->created);
   g_clear_pointer(&d->html_pages, g_hash_table_unref);
+  g_clear_pointer(&d->frames, g_ptr_array_unref);
   g_clear_pointer(&d->explicit_geometry, g_hash_table_unref);
   g_clear_pointer(&d->deleted, g_hash_table_unref);
   if (d->staged)
@@ -583,9 +584,16 @@ void doc_reindex(Doc *d) {
   g_hash_table_remove_all(d->positions);
   g_hash_table_remove_all(d->groups);
   d->frame_count = 0;
+  if (d->frames)
+    g_ptr_array_set_size(d->frames, 0);
   for (guint i = 0; i < d->shapes->len; i++) {
     Shape *shape = g_ptr_array_index(d->shapes, i);
-    d->frame_count += shape_is_frame(shape);
+    if (shape_is_frame(shape)) {
+      d->frame_count++;
+      if (!d->frames)
+        d->frames = g_ptr_array_new();
+      g_ptr_array_add(d->frames, shape);
+    }
     g_hash_table_insert(d->by_id, g_strdup(shape->id), shape);
     g_hash_table_insert(d->positions, g_strdup(shape->id),
                         GUINT_TO_POINTER(i + 1));

@@ -1,6 +1,6 @@
 ---
 name: sidesketch
-description: "Use SideSketch to create, inspect, or improve editable diagrams and UI designs in a visible native canvas, including agent-authored HTML/CSS pages. Trigger on requests to use SideSketch, draw or design there, preview HTML/CSS there, or tidy an existing SideSketch canvas. Exclude tasks only about its source code, builds, installation, or MCP configuration."
+description: "Use SideSketch to create, inspect, or improve editable diagrams and UI designs in a visible native canvas, including agent-authored HTML/CSS pages and native clickable prototypes. Trigger on requests to use SideSketch, draw or design there, preview HTML/CSS there, or tidy an existing SideSketch canvas. Exclude tasks only about its source code, builds, installation, or MCP configuration."
 ---
 
 # SideSketch
@@ -47,9 +47,11 @@ the user's editors and connections.
   [diagrams.md](references/diagrams.md).
 - Screens, forms, dashboards, and UI wireframes:
   [wireframes.md](references/wireframes.md).
+- Clickable app flows and connected screen frames (SideSketch 0.6+):
+  [prototypes.md](references/prototypes.md).
 - Agent-authored HTML/CSS for editable UI pages (SideSketch 0.4+):
-  [html.md](references/html.md). Read it when using the HTML workflow; native
-  revisions pause HTML replacement and must be preserved.
+  [html.md](references/html.md). Read it when using the HTML workflow; native artwork
+  edits pause HTML replacement and must be preserved.
 
 When the user asks to try HTML in SideSketch, create the page through
 `compose_html` (or `bridge compose-html`). Ordinary shape composition alone does
@@ -65,7 +67,8 @@ button/input/card recipes; `arrange` for rows, columns, grids, alignment, and
 distribution; `style` for shared patches; `apply_edits` for precise corrections.
 Use stable, meaningful IDs. Recipe members have the same flat `parent` ID: move
 them with `{ "group": "recipe-id" }`, not just the frame's object ID. Flat groups
-are not nested Figma frames or component instances.
+stay separate from screen ownership. SideSketch 0.6 screen frames use `screen`
+membership and cannot nest; see the prototype reference for interactions.
 
 Coordinates and dimensions are canvas units; `font_size` is points. For a new
 design without a reference, an 8-unit spacing rhythm, 16–18-point body text,

@@ -1,15 +1,16 @@
 #include "ld.h"
 
 /* GtkTreeView reuses cell renderers: the model contains IDs, not widgets or
- * shape copies. No model is retained while the panel is closed. */
+ * shape copies. No rows are retained while the panel is closed. */
 struct Navigator {
   App *app;
   GtkWidget *panel, *search, *tree, *count;
   GtkTreeStore *store;
   guint timer;
   guint64 revision, generation;
-  char *document;
-  gboolean syncing;
+  char *document, *selected;
+  guint selected_count;
+  gboolean syncing, selected_valid;
 };
 enum { NAV_ID, NAV_TEXT, NAV_GROUP, NAV_COLUMNS };
 
@@ -17,12 +18,14 @@ gboolean navigator_visible(App *a) {
   return a->navigator && gtk_widget_get_visible(a->navigator->panel);
 }
 void navigator_focus(App *a, const char *id) {
+  if (a->playing)
+    return;
   Shape *s = doc_find(a->doc, id);
   if (!s || a->dragging || a->panning)
     return;
   double x, y, w, h;
   shape_bounds(a->doc, s, &x, &y, &w, &h);
-  double left = navigator_visible(a) ? 296 : 24;
+  double left = 24;
   double width = MAX(32, a->width - left - 24),
          height = MAX(32, a->height - 140);
   a->zoom = CLAMP(MIN(width / MAX(32, w + 48), height / MAX(32, h + 48)),
@@ -35,7 +38,10 @@ void navigator_focus(App *a, const char *id) {
 static void selected(GtkTreeSelection *selection, gpointer data) {
   Navigator *n = data;
   App *a = n->app;
-  if (n->syncing || a->dragging || a->panning)
+  if (n->syncing)
+    return;
+  n->selected_valid = FALSE;
+  if (a->dragging || a->panning)
     return;
   GtkTreeIter row;
   GtkTreeModel *model;
@@ -84,6 +90,7 @@ static gboolean sync_row(GtkTreeModel *model, GtkTreePath *path,
   if (!group && g_hash_table_contains(n->app->selection, id)) {
     GtkTreeSelection *selection =
         gtk_tree_view_get_selection(GTK_TREE_VIEW(n->tree));
+    gtk_tree_view_expand_to_path(GTK_TREE_VIEW(n->tree), path);
     gtk_tree_selection_select_iter(selection, row);
   }
   g_free(id);
@@ -95,6 +102,7 @@ static gboolean rebuild(gpointer data) {
   if (!navigator_visible(n->app))
     return G_SOURCE_REMOVE;
   n->syncing = TRUE;
+  n->selected_valid = FALSE;
   gtk_tree_store_clear(n->store);
   char *query = g_utf8_casefold(gtk_entry_get_text(GTK_ENTRY(n->search)), -1);
   GHashTable *groups =
@@ -193,6 +201,22 @@ void navigator_refresh(App *a) {
       n->timer = g_idle_add(rebuild, n);
     return;
   }
+  guint count = MIN(2, g_hash_table_size(a->selection));
+  const char *selected_id = NULL;
+  if (count == 1) {
+    GHashTableIter it;
+    gpointer id;
+    g_hash_table_iter_init(&it, a->selection);
+    if (g_hash_table_iter_next(&it, &id, NULL))
+      selected_id = id;
+  }
+  if (n->selected_valid && n->selected_count == count &&
+      !g_strcmp0(n->selected, selected_id))
+    return;
+  n->selected_valid = TRUE;
+  n->selected_count = count;
+  g_free(n->selected);
+  n->selected = g_strdup(selected_id);
   n->syncing = TRUE;
   gtk_tree_selection_unselect_all(
       gtk_tree_view_get_selection(GTK_TREE_VIEW(n->tree)));
@@ -201,6 +225,8 @@ void navigator_refresh(App *a) {
   n->syncing = FALSE;
 }
 void navigator_toggle(App *a, gboolean search) {
+  if (a->playing)
+    return;
   Navigator *n = a->navigator;
   if (!n)
     return;
@@ -213,6 +239,8 @@ void navigator_toggle(App *a, gboolean search) {
     n->syncing = TRUE;
     gtk_tree_store_clear(n->store);
     g_clear_pointer(&n->document, g_free);
+    g_clear_pointer(&n->selected, g_free);
+    n->selected_valid = FALSE;
     n->syncing = FALSE;
     gtk_widget_grab_focus(a->area);
   } else {
@@ -233,7 +261,7 @@ static void zoom_selected(GtkButton *button, gpointer data) {
   if (g_hash_table_iter_next(&it, &id, NULL))
     navigator_focus(a, id);
 }
-void navigator_create(App *a, GtkWidget *overlay) {
+void navigator_create(App *a, GtkWidget *host) {
   Navigator *n = g_new0(Navigator, 1);
   a->navigator = n;
   n->app = a;
@@ -244,8 +272,9 @@ void navigator_create(App *a, GtkWidget *overlay) {
   gtk_widget_set_size_request(n->panel, 280, -1);
   gtk_widget_set_halign(n->panel, GTK_ALIGN_START);
   gtk_widget_set_valign(n->panel, GTK_ALIGN_FILL);
-  gtk_widget_set_margin_top(n->panel, 70);
-  gtk_widget_set_margin_bottom(n->panel, 16);
+  gtk_widget_set_margin_top(n->panel, 8);
+  gtk_widget_set_margin_bottom(n->panel, 8);
+  gtk_widget_set_margin_end(n->panel, 8);
   gtk_widget_set_margin_start(n->panel, 8);
   n->search = gtk_search_entry_new();
   gtk_widget_set_name(n->search, "object-search");
@@ -278,11 +307,12 @@ void navigator_create(App *a, GtkWidget *overlay) {
   g_signal_connect(n->tree, "row-activated", G_CALLBACK(activated), n);
   g_signal_connect(gtk_tree_view_get_selection(GTK_TREE_VIEW(n->tree)),
                    "changed", G_CALLBACK(selected), n);
-  gtk_overlay_add_overlay(GTK_OVERLAY(overlay), n->panel);
+  gtk_box_pack_start(GTK_BOX(host), n->panel, FALSE, TRUE, 0);
   gtk_widget_show_all(n->panel);
   gtk_widget_set_no_show_all(n->panel, TRUE);
   gtk_widget_hide(n->panel);
   GtkWidget *button = gtk_button_new_with_label("Objects");
+  g_object_set_data(G_OBJECT(button), "editor-control", GINT_TO_POINTER(1));
   gtk_widget_set_tooltip_text(button, "Find and navigate objects (Ctrl+F)");
   gtk_header_bar_pack_start(GTK_HEADER_BAR(a->title_label), button);
   g_signal_connect(button, "clicked", G_CALLBACK(toggle), a);
@@ -293,8 +323,13 @@ void navigator_free(App *a) {
     return;
   if (n->timer)
     g_source_remove(n->timer);
+  g_signal_handlers_disconnect_by_data(n->search, n);
+  g_signal_handlers_disconnect_by_data(n->tree, n);
+  g_signal_handlers_disconnect_by_data(
+      gtk_tree_view_get_selection(GTK_TREE_VIEW(n->tree)), n);
   g_object_unref(n->store);
   g_free(n->document);
+  g_free(n->selected);
   /* Signals disappear with the window immediately after this call. */
   g_free(n);
   a->navigator = NULL;

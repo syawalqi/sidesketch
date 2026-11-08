@@ -1247,7 +1247,14 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
                                 "groups_represented_on_this_page");
   if (jbool(args, "include_image", TRUE)) {
     GError *render_error = NULL;
-    if (export_image_options(app->doc, path, &opts, &render_error)) {
+    Doc view = {0};
+    if (scope && !strcmp(jstr(scope, "kind", ""), "frame"))
+      view = doc_export_view(app->doc, jstr(scope, "id", ""), NULL);
+    gboolean rendered = export_image_options(view.shapes ? &view : app->doc,
+                                             path, &opts, &render_error);
+    if (view.shapes)
+      g_ptr_array_unref(view.shapes);
+    if (rendered) {
       g_chmod(path, 0600);
       char *data = NULL;
       gsize length = 0;

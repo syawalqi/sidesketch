@@ -22,8 +22,10 @@ def study(args):
     root = args.output.parent / (args.output.stem + '-artifacts')
     root.mkdir(exist_ok=True)
     fixtures = {'native': args.native.resolve(), 'native2': args.native2.resolve()}
+    fixtures = {k: v for k, v in fixtures.items() if k in args.cases}
     binaries = {'before': args.before.resolve(), 'after': args.after.resolve()}
     config = {'runs': args.runs, 'zooms': args.zooms,
+              'regression_only': args.regression_only, 'panel_after': args.panel_after,
               'fixtures': {k: {'path': str(p), 'sha256': digest(p)} for k, p in fixtures.items()},
               'binaries': {k: {'path': str(p), 'sha256': digest(p)} for k, p in binaries.items()},
               'harness_sha256': digest(Path('tests/navigation_ui.c'))}
@@ -58,6 +60,9 @@ def study(args):
                     env = os.environ | {'SIDESKETCH_FULLSCREEN_BIN': str(binaries[variant]),
                                         'SIDESKETCH_BENCH_SHORT': '1',
                                         'SIDESKETCH_BENCH_IDLE_SECONDS': '10'}
+                    env.pop('SIDESKETCH_BENCH_PANEL', None)
+                    if args.panel_after and variant == 'after':
+                        env['SIDESKETCH_BENCH_PANEL'] = '1'
                     print('Start ' + key, flush=True)
                     with output.with_suffix('.log').open('w') as log:
                         result = subprocess.run(command, env=env, stdout=log,
@@ -77,14 +82,18 @@ def study(args):
     assert all(digest(p) == config['fixtures'][k]['sha256'] for k, p in fixtures.items())
     persist()
     print(json.dumps(report['acceptance'], indent=2))
-    if not all(value for key, value in report['acceptance'].items()
-               if key != 'aggregate_cpu_reduction_percent'):
+    ignored = {'aggregate_cpu_reduction_percent'}
+    if args.regression_only:
+        # Feature releases retain the 250 MB process-tree ceiling enforced by
+        # fullscreen_ui.py; the old +5 MiB optimization-only gate is diagnostic.
+        ignored.update(('cpu_reduction_gate', 'memory_gates'))
+    if not all(value for key, value in report['acceptance'].items() if key not in ignored):
         raise SystemExit(1)
 
 
 def summarize(report):
     rows = []
-    for case in ('native', 'native2'):
+    for case in report['config'].get('fixtures', ('native', 'native2')):
         for zoom in report['config']['zooms']:
             for stage in range(5):
                 row = {'case': case, 'zoom': zoom, 'stage': stage}
@@ -106,7 +115,7 @@ def summarize(report):
     before = sum(r['before']['cpu_percent_one_core'] for r in fullscreen)
     after = sum(r['after']['cpu_percent_one_core'] for r in fullscreen)
     memory_rows = []
-    for case in ('native', 'native2'):
+    for case in report['config'].get('fixtures', ('native', 'native2')):
         for zoom in report['config']['zooms']:
             peaks = {}
             for variant in ('before', 'after'):
@@ -145,4 +154,7 @@ if __name__ == '__main__':
     parser.add_argument('--runs', type=int, default=3, choices=(1, 3))
     parser.add_argument('--zooms', type=float, nargs='+', default=[.1, 1.])
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--cases', nargs='+', choices=('native', 'native2'), default=['native', 'native2'])
+    parser.add_argument('--regression-only', action='store_true', help='Require regression gates without a further 15 percent CPU reduction')
+    parser.add_argument('--panel-after', action='store_true', help='Open the candidate navigator; baseline remains closed')
     study(parser.parse_args())

@@ -21,6 +21,27 @@ Shape *frame_at(Doc *d, double x, double y) {
   }
   return NULL;
 }
+Doc doc_export_view(Doc *source, const char *id, GHashTable *selection) {
+  Doc view = *source;
+  view.runtime_owner = NULL;
+  view.frame_context = source;
+  view.shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
+  gboolean frame = id && shape_is_frame(doc_find(source, id));
+  for (guint i = 0; i < source->shapes->len; i++) {
+    Shape *s = source->shapes->pdata[i];
+    if (id && strcmp(s->id, id) && !(frame && !strcmp(s->screen, id)))
+      continue;
+    if (selection && !g_hash_table_contains(selection, s->id) &&
+        !(*s->screen && g_hash_table_contains(selection, s->screen)))
+      continue;
+    Shape *copy = shape_clone(s);
+    shape_detach_geometry(source, copy);
+    shape_string_set(&copy->from, "");
+    shape_string_set(&copy->to, "");
+    g_ptr_array_add(view.shapes, copy);
+  }
+  return view;
+}
 gboolean frames_validate(Doc *d, GError **error) {
   GHashTable *ids = g_hash_table_new(g_str_hash, g_str_equal),
              *groups = g_hash_table_new(g_str_hash, g_str_equal);

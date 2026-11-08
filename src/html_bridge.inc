@@ -305,6 +305,9 @@ static void html_done(GObject *object, GAsyncResult *res, gpointer data) {
       guint64 before = a->doc->rev;
       gboolean dry = jbool(args, "dry_run", FALSE);
       if (ok)
+        ok = !a->playing ||
+             fail(&error, "BUSY: exit prototype preview before applying HTML");
+      if (ok)
         ok = doc_apply_html(a->doc, j->page_id, page, objects,
                             jstr(args, "actor", "agent"), dry, &error);
       if (ok) {
@@ -350,6 +353,8 @@ static gboolean html_start(Client *c, JsonNode *request, JsonNode **immediate,
                            GError **error) {
   Bridge *b = c->bridge;
   App *a = b->app;
+  if (a->playing)
+    return fail(error, "BUSY: exit prototype preview before composing HTML");
   JsonObject *req = json_node_get_object(request);
   JsonNode *an = json_object_has_member(req, "arguments")
                      ? json_object_get_member(req, "arguments")

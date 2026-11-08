@@ -240,6 +240,9 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
       o, "next_offset", end < a->doc->shapes->len && limit ? (gint64)end : -1);
   json_object_set_int_member(o, "protocol", 1);
   json_object_set_string_member(o, "editor_version", LD_VERSION);
+  json_object_set_string_member(o, "mode", a->playing ? "preview" : "editor");
+  json_object_set_string_member(o, "active_screen", prototype_active(a));
+  json_object_set_boolean_member(o, "prototype_editing", a->prototype_editing);
   json_object_set_boolean_member(o, "can_undo",
                                  !g_queue_is_empty(&a->doc->undo));
   json_object_set_boolean_member(o, "can_redo",
@@ -427,7 +430,8 @@ static gboolean touches_locked(App *a, JsonArray *cmds, guint *index) {
     while (g_hash_table_iter_next(&locked, &locked_id, NULL)) {
       Shape *dependent = doc_find(a->doc, locked_id);
       if (dependent &&
-          (!strcmp(dependent->from, id) || !strcmp(dependent->to, id))) {
+          (!strcmp(dependent->from, id) || !strcmp(dependent->to, id) ||
+           !strcmp(dependent->screen, id) || !strcmp(dependent->target, id))) {
         if (index)
           *index = i;
         return TRUE;
@@ -448,7 +452,8 @@ static gboolean touches_locked(App *a, JsonArray *cmds, guint *index) {
     if (changes && JSON_NODE_HOLDS_OBJECT(changes)) {
       JsonObject *ch = json_node_get_object(changes);
       if (g_hash_table_contains(a->locked, jstr(ch, "from", "")) ||
-          g_hash_table_contains(a->locked, jstr(ch, "to", ""))) {
+          g_hash_table_contains(a->locked, jstr(ch, "to", "")) ||
+          g_hash_table_contains(a->locked, jstr(ch, "screen", ""))) {
         if (index)
           *index = i;
         return TRUE;
@@ -497,6 +502,14 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
   if (!valid_options(o, error))
     return NULL;
   const char *method = jstr(o, "method", "");
+  if (a->playing &&
+      (!strcmp(method, "apply") || !strcmp(method, "undo") ||
+       !strcmp(method, "redo") || !strcmp(method, "viewport") ||
+       (!strcmp(method, "highlight") && jbool(o, "reveal", FALSE)))) {
+    fail(error,
+         "BUSY: exit prototype preview before editing or moving the camera");
+    return NULL;
+  }
   if (!strcmp(method, "agent"))
     return agent_handle(c, o, error);
   const char *actor = jstr(o, "actor", "agent");
@@ -671,23 +684,15 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
                           .max_pixels = preview ? 1000000 : 24000000};
     if (preview)
       opts.format = "png";
-    Doc view = *a->doc;
-    view.shapes = g_ptr_array_new();
     const char *id = jstr(o, "object_id", "");
     gboolean filtered = *id || jbool(o, "selection", FALSE);
-    for (guint i = 0; filtered && i < a->doc->shapes->len; i++) {
-      Shape *s = g_ptr_array_index(a->doc->shapes, i);
-      if ((*id && strcmp(s->id, id)) ||
-          (jbool(o, "selection", FALSE) &&
-           !g_hash_table_contains(a->selection, s->id)))
-        continue;
-      Shape *copy = shape_clone(s);
-      shape_detach_geometry(a->doc, copy);
-      shape_string_set(&copy->from, "");
-      shape_string_set(&copy->to, "");
-      g_ptr_array_add(view.shapes, copy);
-    }
-    g_ptr_array_set_free_func(view.shapes, (GDestroyNotify)shape_free);
+    Doc view = *a->doc;
+    if (filtered)
+      view =
+          doc_export_view(a->doc, *id ? id : NULL,
+                          jbool(o, "selection", FALSE) ? a->selection : NULL);
+    else
+      view.shapes = g_ptr_array_new();
     if ((*id || jbool(o, "selection", FALSE)) && !view.shapes->len) {
       g_ptr_array_unref(view.shapes);
       fail(error, "No objects selected for export");
@@ -850,6 +855,13 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
       return NULL;
     }
   }
+  if (a->playing && strcmp(tool, "inspect_canvas") &&
+      strcmp(tool, "inspect_html") && strcmp(tool, "get_history") &&
+      strcmp(tool, "save_canvas") && strcmp(tool, "export_canvas")) {
+    fail(error,
+         "BUSY: exit prototype preview before editing or moving the camera");
+    return NULL;
+  }
   if (!strcmp(tool, "inspect_html") || !strcmp(tool, "detach_html") ||
       !strcmp(tool, "compose_html"))
     return html_page_action(c, tool, args, error);
@@ -931,6 +943,11 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
                                       opts.y - (a->height / zoom - opts.h) / 2);
       }
     } else if (opts.region) {
+      JsonObject *scope = json_object_has_member(args, "scope")
+                              ? json_object_get_object_member(args, "scope")
+                              : NULL;
+      if (scope && !strcmp(jstr(scope, "kind", ""), "frame"))
+        json_object_set_string_member(o, "object_id", jstr(scope, "id", ""));
       json_object_set_double_member(o, "x", opts.x);
       json_object_set_double_member(o, "y", opts.y);
       json_object_set_double_member(o, "w", opts.w);

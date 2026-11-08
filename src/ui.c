@@ -462,6 +462,8 @@ void app_changed(App *a, const char *actor) {
   app_refresh(a);
 }
 gboolean app_apply(App *a, JsonArray *cmds, const char *actor, GError **error) {
+  if (a->playing)
+    return fail(error, "BUSY: exit prototype preview before editing");
   guint64 rev = a->doc->rev;
   if (!doc_apply(a->doc, cmds, actor, error))
     return FALSE;
@@ -527,7 +529,7 @@ void app_refresh(App *a) {
     if (!doc_find(a->doc, id))
       g_hash_table_iter_remove(&it);
   gboolean show = g_hash_table_size(a->selection) > 0 && !a->dragging &&
-                  !navigator_visible(a);
+                  !navigator_visible(a) && !a->playing && !a->prototype_editing;
   gtk_widget_set_visible(a->appearance, show);
   style_sync(a);
   navigator_refresh(a);
@@ -566,6 +568,8 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   if (!a->scene)
     a->scene = scene_cache_new();
   scene_cache_set_interactive(a->scene, TRUE);
+  if (prototype_draw(a, c))
+    return TRUE;
   Doc view = *a->doc;
   gboolean translate_drag = a->drag_kind == 1;
   if (a->drag_shapes) {
@@ -578,8 +582,11 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     for (guint i = 0; i < a->drag_shapes->len; i++) {
       Shape *s = g_ptr_array_index(a->drag_shapes, i);
       g_hash_table_insert(overrides, s->id, s);
-      if ((*s->from && !g_hash_table_contains(a->selection, s->from)) ||
-          (*s->to && !g_hash_table_contains(a->selection, s->to)))
+    }
+    for (guint i = 0; i < a->drag_shapes->len; i++) {
+      Shape *s = g_ptr_array_index(a->drag_shapes, i);
+      if ((*s->from && !g_hash_table_contains(overrides, s->from)) ||
+          (*s->to && !g_hash_table_contains(overrides, s->to)))
         translate_drag = FALSE;
     }
     for (guint i = 0; i < a->doc->shapes->len; i++) {
@@ -705,6 +712,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   }
   cairo_restore(c);
   frame_ui_draw(a, c);
+  prototype_overlay(a, c);
   if (!a->doc->shapes->len && !a->dragging) {
     PangoLayout *l = pango_cairo_create_layout(c);
     pango_layout_set_text(
@@ -744,6 +752,7 @@ static void preview_schedule(App *a) {
   gtk_widget_queue_draw(a->area);
 }
 static void end_gesture(App *a) {
+  prototype_cancel_link(a);
   scene_cache_end_drag(a->scene);
   a->dragging = FALSE;
   a->panning = FALSE;
@@ -817,6 +826,8 @@ static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
   App *a = data;
   a->last_activity = g_get_monotonic_time();
   gtk_widget_grab_focus(w);
+  if (prototype_press(a, e))
+    return TRUE;
   if (e->button == 2 || (e->button == 1 && a->space)) {
     a->panning = TRUE;
     a->start_x = e->x;
@@ -920,6 +931,8 @@ static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
 }
 static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
   App *a = data;
+  if (prototype_motion(a, e))
+    return TRUE;
   a->last_activity = g_get_monotonic_time();
   a->mouse_x = e->x;
   a->mouse_y = e->y;
@@ -1029,6 +1042,8 @@ static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
 }
 static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
   App *a = data;
+  if (prototype_release(a, e))
+    return TRUE;
   a->last_activity = g_get_monotonic_time();
   if (a->panning) {
     finish_pan(a);
@@ -1078,6 +1093,8 @@ static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
 }
 static gboolean scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
   App *a = data;
+  if (prototype_scroll(a, e))
+    return TRUE;
   a->last_activity = g_get_monotonic_time();
   double dx = 0, dy = 0;
   if (e->direction == GDK_SCROLL_SMOOTH)
@@ -1305,6 +1322,8 @@ static void copy_selection(App *a, gboolean cut) {
     delete_selection(a);
 }
 static void paste_text(App *a, const char *text) {
+  if (a->playing)
+    return;
   if (!text || strlen(text) > 4 * 1024 * 1024)
     return;
   JsonNode *n = json_parse(text, NULL);
@@ -1448,6 +1467,10 @@ static void group_selection(App *a, gboolean ungroup) {
 static void action(App *a, const char *name);
 static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
   App *a = data;
+  if (prototype_key(a, e))
+    return TRUE;
+  if (a->playing)
+    return FALSE;
   a->last_activity = g_get_monotonic_time();
   gboolean ctrl = e->state & GDK_CONTROL_MASK,
            shift = e->state & GDK_SHIFT_MASK;
@@ -1646,23 +1669,10 @@ typedef struct {
   GtkWidget *scope, *theme, *title, *legend, *frame;
 } Export;
 static Doc export_view(Export *e) {
+  if (gtk_combo_box_get_active(GTK_COMBO_BOX(e->scope)) == 1)
+    return doc_export_view(e->app->doc, NULL, e->app->selection);
   Doc view = *e->app->doc;
-  view.shapes = g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
-  if (gtk_combo_box_get_active(GTK_COMBO_BOX(e->scope)) != 1) {
-    g_ptr_array_unref(view.shapes);
-    view.shapes = g_ptr_array_ref(e->app->doc->shapes);
-    return view;
-  }
-  for (guint i = 0; i < e->app->doc->shapes->len; i++) {
-    Shape *s = g_ptr_array_index(e->app->doc->shapes, i);
-    if (g_hash_table_contains(e->app->selection, s->id)) {
-      Shape *copy = shape_clone(s);
-      shape_detach_geometry(e->app->doc, copy);
-      shape_string_set(&copy->from, "");
-      shape_string_set(&copy->to, "");
-      g_ptr_array_add(view.shapes, copy);
-    }
-  }
+  view.shapes = g_ptr_array_ref(e->app->doc->shapes);
   return view;
 }
 static ExportOptions export_options(Export *e) {
@@ -1991,6 +2001,10 @@ static char *data_path(void) {
   return path;
 }
 static gboolean switch_doc(App *a, Doc *next) {
+  if (a->playing) {
+    doc_free(next);
+    return FALSE;
+  }
   if (!app_save(a)) {
     doc_free(next);
     error_dialog(a, "The current drawing could not be saved. Fix its location "
@@ -2381,6 +2395,8 @@ static void history_dialog(App *a) {
   gtk_widget_destroy(d);
 }
 static void action(App *a, const char *name) {
+  if (a->playing && strcmp(name, "save"))
+    return;
   if (!strcmp(name, "copy-svg")) {
     copy_svg_selection(a);
     return;
@@ -2969,11 +2985,22 @@ static gboolean presence_expired(gpointer data) {
 static void responsive(GtkWidget *widget, GtkAllocation *allocation,
                        gpointer data) {
   App *a = data;
+  if (a->width != allocation->width || a->height != allocation->height) {
+    a->width = allocation->width;
+    a->height = allocation->height;
+    prototype_resize(a);
+  }
   int available = allocation->width - 128;
-  int mode = available < 820 ? 2 : available < 1080 ? 1 : 0;
+  int mode = allocation->width < 650 ? 3
+             : available < 820       ? 2
+             : available < 1080      ? 1
+                                     : 0;
   if (a->compact == mode)
     return;
   a->compact = mode;
+  gtk_widget_set_halign(a->toolbar,
+                        mode == 3 ? GTK_ALIGN_START : GTK_ALIGN_CENTER);
+  gtk_widget_set_margin_start(a->toolbar, mode == 3 ? 8 : 64);
   GtkStyleContext *context = gtk_widget_get_style_context(a->toolbar);
   if (mode)
     gtk_style_context_add_class(context, "compact");
@@ -2985,12 +3012,15 @@ static void responsive(GtkWidget *widget, GtkAllocation *allocation,
               *caption = g_object_get_data(G_OBJECT(b), "caption");
     if (caption)
       gtk_widget_set_visible(caption, !mode);
+    const char *tool = g_object_get_data(G_OBJECT(b), "tool");
+    if (tool && strcmp(tool, "select"))
+      gtk_widget_set_visible(b, mode < 3);
     const char *act = g_object_get_data(G_OBJECT(b), "action");
     if (act && (!strcmp(act, "redo") || !strcmp(act, "help") ||
                 !strcmp(act, "export")))
       gtk_widget_set_visible(b, mode < 2);
     if (g_object_get_data(G_OBJECT(b), "shapes"))
-      gtk_button_set_label(GTK_BUTTON(b), mode ? "Shapes ▾" : "Shapes ▾");
+      gtk_button_set_label(GTK_BUTTON(b), mode == 3 ? "Tools ▾" : "Shapes ▾");
   }
   g_list_free(children);
 }
@@ -3155,9 +3185,10 @@ static int app_run_full(int argc, char **argv, const char *path,
   chrome_controls(&a);
   gtk_window_set_titlebar(GTK_WINDOW(a.window), a.title_label);
   GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0),
+            *workspace = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0),
             *overlay = gtk_overlay_new();
   gtk_container_add(GTK_CONTAINER(a.window), root);
-  box_add(root, overlay, TRUE);
+  box_add(root, workspace, TRUE);
   a.area = gtk_drawing_area_new();
   app_navigation_init(&a);
   gtk_widget_set_can_focus(a.area, TRUE);
@@ -3168,8 +3199,10 @@ static int app_run_full(int argc, char **argv, const char *path,
                                     GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK |
                                     GDK_SMOOTH_SCROLL_MASK);
   gtk_container_add(GTK_CONTAINER(overlay), a.area);
-  navigator_create(&a, overlay);
+  navigator_create(&a, workspace);
+  box_add(workspace, overlay, TRUE);
   frame_ui_create(&a);
+  prototype_create(&a, overlay);
   a.toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
   gtk_style_context_add_class(gtk_widget_get_style_context(a.toolbar),
                               "toolbar");
@@ -3188,17 +3221,19 @@ static int app_run_full(int argc, char **argv, const char *path,
   GtkWidget *shapes = gtk_menu_button_new();
   g_object_set_data(G_OBJECT(shapes), "shapes", GINT_TO_POINTER(1));
   gtk_button_set_label(GTK_BUTTON(shapes), "Shapes ▾");
-  gtk_widget_set_tooltip_text(
-      shapes, "Rectangle, rounded rectangle, triangle, diamond, hexagon");
+  gtk_widget_set_tooltip_text(shapes, "Drawing shapes and tools");
   GtkWidget *pop = gtk_popover_new(shapes),
             *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   gtk_container_set_border_width(GTK_CONTAINER(list), 10);
-  const char *types[] = {"rectangle", "rounded", "ellipse",
-                         "triangle",  "diamond", "hexagon"},
+  const char *types[] = {"rectangle", "rounded", "ellipse", "triangle",
+                         "diamond",   "hexagon", "arrow",   "line",
+                         "pen",       "text",    "erase"},
              *names[] = {
                  "Rectangle  R", "Rounded rectangle", "Circle / ellipse  C",
-                 "Triangle",     "Diamond",           "Hexagon"};
-  for (int i = 0; i < 6; i++) {
+                 "Triangle",     "Diamond",           "Hexagon",
+                 "Arrow  A",     "Line  L",           "Pen  P",
+                 "Text  T",      "Erase  E"};
+  for (guint i = 0; i < G_N_ELEMENTS(types); i++) {
     GtkWidget *b = gtk_button_new_with_label(names[i]);
     g_object_set_data(G_OBJECT(b), "tool", (gpointer)types[i]);
     g_object_set_data(G_OBJECT(b), "popover", pop);
@@ -3353,6 +3388,7 @@ finish:
     g_source_remove(sigint);
   if (a.saving)
     app_save(&a);
+  prototype_free(&a);
   bridge_stop(a.bridge);
   scene_cache_free(a.scene);
   a.bridge = NULL;

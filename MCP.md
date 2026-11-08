@@ -1,4 +1,12 @@
-# SideSketch MCP (0.5)
+# SideSketch MCP (0.6)
+
+The existing 17 tools also author screen frames and click interactions; no new
+tool is required. See [PROTOTYPING.md](PROTOTYPING.md) and the frame fields in
+[BRIDGE.md](BRIDGE.md). `inspect_canvas`/`focus_canvas` support `frame` scopes,
+and composition recipes accept `screen`. State includes `mode` (`editor` or
+`preview`), `active_screen`, and `prototype_editing`. Preview is started through
+the native Play control. During playback, document mutations and camera changes
+return BUSY; inspection, history, saving and static exports remain available.
 
 SideSketch exposes local tools through `sidesketch mcp`. The executable speaks
 JSON-RPC on stdin/stdout and uses the existing private Unix-socket bridge to the

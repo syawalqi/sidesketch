@@ -2,6 +2,11 @@
 
 A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version 0.6.0 adds a searchable **Objects** navigator, owned **screen frames**,
+and native **clickable prototypes**. Connect objects to screens in Prototype
+mode, then use Play to follow the flow. Tall screens scroll vertically; Back
+restores the previous screen's scroll position. Escape restores the editor view.
+See [PROTOTYPING.md](PROTOTYPING.md) for the manual and agent workflows.
 Version 0.5.5 extracts navigation scheduling, paces progressive rebuilding by
 displayed frames, and redraws only changed patches while sharpening. It avoids
 unchanged scene scans and full-toolbar refreshes during zoom without reducing
@@ -47,7 +52,7 @@ working without a second executable. Existing `.ldv.json` drawings still open.
 The **Objects** header button (or **Ctrl+F**) opens a searchable object navigator.
 Search labels or IDs, select a row to select that object, and activate a row or
 choose **Zoom to object** to find it on the canvas. Groups keep their matching
-children together. The panel starts closed and releases its tree model on close.
+children together. The panel starts closed and releases its tree rows on close.
 
 **Screens** creates named screen frames with custom dimensions or Phone/Desktop
 presets. **Frame selection** wraps existing artwork; **Move selection to screen**
@@ -58,6 +63,17 @@ double-clicking. **Unframe** keeps the artwork; deleting a frame deletes its con
 All of these edits support undo. Screens and click interactions require drawing
 format 5; older formats remain readable, and ordinary drawings retain their
 existing format. Contents clip to their frame in both the canvas and exports.
+
+In **Prototype** mode, select an object inside a screen and drag its blue dot
+to another screen, or choose **Click interaction…** to set navigation, Back,
+or remove the interaction. **Set starting screen** marks a selected frame (or
+the selected object's screen). **Play** starts the selected frame, otherwise
+the marked start or the first screen. Preview fits the width without enlarging
+above 100%; scroll tall screens with the wheel, scrollbar, or navigation keys.
+Back/Backspace restores the previous screen and scroll, R restarts, and Escape
+exits. Editing and external camera changes return BUSY during playback; reading,
+saving and static exports remain available. No browser, JavaScript, form logic,
+animation, or interactive website export is included.
 
 Supported build target: Linux with GCC or Clang, GNU make, pkg-config, GTK 3,
 Pango/Cairo, GLib/GIO (including gio-unix), JSON-GLib and libxml2 development

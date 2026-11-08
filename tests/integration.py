@@ -371,6 +371,23 @@ class BridgeTests(unittest.TestCase):
             interaction=dict(action='navigate', target='agent-screen')))])
         call('apply_edits', commands=[dict(op='move', id='agent-screen', dx=40)])
         self.assertEqual(next(s for s in self.app.state()['objects'] if s['id']=='agent-button')['x'], 20060)
+        call('apply_edits', commands=[
+            dict(op='create', shape=dict(id='agent-overlap', type='frame', x=20040, y=0, w=500, h=900)),
+            dict(op='create', shape=dict(id='overlap-label', type='text', screen='agent-overlap',
+                                        x=20060, y=20, w=200, h=40, label='NONSCOPE'))])
+        exported = self.app.root / 'frame-scope.txt'
+        call('export_canvas', scope=dict(kind='frame', id='agent-screen'),
+             format='text', output=str(exported))
+        self.assertIn('Next', exported.read_text())
+        self.assertNotIn('NONSCOPE', exported.read_text())
+        call('save_canvas')
+        offline = self.app.root / 'offline-frame.txt'
+        offline_source = self.app.root / 'offline-source.ldv.json'
+        shutil.copyfile(self.app.state()['path'], offline_source)
+        subprocess.run([BIN, 'export', str(offline_source), '--id', 'agent-screen',
+                        '--format', 'text', '--output', str(offline)], check=True, capture_output=True)
+        self.assertIn('Next', offline.read_text())
+        self.assertNotIn('NONSCOPE', offline.read_text())
         call('apply_edits', commands=[dict(op='unframe', id='agent-screen')])
         state=self.app.state()
         button=next(s for s in state['objects'] if s['id']=='agent-button')

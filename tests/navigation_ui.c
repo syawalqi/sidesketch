@@ -471,6 +471,10 @@ static gboolean start(gpointer data) {
       break;
   g_list_free(windows);
   g_assert_nonnull(app);
+#ifdef LD_OBJECT_NAVIGATOR
+  if (g_getenv("SIDESKETCH_BENCH_PANEL"))
+    navigator_toggle(app, TRUE);
+#endif
   /* Startup schedules first_fit 100 ms after UI construction. On a slow
    * load the original 1200 ms benchmark timer can run before that callback.
    * Set the benchmark view only after the already queued initial fit. */

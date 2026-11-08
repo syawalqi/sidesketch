@@ -110,27 +110,30 @@ int main(int argc, char **argv) {
     Doc *d = doc_new("Export");
     GError *error = NULL;
     gboolean ok = doc_load(d, argv[2], &error);
+    Doc view = {0};
+    Doc *render = d;
     if (ok && id) {
-      Shape *shape = doc_find(d, id);
-      if (!shape)
+      view = doc_export_view(d, id, NULL);
+      render = &view;
+      if (!view.shapes->len)
         ok = fail(&error, "Object not found: %s", id);
-      else {
-        Shape *copy = shape_clone(shape);
-        shape_detach_geometry(d, copy);
-        shape_string_set(&copy->from, "");
-        shape_string_set(&copy->to, "");
-        g_ptr_array_set_size(d->shapes, 0);
-        g_ptr_array_add(d->shapes, copy);
+      Shape *frame = doc_find(d, id);
+      if (shape_is_frame(frame) && !options.region) {
+        options.region = TRUE;
+        options.x = frame->x;
+        options.y = frame->y;
+        options.w = frame->w;
+        options.h = frame->h;
       }
     }
     if (ok && !strcmp(options.format, "text")) {
-      char *text = export_text_region(d, columns, unicode, wrapper, fenced,
+      char *text = export_text_region(render, columns, unicode, wrapper, fenced,
                                       &options, &error);
       ok =
           text && file_write_contents(out, d->path, text, strlen(text), &error);
       g_free(text);
     } else if (ok)
-      ok = export_image_options(d, out, &options, &error);
+      ok = export_image_options(render, out, &options, &error);
     if (ok && !strcmp(options.format, "png")) {
       guint32 width, height;
       if (export_png_size(out, &width, &height))
@@ -139,6 +142,8 @@ int main(int argc, char **argv) {
     if (!ok)
       g_printerr("%s\n", error ? error->message : "Export failed");
     g_clear_error(&error);
+    if (view.shapes)
+      g_ptr_array_unref(view.shapes);
     doc_free(d);
     return ok ? 0 : 1;
   invalid:

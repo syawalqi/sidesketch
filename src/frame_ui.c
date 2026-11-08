@@ -211,6 +211,8 @@ static void create_frame(App *a, int preset) {
 }
 static void screen_action(GtkButton *button, gpointer data) {
   App *a = data;
+  if (a->playing)
+    return;
   int kind =
       GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "screen-action"));
   GtkWidget *popover =
@@ -259,6 +261,7 @@ void frame_ui_create(App *a) {
   GtkWidget *menu = gtk_menu_button_new(), *popover = gtk_popover_new(menu),
             *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   gtk_button_set_label(GTK_BUTTON(menu), "Screens");
+  g_object_set_data(G_OBJECT(menu), "editor-control", GINT_TO_POINTER(1));
   const char *names[] = {"Custom screen…",
                          "Phone · 390 × 844…",
                          "Desktop · 1440 × 900…",
@@ -280,14 +283,22 @@ void frame_ui_create(App *a) {
 void frame_ui_draw(App *a, cairo_t *cr) {
   if (!a->doc->frame_count || a->zoom < .03)
     return;
-  /* Query visible regions; names are chrome and retain a readable size. */
-  GPtrArray *visible = scene_cache_query(
-      a->scene, a->doc, -a->pan_x / a->zoom, (-a->pan_y - 24) / a->zoom,
-      a->width / a->zoom, (a->height + 48) / a->zoom);
+  /* Frames are indexed once per document edit, without querying every visible
+   * child during navigation. */
   PangoLayout *layout = NULL;
-  for (guint i = 0; i < visible->len; i++) {
-    Shape *s = visible->pdata[i];
-    if (!shape_is_frame(s))
+  for (guint i = 0; a->doc->frames && i < a->doc->frames->len; i++) {
+    Shape *s = a->doc->frames->pdata[i];
+    if (a->drag_shapes && g_hash_table_contains(a->selection, s->id))
+      for (guint k = 0; k < a->drag_shapes->len; k++) {
+        Shape *moving = a->drag_shapes->pdata[k];
+        if (!strcmp(moving->id, s->id)) {
+          s = moving;
+          break;
+        }
+      }
+    double sx = s->x * a->zoom + a->pan_x, sy = s->y * a->zoom + a->pan_y;
+    if (sx + s->w * a->zoom < 0 || sx > a->width || sy < 0 ||
+        sy > a->height + 24)
       continue;
     if (!layout) {
       layout = pango_cairo_create_layout(cr);
@@ -298,7 +309,10 @@ void frame_ui_draw(App *a, cairo_t *cr) {
       pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
     }
     pango_layout_set_width(layout, MIN(400, s->w * a->zoom) * PANGO_SCALE);
-    pango_layout_set_text(layout, *s->label ? s->label : "Screen", -1);
+    char *name = g_strdup_printf("%s%s", s->prototype_start ? "▶ " : "",
+                                 *s->label ? s->label : "Screen");
+    pango_layout_set_text(layout, name, -1);
+    g_free(name);
     cairo_set_source_rgb(cr, .72, .8, .9);
     cairo_move_to(cr, s->x * a->zoom + a->pan_x,
                   s->y * a->zoom + a->pan_y - 22);
@@ -306,5 +320,4 @@ void frame_ui_draw(App *a, cairo_t *cr) {
   }
   if (layout)
     g_object_unref(layout);
-  g_ptr_array_unref(visible);
 }

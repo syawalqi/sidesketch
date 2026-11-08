@@ -2257,6 +2257,38 @@ static void frame_clipping(void) {
   scene_cache_free(cache);cairo_destroy(cr);cairo_surface_destroy(image);doc_free(d);
 }
 
+static void frame_export_contents(void) {
+  Doc *d = frame_fixture();
+  apply(d, "[{\"op\":\"update\",\"id\":\"register\",\"changes\":{\"x\":0,"
+           "\"fill\":\"#0000ff\",\"fill_opacity\":1}}]");
+  Doc view = doc_export_view(d, "login", NULL);
+  g_assert_cmpuint(view.shapes->len, ==, 2);
+  cairo_surface_t *image =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 200, 220);
+  cairo_t *cr = cairo_create(image);
+  cairo_set_source_rgb(cr, 0, 0, 0);
+  cairo_paint(cr);
+  draw_document(cr, &view);
+  cairo_surface_flush(image);
+  guint32 *pixels = (guint32 *)cairo_image_surface_get_data(image);
+  int stride = cairo_image_surface_get_stride(image) / 4;
+  g_assert_cmphex(pixels[40 * stride + 90], ==, 0xffff0000);
+  g_assert_cmphex(pixels[40 * stride + 120], ==, 0xff000000);
+  g_ptr_array_unref(view.shapes);
+  view = doc_export_view(d, "button", NULL);
+  g_assert_cmpuint(view.shapes->len, ==, 1);
+  g_assert_false(shape_hit(&view, view.shapes->pdata[0], 120, 40, 1));
+  g_ptr_array_unref(view.shapes);
+  GHashTable *selection = g_hash_table_new(g_str_hash, g_str_equal);
+  g_hash_table_add(selection, "login");
+  view = doc_export_view(d, NULL, selection);
+  g_assert_cmpuint(view.shapes->len, ==, 2);
+  g_ptr_array_unref(view.shapes);
+  g_hash_table_unref(selection);
+  cairo_destroy(cr);
+  cairo_surface_destroy(image);
+  doc_free(d);
+}
 static void frame_html_metadata(void) {
   Doc *d=frame_fixture();
   JsonNode *objects=json_parse("[{\"id\":\"compiled\",\"type\":\"rectangle\",\"x\":10,\"y\":80,\"w\":70,\"h\":30,\"_html_element\":\"button\"}]",NULL);
@@ -2336,6 +2368,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/frames/storage-recovery",frame_storage);
   g_test_add_func("/frames/clipping-cache",frame_clipping);
   g_test_add_func("/frames/html-metadata",frame_html_metadata);
+  g_test_add_func("/frames/export-contents", frame_export_contents);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

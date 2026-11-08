@@ -6,7 +6,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.5.5"
+#define LD_VERSION "0.6.0"
 #define LD_MIN_ZOOM 0.00001
 #define LD_MAX_ZOOM 8.0
 #define LD_MAX_CAMERA 1000000000.0
@@ -78,7 +78,7 @@ typedef struct Doc {
   struct Doc *runtime_owner;
   struct Doc *frame_context; /* borrowed clipping context for selection exports */
   GHashTable *by_id, *positions, *groups;
-  GPtrArray *indexed_shapes;
+  GPtrArray *indexed_shapes, *frames; /* derived frame IDs/objects, no clones */
   guint indexed_count, frame_count;
   GHashTable *staged, *reordered;
   GHashTable *explicit_geometry, *deleted; /* transaction-only borrowed IDs */
@@ -110,7 +110,9 @@ typedef struct {
   NavigationStats stats;
 } Navigation;
 typedef struct SaveJob SaveJob;
+#define LD_OBJECT_NAVIGATOR 1
 typedef struct Navigator Navigator;
+typedef struct Prototype Prototype;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
       *popover, *html_status;
@@ -138,11 +140,29 @@ typedef struct {
   int width, height;
   SceneCache *scene;
   Navigator *navigator;
+  Prototype *prototype;
+  gboolean playing, prototype_editing;
   SaveJob *saving;
   gboolean save_pending;
 } App;
 
-void navigator_create(App *a, GtkWidget *overlay);
+void prototype_create(App *a, GtkWidget *overlay);
+void prototype_free(App *a);
+gboolean prototype_play(App *a);
+void prototype_exit(App *a);
+void prototype_back(App *a);
+void prototype_restart(App *a);
+const char *prototype_active(App *a);
+void prototype_resize(App *a);
+gboolean prototype_draw(App *a, cairo_t *cr);
+void prototype_overlay(App *a, cairo_t *cr);
+gboolean prototype_press(App *a, GdkEventButton *event);
+gboolean prototype_release(App *a, GdkEventButton *event);
+gboolean prototype_motion(App *a, GdkEventMotion *event);
+gboolean prototype_scroll(App *a, GdkEventScroll *event);
+gboolean prototype_key(App *a, GdkEventKey *event);
+void prototype_cancel_link(App *a);
+void navigator_create(App *a, GtkWidget *host);
 void navigator_toggle(App *a, gboolean search);
 void navigator_refresh(App *a);
 void navigator_free(App *a);
@@ -186,6 +206,9 @@ Shape *shape_screen(Doc *d, const Shape *s);
 gboolean frames_validate(Doc *d, GError **error);
 void frames_order(Doc *d);
 Shape *frame_at(Doc *d, double x, double y);
+/* An export view owns only its cloned shapes array; the source must outlive
+ * it. Release view.shapes, never doc_free(&view). */
+Doc doc_export_view(Doc *source, const char *id, GHashTable *selection);
 Shape *shape_clone(const Shape *s);
 void shape_detach_geometry(Doc *d, Shape *s);
 void shape_free(Shape *s);
