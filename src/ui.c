@@ -514,9 +514,11 @@ void app_refresh(App *a) {
   while (g_hash_table_iter_next(&it, &id, NULL))
     if (!doc_find(a->doc, id))
       g_hash_table_iter_remove(&it);
-  gboolean show = g_hash_table_size(a->selection) > 0 && !a->dragging;
+  gboolean show = g_hash_table_size(a->selection) > 0 && !a->dragging &&
+                  !navigator_visible(a);
   gtk_widget_set_visible(a->appearance, show);
   style_sync(a);
+  navigator_refresh(a);
   GList *children = gtk_container_get_children(GTK_CONTAINER(a->toolbar));
   for (GList *l = children; l; l = l->next) {
     const char *tool = g_object_get_data(G_OBJECT(l->data), "tool");
@@ -1389,6 +1391,17 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
            shift = e->state & GDK_SHIFT_MASK;
   guint key = gdk_keyval_to_lower(e->keyval);
   GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(a->window));
+  if (ctrl && key == GDK_KEY_f) {
+    navigator_toggle(a, TRUE);
+    return TRUE;
+  }
+  if (focus && (GTK_IS_ENTRY(focus) || GTK_IS_TEXT_VIEW(focus))) {
+    if (key == GDK_KEY_Escape && navigator_visible(a)) {
+      navigator_toggle(a, FALSE);
+      return TRUE;
+    }
+    return FALSE;
+  }
   if (ctrl && key == GDK_KEY_backslash && focus &&
       (focus == a->area || focus == a->toolbar_toggle ||
        gtk_widget_is_ancestor(focus, a->toolbar))) {
@@ -3093,6 +3106,7 @@ static int app_run_full(int argc, char **argv, const char *path,
                                     GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK |
                                     GDK_SMOOTH_SCROLL_MASK);
   gtk_container_add(GTK_CONTAINER(overlay), a.area);
+  navigator_create(&a, overlay);
   a.toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
   gtk_style_context_add_class(gtk_widget_get_style_context(a.toolbar),
                               "toolbar");
@@ -3279,6 +3293,7 @@ finish:
   bridge_stop(a.bridge);
   scene_cache_free(a.scene);
   a.bridge = NULL;
+  navigator_free(&a);
   gtk_widget_destroy(a.window);
   doc_free(a.doc);
   g_hash_table_unref(a.selection);

@@ -15,6 +15,51 @@ static gboolean delayed_snapshot(const char *path, DocSnapshot *data,
     g_usleep(1000);
   return doc_write_segments(path, data, error);
 }
+static void navigator_interactions(App *a) {
+  g_assert_false(navigator_visible(a));
+  navigator_toggle(a, TRUE);
+  while (g_main_context_iteration(NULL, FALSE)) {}
+  g_assert_true(navigator_visible(a));
+  GtkWidget *tree = NULL, *search = NULL;
+  GList *all = gtk_container_get_children(GTK_CONTAINER(a->window));
+  g_list_free(all);
+  /* Locate the real panel's widgets, independently of its private struct. */
+  GtkWidget *panel = NULL;
+  GQueue queue = G_QUEUE_INIT;
+  g_queue_push_tail(&queue, a->window);
+  while (!g_queue_is_empty(&queue)) {
+    GtkWidget *w = g_queue_pop_head(&queue);
+    if (!strcmp(gtk_widget_get_name(w), "object-tree")) tree = w;
+    if (!strcmp(gtk_widget_get_name(w), "object-search")) search = w;
+    if (!strcmp(gtk_widget_get_name(w), "object-navigator")) panel = w;
+    if (GTK_IS_CONTAINER(w)) {
+      GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+      for (GList *l = children; l; l = l->next) g_queue_push_tail(&queue,l->data);
+      g_list_free(children);
+    }
+  }
+  g_assert_nonnull(panel); g_assert_nonnull(tree); g_assert_nonnull(search);
+  gtk_entry_set_text(GTK_ENTRY(search), "QuEsTiOn");
+  gint64 deadline = g_get_monotonic_time() + 180000;
+  while (g_get_monotonic_time() < deadline) {
+    g_main_context_iteration(NULL, FALSE); g_usleep(1000);
+  }
+  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(tree));
+  GtkTreeIter row;
+  g_assert_true(gtk_tree_model_get_iter_first(model, &row));
+  /* A matching object may appear beneath its group. */
+  GtkTreeIter child;
+  while (gtk_tree_model_iter_children(model, &child, &row)) row = child;
+  gtk_tree_selection_select_iter(gtk_tree_view_get_selection(GTK_TREE_VIEW(tree)), &row);
+  char *id = NULL; gtk_tree_model_get(model, &row, 0, &id, -1);
+  g_assert_true(g_hash_table_contains(a->selection, id));
+  navigator_focus(a, id);
+  g_assert_cmpfloat(a->zoom, >, 0);
+  g_free(id);
+  navigator_toggle(a, FALSE);
+  g_assert_false(navigator_visible(a));
+  g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, 0);
+}
 static int scenario;
 static char *rect_id, *ellipse_id;
 static const char *dialog_label = "Question";
@@ -1096,6 +1141,7 @@ static gboolean run_scenario(gpointer unused) {
     g_assert_cmpint(tx, >=, 0);
     if (!a->toolbar_hidden)
       g_assert_cmpint(bx + toolbar.width, <=, tx - 4);
+    navigator_interactions(a);
     html_native_interactions(a);
     visual_native_interactions(a);
     svg_clipboard_interactions(a);

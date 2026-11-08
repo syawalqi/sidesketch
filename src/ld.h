@@ -106,6 +106,7 @@ typedef struct {
   NavigationStats stats;
 } Navigation;
 typedef struct SaveJob SaveJob;
+typedef struct Navigator Navigator;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
       *popover, *html_status;
@@ -132,9 +133,17 @@ typedef struct {
   char *highlight;
   int width, height;
   SceneCache *scene;
+  Navigator *navigator;
   SaveJob *saving;
   gboolean save_pending;
 } App;
+
+void navigator_create(App *a, GtkWidget *overlay);
+void navigator_toggle(App *a, gboolean search);
+void navigator_refresh(App *a);
+void navigator_free(App *a);
+gboolean navigator_visible(App *a);
+void navigator_focus(App *a, const char *id);
 
 /* Private UI navigation and bounded benchmark diagnostics. Camera fields stay
  * synchronous for bridge callers; raster_timer is a widget tick callback ID. */

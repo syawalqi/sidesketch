@@ -44,6 +44,11 @@ working without a second executable. Existing `.ldv.json` drawings still open.
 
 ## Building and checking
 
+The **Objects** header button (or **Ctrl+F**) opens a searchable object navigator.
+Search labels or IDs, select a row to select that object, and activate a row or
+choose **Zoom to object** to find it on the canvas. Groups keep their matching
+children together. The panel starts closed and releases its tree model on close.
+
 Supported build target: Linux with GCC or Clang, GNU make, pkg-config, GTK 3,
 Pango/Cairo, GLib/GIO (including gio-unix), JSON-GLib and libxml2 development
 packages. Tests also need Python 3 and installed fonts. On Ubuntu 24.04, the
