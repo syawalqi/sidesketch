@@ -35,6 +35,111 @@ static void atomic(void) {
   json_node_free(n);
   doc_free(d);
 }
+static void movement_validation(void) {
+  Doc *d = fixture();
+  const char *bad_values[] = {"\"10\"", "\"bad\"", "true", "false",
+                              "null", "[]",      "{}",   "1000001", "-1000001"};
+  const char *axes[] = {"dx", "dy"};
+  for (guint a = 0; a < G_N_ELEMENTS(axes); a++) {
+    for (guint v = 0; v < G_N_ELEMENTS(bad_values); v++) {
+      guint64 doc_rev = d->rev, box_rev = doc_find(d, "box")->rev;
+      char *payload = g_strdup_printf("[{\"op\":\"move\",\"id\":\"box\",\"%s\":%s}]",
+                                      axes[a], bad_values[v]);
+      JsonNode *n = json_parse(payload, NULL);
+      g_assert_nonnull(n);
+      GError *e = NULL;
+      g_assert_false(doc_validate(d, json_node_get_array(n), "agent", &e));
+      g_assert_nonnull(e);
+      g_clear_error(&e);
+      g_assert_false(doc_apply(d, json_node_get_array(n), "agent", &e));
+      g_assert_nonnull(e);
+      g_clear_error(&e);
+      g_assert_cmpfloat(doc_find(d, "box")->x, ==, 0);
+      g_assert_cmpfloat(doc_find(d, "box")->y, ==, 0);
+      g_assert_cmpuint(d->rev, ==, doc_rev);
+      g_assert_cmpuint(doc_find(d, "box")->rev, ==, box_rev);
+      json_node_free(n);
+      g_free(payload);
+    }
+  }
+  const char *limit_exceeded[] = {
+      "[{\"op\":\"move\",\"id\":\"box\",\"dx\":999900}]",
+      "[{\"op\":\"move\",\"id\":\"box\",\"dy\":999950}]"};
+  for (guint i = 0; i < G_N_ELEMENTS(limit_exceeded); i++) {
+    JsonNode *n = json_parse(limit_exceeded[i], NULL);
+    GError *e = NULL;
+    g_assert_false(doc_apply(d, json_node_get_array(n), "agent", &e));
+    g_assert_nonnull(e);
+    g_clear_error(&e);
+    json_node_free(n);
+  }
+  /* Valid integers and fractions */
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":15,\"dy\":-8}]");
+  g_assert_cmpfloat(doc_find(d, "box")->x, ==, 15);
+  g_assert_cmpfloat(doc_find(d, "box")->y, ==, -8);
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":1.5,\"dy\":-2.25}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->x, 16.5, 1e-9);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->y, -10.25, 1e-9);
+  /* Omitted axes default to zero */
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dx\":3.5}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->x, 20, 1e-9);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->y, -10.25, 1e-9);
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\",\"dy\":4.25}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->x, 20, 1e-9);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->y, -6, 1e-9);
+  guint64 noop_doc_rev = d->rev, noop_box_rev = doc_find(d, "box")->rev;
+  guint noop_undo_len = d->undo.length;
+  apply(d, "[{\"op\":\"move\",\"id\":\"box\"}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->x, 20, 1e-9);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->y, -6, 1e-9);
+  g_assert_cmpuint(d->rev, ==, noop_doc_rev);
+  g_assert_cmpuint(doc_find(d, "box")->rev, ==, noop_box_rev);
+  g_assert_cmpuint(d->undo.length, ==, noop_undo_len);
+  /* Atomic rollback preserves geometry, revisions, and undo/redo history */
+  apply(d, "[{\"op\":\"move\",\"id\":\"circle\",\"dx\":10,\"dy\":12}]");
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpuint(d->undo.length, >, 0);
+  g_assert_cmpuint(d->redo.length, ==, 1);
+  const char *rollback_batches[] = {
+      "[{\"op\":\"move\",\"id\":\"box\",\"dx\":25},"
+      "{\"op\":\"move\",\"id\":\"circle\",\"dy\":\"bad\"}]",
+      "[{\"op\":\"move\",\"id\":\"box\",\"dy\":-15},"
+      "{\"op\":\"move\",\"id\":\"circle\",\"dx\":null}]",
+      "[{\"op\":\"move\",\"id\":\"box\",\"dx\":25},"
+      "{\"op\":\"move\",\"id\":\"circle\",\"dx\":1000001}]"};
+  for (guint i = 0; i < G_N_ELEMENTS(rollback_batches); i++) {
+    double bx = doc_find(d, "box")->x, by = doc_find(d, "box")->y;
+    double cx = doc_find(d, "circle")->x, cy = doc_find(d, "circle")->y;
+    guint64 doc_rev = d->rev, box_rev = doc_find(d, "box")->rev,
+            circle_rev = doc_find(d, "circle")->rev;
+    guint undo_len = d->undo.length, redo_len = d->redo.length;
+    gsize history_bytes = d->history_bytes;
+    JsonNode *n = json_parse(rollback_batches[i], NULL);
+    GError *e = NULL;
+    g_assert_false(doc_apply(d, json_node_get_array(n), "agent", &e));
+    g_assert_nonnull(e);
+    g_assert_true(g_str_has_prefix(e->message, "command[1]: "));
+    g_clear_error(&e);
+    json_node_free(n);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->x, bx, 1e-9);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, "box")->y, by, 1e-9);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, "circle")->x, cx, 1e-9);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, "circle")->y, cy, 1e-9);
+    g_assert_cmpuint(d->rev, ==, doc_rev);
+    g_assert_cmpuint(doc_find(d, "box")->rev, ==, box_rev);
+    g_assert_cmpuint(doc_find(d, "circle")->rev, ==, circle_rev);
+    g_assert_cmpuint(d->undo.length, ==, undo_len);
+    g_assert_cmpuint(d->redo.length, ==, redo_len);
+    g_assert_cmpuint(d->history_bytes, ==, history_bytes);
+  }
+  g_assert_true(doc_undo(d, TRUE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "circle")->x, 310, 1e-9);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "circle")->y, 12, 1e-9);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "circle")->x, 300, 1e-9);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "circle")->y, 0, 1e-9);
+  doc_free(d);
+}
 static void revisions(void) {
   Doc *d = fixture();
   guint64 rev = doc_find(d, "box")->rev;
@@ -2326,6 +2431,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/render/raster-zoom-grid", raster_zoom_grid);
   g_test_add_func("/render/grid-alignment", grid_alignment);
   g_test_add_func("/model/atomic", atomic);
+  g_test_add_func("/model/movement-validation", movement_validation);
   g_test_add_func("/model/revisions", revisions);
   g_test_add_func("/model/undo", undo);
   g_test_add_func("/model/undo-limits", undo_limits);

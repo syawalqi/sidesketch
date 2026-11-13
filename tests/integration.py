@@ -193,6 +193,13 @@ class BridgeTests(unittest.TestCase):
         failed=self.app.apply([{'op':'move','id':'multiline','dx':12,'expected_revision':next(o['revision'] for o in self.app.state()['objects'] if o['id']=='multiline')},{'op':'delete','id':'absent','expected_revision':1}])
         self.assertFalse(failed['ok']);self.assertEqual(failed['command_index'],1)
         found=self.app.cli('find','--id','multiline');self.assertEqual(json.loads(found.stdout)['result'][0]['x'],0)
+        st=self.app.state();mrev=next(o['revision'] for o in st['objects'] if o['id']=='multiline')
+        for bad in ({'dx':'bad'},{'dy':None}):
+            rejected=self.app.apply([{'op':'move','id':'multiline','dx':12,'expected_revision':mrev},{'op':'move','id':'multiline','expected_revision':mrev,**bad}])
+            self.assertFalse(rejected['ok']);self.assertEqual(rejected['command_index'],1)
+            after=self.app.state();self.assertEqual(after['revision'],st['revision'])
+            obj=next(o for o in after['objects'] if o['id']=='multiline')
+            self.assertEqual((obj['x'],obj['y'],obj['revision']),(0,0,mrev))
     def test_13_watch_undo_order_and_authors(self):
         self.app.apply([{'op':'create','shape':{'id':'order-'+letter,'type':'rectangle'}} for letter in 'ABC'])
         watch=Connection(self.app.path)

@@ -1247,6 +1247,20 @@ static gboolean delete_frame(Doc *d, Shape *frame, gboolean keep, GError **error
   g_free(frame_id);
   return ok;
 }
+static gboolean move_delta(JsonObject *o, const char *k, double *out,
+                           GError **error) {
+  JsonNode *n = member(o, k);
+  if (!n) {
+    *out = 0;
+    return TRUE;
+  }
+  if (!JSON_NODE_HOLDS_VALUE(n) ||
+      (json_node_get_value_type(n) != G_TYPE_DOUBLE &&
+       json_node_get_value_type(n) != G_TYPE_INT64))
+    return fail(error, "%s must be a number", k);
+  *out = json_node_get_double(n);
+  return TRUE;
+}
 static gboolean execute(Doc *d, JsonObject *c, GError **error) {
   const char *op = jstr(c, "op", "");
   if (!strcmp(op, "create")) {
@@ -1310,12 +1324,9 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
     return TRUE;
   }
   if (!strcmp(op, "move")) {
-    for (guint i = 0; i < d->shapes->len; i++)
-      if (g_ptr_array_index(d->shapes, i) == s) {
-        s = stage_write(d, i);
-        break;
-      }
-    double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
+    double dx = 0, dy = 0;
+    if (!move_delta(c, "dx", &dx, error) || !move_delta(c, "dy", &dy, error))
+      return FALSE;
     if (!coord(dx) || !coord(dy) || !coord(s->x + dx) || !coord(s->y + dy) ||
         !coord(s->x + s->w + dx) || !coord(s->y + s->h + dy))
       return fail(error, "Invalid movement");
@@ -1331,6 +1342,11 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
       if (!coord(p.x + dx) || !coord(p.y + dy))
         return fail(error, "Invalid stroke movement");
     }
+    for (guint i = 0; i < d->shapes->len; i++)
+      if (g_ptr_array_index(d->shapes, i) == s) {
+        s = stage_write(d, i);
+        break;
+      }
     if (shape_is_frame(s)) translate_contents(d, s->id, dx, dy);
     s->x += dx;
     s->y += dy;
