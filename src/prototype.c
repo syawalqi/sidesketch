@@ -1,4 +1,5 @@
 #include "ld.h"
+#include "ui_internal.h"
 
 typedef struct {
   char *screen;
@@ -101,6 +102,7 @@ void prototype_restart(App *a) {
   go(a, p->start, 0, FALSE);
 }
 static void editor_controls(App *a, gboolean enabled) {
+  ui_shell_set_controls_sensitive(a, enabled);
   GList *children = gtk_container_get_children(GTK_CONTAINER(a->title_label));
   for (GList *l = children; l; l = l->next)
     if (g_object_get_data(G_OBJECT(l->data), "editor-control"))
@@ -141,16 +143,12 @@ gboolean prototype_play(App *a) {
   g_hash_table_iter_init(&it, a->selection);
   while (g_hash_table_iter_next(&it, &id, NULL))
     g_hash_table_add(p->selection, g_strdup(id));
-  if (p->sidebar)
-    navigator_toggle(a, FALSE);
   g_hash_table_remove_all(a->selection);
   p->start = g_strdup(start->id);
   a->playing = TRUE;
   editor_controls(a, FALSE);
   a->space = FALSE;
-  gtk_widget_hide(a->toolbar);
-  gtk_widget_hide(a->appearance);
-  gtk_widget_hide(a->toolbar_toggle);
+  ui_shell_prototype_enter(a);
   gtk_widget_hide(p->inspector);
   gtk_widget_show(p->controls);
   go(a, p->start, 0, FALSE);
@@ -198,11 +196,8 @@ void prototype_exit(App *a) {
   g_clear_pointer(&p->pressed, g_free);
   gtk_widget_hide(p->controls);
   gtk_widget_hide(p->scrollbar);
-  gtk_widget_set_visible(a->toolbar, !p->toolbar_hidden);
-  gtk_widget_show(a->toolbar_toggle);
   gtk_widget_set_visible(p->inspector, p->editing);
-  if (p->sidebar)
-    navigator_toggle(a, TRUE);
+  ui_shell_prototype_exit(a);
   cursor(a, FALSE);
   app_refresh(a);
   gtk_widget_grab_focus(a->area);

@@ -1,4 +1,5 @@
 #include "ld.h"
+#include "ui_internal.h"
 
 /* GtkTreeView reuses cell renderers: the model contains IDs, not widgets or
  * shape copies. No rows are retained while the panel is closed. */
@@ -243,10 +244,14 @@ void navigator_toggle(App *a, gboolean search) {
     n->selected_valid = FALSE;
     n->syncing = FALSE;
     gtk_widget_grab_focus(a->area);
+    ui_shell_on_navigator_changed(a, FALSE, TRUE);
   } else {
     gtk_widget_show(n->panel);
-    navigator_refresh(a);
-    gtk_widget_grab_focus(n->search);
+    ui_shell_on_navigator_changed(a, TRUE, TRUE);
+    if (navigator_visible(a)) {
+      navigator_refresh(a);
+      gtk_widget_grab_focus(n->search);
+    }
   }
   app_refresh(a);
 }

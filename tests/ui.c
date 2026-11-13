@@ -26,12 +26,16 @@ static void navigator_interactions(App *a) {
   narrow.width = 468;
   responsive(a->area, &narrow, a);
   g_assert_cmpint(a->compact, ==, 3);
+  g_assert_true(gtk_style_context_has_class(
+      gtk_widget_get_style_context(a->toolbar), "compact"));
+  int dock_min = 0, dock_nat = 0;
+  gtk_widget_get_preferred_width(a->toolbar, &dock_min, &dock_nat);
+  g_assert_cmpint(dock_nat, <=, narrow.width);
   GList *tools = gtk_container_get_children(GTK_CONTAINER(a->toolbar));
   for (GList *l = tools; l; l = l->next) {
     const char *tool = g_object_get_data(G_OBJECT(l->data), "tool");
     if (tool)
-      g_assert_cmpint(gtk_widget_get_visible(l->data), ==,
-                      !strcmp(tool, "select"));
+      g_assert_true(gtk_widget_get_visible(l->data));
   }
   g_list_free(tools);
   responsive(a->area, &actual, a);
@@ -560,7 +564,8 @@ static void check_toolbar(App *a) {
   g_assert_true(a->toolbar_hidden);
   g_assert_false(gtk_widget_get_visible(a->toolbar));
   g_assert_false(gtk_widget_get_visible(a->popover));
-  GtkAllocation small = {.width = 640, .height = 480};
+  GtkAllocation orig_alloc, small = {.width = 640, .height = 480};
+  gtk_widget_get_allocation(a->area, &orig_alloc);
   responsive(a->area, &small, a);
   int minimum, natural;
   gtk_widget_show(a->toolbar);
@@ -569,6 +574,9 @@ static void check_toolbar(App *a) {
   g_assert_cmpint(minimum, >, 0);
   g_test_message("compact toolbar preferred=%d/%d", minimum, natural);
   g_assert_cmpint(natural, <=, 640);
+  responsive(a->area, &orig_alloc, a);
+  g_assert_cmpfloat_with_epsilon(a->pan_x, px, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->pan_y, py, 1e-6);
   app_refresh(a);
   gtk_widget_show_all(a->window);
   g_assert_false(gtk_widget_get_visible(a->toolbar));
@@ -595,7 +603,185 @@ static void check_toolbar(App *a) {
   gtk_widget_get_allocation(a->area, &allocation);
   a->compact = -1;
   responsive(a->area, &allocation, a);
-  gtk_widget_hide(a->appearance);
+  if (a->appearance)
+    gtk_widget_hide(a->appearance);
+}
+
+static void pump_gtk(void) {
+  while (gtk_events_pending())
+    gtk_main_iteration();
+}
+
+static void cp1_shell_interactions(App *a, const char *target_id) {
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  ui_shell_set_properties(a, FALSE, TRUE);
+  GtkAllocation actual_win;
+  gtk_widget_get_allocation(a->window, &actual_win);
+  GtkAllocation wide = {.width = 1280, .height = 800};
+  window_size_allocate(a->window, &wide, a);
+  pump_gtk();
+  if (gtk_widget_get_allocated_width(a->window) < 900)
+    window_size_allocate(a->window, &wide, a);
+
+  /* 1. Sidebars start/remain closed and selection never auto-opens Properties. */
+  g_assert_false(ui_shell_objects_visible(a));
+  g_assert_false(ui_shell_properties_visible(a));
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, target_id);
+  app_refresh(a);
+  g_assert_false(ui_shell_properties_visible(a));
+  g_assert_true(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
+
+  /* Clicking status Properties pill opens Properties explicitly & lazily. */
+  gtk_button_clicked(GTK_BUTTON(ui_shell_status_properties_button(a)));
+  pump_gtk();
+  g_assert_true(ui_shell_properties_visible(a));
+  g_assert_true(ui_inspector_is_built(a));
+  g_assert_nonnull(a->appearance);
+  g_assert_true(gtk_widget_get_visible(a->appearance));
+  g_assert_false(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
+
+  /* 2. Camera center invariance & pointer hit accuracy when opening Objects via F2. */
+  double cx0 = (a->width / 2.0 - a->pan_x) / a->zoom;
+  double cy0 = (a->height / 2.0 - a->pan_y) / a->zoom;
+  double z0 = a->zoom;
+  gtk_widget_grab_focus(a->area);
+  GdkEventKey f2 = {.keyval = GDK_KEY_F2, .state = 0};
+  g_assert_true(key_press(a->window, &f2, a));
+  pump_gtk();
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_true(ui_shell_properties_visible(a));
+  double cx1 = (a->width / 2.0 - a->pan_x) / a->zoom;
+  double cy1 = (a->height / 2.0 - a->pan_y) / a->zoom;
+  g_assert_cmpfloat_with_epsilon(a->zoom, z0, 1e-9);
+  g_assert_cmpfloat_with_epsilon(cx1, cx0, 1.0);
+  g_assert_cmpfloat_with_epsilon(cy1, cy0, 1.0);
+
+  Shape *target = doc_find(a->doc, target_id);
+  g_assert_nonnull(target);
+  set_tool(a, "select");
+  g_hash_table_remove_all(a->selection);
+  double sx = (target->x + target->w / 2.0) * a->zoom + a->pan_x;
+  double sy = (target->y + target->h / 2.0) * a->zoom + a->pan_y;
+  GdkEventButton down = {.type = GDK_BUTTON_PRESS, .button = 1, .x = sx, .y = sy};
+  GdkEventButton up = {.type = GDK_BUTTON_RELEASE, .button = 1, .x = sx, .y = sy};
+  button_press(a->area, &down, a);
+  button_release(a->area, &up, a);
+  g_assert_true(g_hash_table_contains(a->selection, target_id));
+
+  /* Verify explicit preferences saved to settings.json. */
+  char *settings = NULL;
+  g_assert_true(g_file_get_contents(a->settings_path, &settings, NULL, NULL));
+  JsonNode *node = json_parse(settings, NULL);
+  JsonObject *so = json_node_get_object(node);
+  g_assert_true(jbool(so, "objects_panel_open", FALSE));
+  g_assert_true(jbool(so, "properties_panel_open", FALSE));
+  g_assert_cmpstr(jstr(so, "last_side_panel", ""), ==, "objects");
+  g_assert_cmpstr(jstr(so, "ui_theme", ""), ==, "dark");
+  json_node_free(node);
+  g_free(settings);
+
+  /* 3. Narrow (<740 px) and <360 px canvas rules collapse transiently without
+   * overwriting requested panel preferences, then restore on widen.
+   * Pump pending compositor events first so no stale resize clobbers tests. */
+  pump_gtk();
+  GtkAllocation narrow = {.width = 680, .height = 760};
+  window_size_allocate(a->window, &narrow, a);
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_false(ui_shell_properties_visible(a));
+  g_assert_true(gtk_widget_get_visible(ui_shell_overflow_button(a)));
+
+  GtkAllocation mid = {.width = 760, .height = 760};
+  window_size_allocate(a->window, &mid, a);
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_false(ui_shell_properties_visible(a));
+
+  settings = NULL;
+  g_assert_true(g_file_get_contents(a->settings_path, &settings, NULL, NULL));
+  node = json_parse(settings, NULL);
+  so = json_node_get_object(node);
+  g_assert_true(jbool(so, "objects_panel_open", FALSE));
+  g_assert_true(jbool(so, "properties_panel_open", FALSE));
+  json_node_free(node);
+  g_free(settings);
+
+  window_size_allocate(a->window, &wide, a);
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_true(ui_shell_properties_visible(a));
+  g_assert_false(gtk_widget_get_visible(ui_shell_overflow_button(a)));
+  (void)actual_win;
+
+  /* 4. Keyboard focus safety: Tab does not hide UI inside entries, buttons,
+   * or with modifiers; only plain Tab on canvas toggles Hide/Restore. */
+  ui_shell_set_objects(a, TRUE, TRUE, TRUE);
+  g_assert_true(GTK_IS_ENTRY(gtk_window_get_focus(GTK_WINDOW(a->window))));
+  GdkEventKey tab = {.keyval = GDK_KEY_Tab, .state = 0};
+  g_assert_false(key_press(a->window, &tab, a));
+  g_assert_false(ui_shell_interface_hidden(a));
+
+  gtk_widget_grab_focus(ui_shell_properties_button(a));
+  g_assert_false(key_press(a->window, &tab, a));
+  g_assert_false(ui_shell_interface_hidden(a));
+
+  gtk_widget_grab_focus(a->area);
+  GdkEventKey mod_tab = {.keyval = GDK_KEY_Tab, .state = GDK_SHIFT_MASK};
+  key_press(a->window, &mod_tab, a);
+  g_assert_false(ui_shell_interface_hidden(a));
+
+  g_assert_true(key_press(a->window, &tab, a));
+  pump_gtk();
+  g_assert_true(ui_shell_interface_hidden(a));
+  g_assert_false(gtk_widget_get_visible(a->title_label));
+  g_assert_false(gtk_widget_get_visible(a->toolbar));
+  g_assert_false(gtk_widget_get_visible(a->toolbar_toggle));
+  g_assert_false(ui_shell_objects_visible(a));
+  g_assert_false(ui_shell_properties_visible(a));
+  g_assert_true(gtk_widget_get_visible(ui_shell_restore_button(a)));
+
+  /* Escape restores interface before clearing selection. */
+  selection_add(a, target_id);
+  GdkEventKey esc = {.keyval = GDK_KEY_Escape, .state = 0};
+  g_assert_true(key_press(a->window, &esc, a));
+  pump_gtk();
+  g_assert_false(ui_shell_interface_hidden(a));
+  g_assert_true(g_hash_table_contains(a->selection, target_id));
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_true(ui_shell_properties_visible(a));
+  g_assert_true(key_press(a->window, &esc, a));
+  g_assert_cmpuint(g_hash_table_size(a->selection), ==, 0);
+
+  /* Clicking Show interface pill restores interface. */
+  gtk_widget_grab_focus(a->area);
+  g_assert_true(key_press(a->window, &tab, a));
+  g_assert_true(ui_shell_interface_hidden(a));
+  gtk_button_clicked(GTK_BUTTON(ui_shell_restore_button(a)));
+  g_assert_false(ui_shell_interface_hidden(a));
+
+  /* 5. Prototype Play hides shell chrome/panels and restores exact state on Exit. */
+  g_assert_true(prototype_play(a));
+  g_assert_true(a->playing);
+  g_assert_false(ui_shell_objects_visible(a));
+  g_assert_false(ui_shell_properties_visible(a));
+  g_assert_false(gtk_widget_get_visible(ui_shell_restore_button(a)));
+  g_assert_false(key_press(a->window, &tab, a));
+  prototype_exit(a);
+  pump_gtk();
+  g_assert_false(a->playing);
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_true(ui_shell_properties_visible(a));
+
+  /* 6. Save failure visibility badge in header & status bar. */
+  a->save_failed = TRUE;
+  app_refresh(a);
+  g_assert_cmpstr(
+      gtk_label_get_text(GTK_LABEL(ui_shell_save_badge(a))), ==, "SAVE FAILED");
+  g_assert_true(gtk_style_context_has_class(
+      gtk_widget_get_style_context(ui_shell_save_badge(a)), "error"));
+  a->save_failed = FALSE;
+  app_refresh(a);
+
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  ui_shell_set_properties(a, FALSE, TRUE);
 }
 
 static gboolean set_visual(gpointer data) {
@@ -1241,18 +1427,18 @@ static gboolean run_scenario(gpointer unused) {
     g_hash_table_remove_all(a->selection);
     selection_add(a, rect_id);
     app_refresh(a);
-    g_assert_true(gtk_widget_get_visible(a->appearance));
+    g_assert_false(ui_shell_properties_visible(a));
+    g_assert_false(ui_inspector_is_built(a));
+    g_assert_null(a->appearance);
+    g_assert_true(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
     g_print("Export dialog\n");
     g_timeout_add(120, close_export, NULL);
     export_dialog(a);
-    GList *toolbar_children =
-        gtk_container_get_children(GTK_CONTAINER(a->toolbar));
-    GtkWidget *menu = toolbar_children->data;
+    GtkWidget *menu = ui_shell_app_menu_button(a);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu), TRUE);
     g_assert_true(gtk_widget_get_visible(
         GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)))));
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu), FALSE);
-    g_list_free(toolbar_children);
     app_fit(a);
   } else if (scenario == 1) {
     int width = gtk_widget_get_allocated_width(a->window),
@@ -1305,6 +1491,7 @@ static gboolean run_scenario(gpointer unused) {
     svg_clipboard_interactions(a);
     frame_native_interactions(a);
     prototype_native_interactions(a);
+    cp1_shell_interactions(a, rect_id);
     char *st = json_string(app_state(a), FALSE);
     g_assert_nonnull(strstr(st, "Question"));
     g_free(st);

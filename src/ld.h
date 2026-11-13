@@ -113,6 +113,10 @@ typedef struct SaveJob SaveJob;
 #define LD_OBJECT_NAVIGATOR 1
 typedef struct Navigator Navigator;
 typedef struct Prototype Prototype;
+typedef struct UiShell UiShell;
+typedef struct UiInspector UiInspector;
+typedef struct UiStart UiStart;
+typedef struct UiTheme UiTheme;
 typedef struct {
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
       *popover, *html_status;
@@ -141,6 +145,10 @@ typedef struct {
   SceneCache *scene;
   Navigator *navigator;
   Prototype *prototype;
+  UiShell *shell;
+  UiInspector *inspector;
+  UiStart *start;
+  UiTheme *theme;
   gboolean playing, prototype_editing;
   SaveJob *saving;
   gboolean save_pending;

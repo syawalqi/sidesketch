@@ -123,8 +123,7 @@ void app_fit(App *a) {
   doc_bounds(a->doc, &x, &y, &w, &h);
   int width = a->width > 0 ? a->width : 640;
   int height = a->height > 0 ? a->height : 400;
-  double left = MIN(a->appearance && gtk_widget_get_visible(a->appearance) ? 280 : 50,
-                    width * .35);
+  double left = MIN(50, width * .35);
   double top = MIN(100, height * .2);
   double available_w = MAX(1, width - left - MIN(80, width * .1));
   double available_h = MAX(1, height - top - MIN(80, height * .15));
