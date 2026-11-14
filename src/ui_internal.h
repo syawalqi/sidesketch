@@ -9,13 +9,11 @@ typedef struct {
   void (*trigger_action)(App *a, const char *name);
   void (*set_tool)(App *a, const char *tool);
   void (*save_settings)(App *a);
-  GtkWidget *(*build_inspector_body)(App *a);
   GtkWidget *(*build_menu_popover)(App *a, GtkWidget *anchor);
   GtkWidget *(*build_settings_popover)(App *a, GtkWidget *anchor);
   void (*build_chrome)(App *a);
   void (*zoom_step)(App *a, int delta);
   void (*responsive_legacy)(App *a, GtkAllocation *alloc);
-  void (*sync_inspector)(App *a);
 } UiHooks;
 
 typedef enum {
@@ -38,7 +36,7 @@ void ui_start_set_pref(App *a, gboolean show_start_screen);
 void ui_start_set_recent_paths(App *a, GPtrArray *paths);
 const GPtrArray *ui_start_recent_paths(App *a);
 
-/* Lazy Properties right-drawer host (full inspector editing in CP3). */
+/* Lazy Properties right-drawer inspector. */
 GtkWidget *ui_inspector_create(App *a, const UiHooks *hooks);
 void ui_inspector_free(App *a);
 GtkWidget *ui_inspector_panel(App *a);
@@ -46,6 +44,11 @@ gboolean ui_inspector_is_built(App *a);
 void ui_inspector_set_visible(App *a, gboolean visible, int drawer_width);
 void ui_inspector_refresh(App *a);
 void ui_inspector_set_sensitive(App *a, gboolean enabled);
+gboolean ui_inspector_owns_widget(App *a, GtkWidget *w);
+gboolean ui_inspector_commit_focused(App *a);
+gboolean ui_inspector_revert_focused(App *a);
+void ui_inspector_cancel_pending(App *a, const char *status_msg);
+const char *ui_inspector_error_text(App *a);
 
 /* Editor shell and visibility state controller. */
 void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
@@ -87,6 +90,7 @@ gboolean navigator_has_pending_update(App *a);
 gboolean navigator_is_screens_tab(App *a);
 GtkWidget *frame_ui_build_menu_box(App *a, GtkWidget *popover);
 void prototype_set_start(App *a);
+void prototype_edit_interaction(App *a);
 
 /* Widget accessors for focus, integration, and tests. */
 GtkWidget *ui_shell_app_menu_button(App *a);

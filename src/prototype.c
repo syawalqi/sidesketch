@@ -504,6 +504,11 @@ static void edit_interaction(App *a) {
   g_free(id);
   gtk_widget_destroy(d);
 }
+void prototype_edit_interaction(App *a) {
+  if (!a || a->playing || a->dragging || g_hash_table_size(a->locked))
+    return;
+  edit_interaction(a);
+}
 void prototype_set_start(App *a) {
   if (!a || a->playing || a->dragging || g_hash_table_size(a->locked))
     return;

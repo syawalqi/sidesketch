@@ -16,7 +16,7 @@ static const char *css =
     "window,dialog{background:#191e26;color:#edf2f8;} "
     "headerbar{background:#202630;border:0;box-shadow:none;min-height:32px;}"
     "headerbar label{color:#edf2f8;} "
-    ".toolbar,.appearance{background:#252c37;border:1px solid "
+    ".toolbar{background:#252c37;border:1px solid "
     "#3a4452;border-radius:12px;padding:8px;}"
     "button{color:#b0bdcd;background:#29323e;border:1px solid "
     "transparent;border-radius:7px;box-shadow:none;text-shadow:none;padding:"
@@ -28,7 +28,6 @@ static const char *css =
     "6px;min-width:45px;} .tool label{font-size:11px;}"
     ".compact .tool{min-width:26px;padding:4px;} .compact button{padding:5px "
     "7px;}"
-    ".appearance{padding:16px;} .appearance label{color:#a2afbf;} "
     ".heading{font-size:16px;font-weight:bold;color:#edf2f8;}"
     ".status{background:#202630;padding:5px 12px;border-top:1px solid "
     "#3a4452;} .status label{font-size:11px;color:#a2afbf;}"
@@ -485,7 +484,6 @@ static void commit(App *a, JsonArray *cmds) {
     report_error(a, e);
   json_array_unref(cmds);
 }
-static void style_sync(App *a);
 static gboolean presence_expired(gpointer data);
 static HtmlPage *selected_html(App *a) {
   HtmlPage *page = NULL;
@@ -536,7 +534,6 @@ void app_refresh(App *a) {
   while (g_hash_table_iter_next(&it, &id, NULL))
     if (!doc_find(a->doc, id))
       g_hash_table_iter_remove(&it);
-  style_sync(a);
   navigator_refresh(a);
   ui_shell_refresh(a);
   gtk_widget_queue_draw(a->area);
@@ -1465,6 +1462,20 @@ static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
     return TRUE;
   }
   if (focus && (GTK_IS_ENTRY(focus) || GTK_IS_TEXT_VIEW(focus))) {
+    if (ui_inspector_owns_widget(a, focus)) {
+      if (ctrl && key == GDK_KEY_s) {
+        if (!ui_inspector_commit_focused(a))
+          return TRUE;
+        action(a, shift ? "saveas" : "save");
+        return TRUE;
+      }
+      if (key == GDK_KEY_Escape && !ctrl && !shift &&
+          !(mods & GDK_MOD1_MASK)) {
+        ui_inspector_revert_focused(a);
+        return TRUE;
+      }
+      return FALSE;
+    }
     if (key == GDK_KEY_Escape && navigator_visible(a)) {
       ui_shell_set_objects(a, FALSE, TRUE, FALSE);
       return TRUE;
@@ -2019,6 +2030,7 @@ static gboolean switch_doc(App *a, Doc *next) {
                     "before switching.");
     return FALSE;
   }
+  ui_inspector_cancel_pending(a, "Pending property edit cancelled (document changed)");
   end_gesture(a);
   app_navigation_stop(a);
   scene_cache_free(a->scene);
@@ -2605,161 +2617,6 @@ static GtkWidget *button(App *a, const char *label, const char *act,
   g_signal_connect(b, "clicked", G_CALLBACK(clicked), a);
   return b;
 }
-static void style_apply(App *a, const char *key, const char *value,
-                        double number, gboolean boolean) {
-  if (a->syncing)
-    return;
-  JsonArray *cmds = commands_new();
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
-    JsonNode *n = json_object_node(), *ch = json_object_node();
-    JsonObject *o = json_node_get_object(n), *co = json_node_get_object(ch);
-    json_object_set_string_member(o, "op", "update");
-    json_object_set_string_member(o, "id", id);
-    if (value)
-      json_object_set_string_member(co, key, value);
-    else if (!strcmp(key, "width"))
-      json_object_set_double_member(co, key, number);
-    else
-      json_object_set_boolean_member(co, key, boolean);
-    json_object_set_member(o, "changes", ch);
-    commands_add(cmds, n);
-  }
-  if (json_array_get_length(cmds))
-    commit(a, cmds);
-  else
-    json_array_unref(cmds);
-}
-static void color_clicked(GtkButton *b, gpointer data) {
-  App *a = data;
-  const char *c = g_object_get_data(G_OBJECT(b), "color");
-  g_free(a->stroke);
-  a->stroke = g_strdup(c);
-  style_apply(a, "stroke", c, 0, FALSE);
-}
-static void fill_clicked(GtkButton *b, gpointer data) {
-  App *a = data;
-  gboolean tinted = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "tinted"));
-  g_free(a->fill);
-  a->fill = g_strdup(tinted ? a->stroke : "none");
-  style_apply(a, "fill", a->fill, 0, FALSE);
-}
-static void width_clicked(GtkButton *b, gpointer data) {
-  App *a = data;
-  a->line_width = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "width"));
-  style_apply(a, "width", NULL, a->line_width, FALSE);
-}
-static void dashed_clicked(GtkButton *b, gpointer data) {
-  App *a = data;
-  a->dashed = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "dashed"));
-  style_apply(a, "dashed", NULL, 0, a->dashed);
-}
-static void style_sync(App *a) {
-  Shape *s = selected_one(a);
-  if (!s || !a->appearance)
-    return;
-  a->syncing = TRUE;
-  g_free(a->stroke);
-  a->stroke = g_strdup(s->stroke);
-  g_free(a->fill);
-  a->fill = g_strdup(s->fill);
-  a->line_width = s->width;
-  a->dashed = s->dashed;
-  GList *children = gtk_container_get_children(GTK_CONTAINER(a->appearance));
-  for (GList *l = children; l; l = l->next) {
-    if (GTK_IS_BOX(l->data)) {
-      GList *buttons = gtk_container_get_children(GTK_CONTAINER(l->data));
-      for (GList *k = buttons; k; k = k->next) {
-        GtkWidget *b = k->data;
-        const char *color = g_object_get_data(G_OBJECT(b), "color");
-        gboolean active = color ? !strcmp(color, s->stroke) : FALSE;
-        if (g_object_get_data(G_OBJECT(b), "isfill"))
-          active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "tinted"))
-                       ? strcmp(s->fill, "none") != 0
-                       : !strcmp(s->fill, "none");
-        if (g_object_get_data(G_OBJECT(b), "width"))
-          active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "width")) ==
-                   s->width;
-        if (g_object_get_data(G_OBJECT(b), "isdash"))
-          active = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "dashed")) ==
-                   s->dashed;
-        GtkStyleContext *ctx = gtk_widget_get_style_context(b);
-        if (active)
-          gtk_style_context_add_class(ctx, "active");
-        else
-          gtk_style_context_remove_class(ctx, "active");
-      }
-      g_list_free(buttons);
-    }
-  }
-  g_list_free(children);
-  a->syncing = FALSE;
-}
-static GtkWidget *appearance(App *a) {
-  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-  gtk_widget_set_size_request(box, 218, -1);
-  gtk_style_context_add_class(gtk_widget_get_style_context(box), "appearance");
-  box_add(box, label_new("Appearance", "heading"), FALSE);
-  box_add(box, label_new("Outline color", NULL), FALSE);
-  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-  for (int i = 0; i < 5; i++) {
-    GtkWidget *b = gtk_button_new();
-    GtkWidget *dot = gtk_label_new("●");
-    char *markup = g_strdup_printf(
-        "<span foreground='%s' size='19000'>●</span>", palette[i]);
-    gtk_label_set_markup(GTK_LABEL(dot), markup);
-    g_free(markup);
-    gtk_container_add(GTK_CONTAINER(b), dot);
-    gtk_widget_set_tooltip_text(b, palette[i]);
-    g_object_set_data(G_OBJECT(b), "color", (gpointer)palette[i]);
-    g_signal_connect(b, "clicked", G_CALLBACK(color_clicked), a);
-    box_add(row, b, TRUE);
-  }
-  box_add(box, row, FALSE);
-  box_add(box, label_new("Fill", NULL), FALSE);
-  row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-  for (int i = 0; i < 2; i++) {
-    GtkWidget *b = gtk_button_new_with_label(i ? "Tinted" : "None");
-    g_object_set_data(G_OBJECT(b), "isfill", GINT_TO_POINTER(1));
-    g_object_set_data(G_OBJECT(b), "tinted", GINT_TO_POINTER(i));
-    g_signal_connect(b, "clicked", G_CALLBACK(fill_clicked), a);
-    box_add(row, b, TRUE);
-  }
-  box_add(box, row, FALSE);
-  box_add(box, label_new("Line thickness", NULL), FALSE);
-  row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-  for (int i = 1; i <= 4; i *= 2) {
-    char *s = g_strdup_printf("%d px", i);
-    GtkWidget *b = gtk_button_new_with_label(s);
-    g_free(s);
-    g_object_set_data(G_OBJECT(b), "width", GINT_TO_POINTER(i));
-    g_signal_connect(b, "clicked", G_CALLBACK(width_clicked), a);
-    box_add(row, b, TRUE);
-  }
-  box_add(box, row, FALSE);
-  box_add(box, label_new("Line style", NULL), FALSE);
-  row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-  for (int i = 0; i < 2; i++) {
-    GtkWidget *b = gtk_button_new_with_label(i ? "Dashed" : "Solid");
-    g_object_set_data(G_OBJECT(b), "isdash", GINT_TO_POINTER(1));
-    g_object_set_data(G_OBJECT(b), "dashed", GINT_TO_POINTER(i));
-    g_signal_connect(b, "clicked", G_CALLBACK(dashed_clicked), a);
-    box_add(row, b, TRUE);
-  }
-  box_add(box, row, FALSE);
-  box_add(box,
-          button(a, "Text and fill…", "typography",
-                 "Typography, label color, padding, and opacity"),
-          FALSE);
-  box_add(box,
-          button(a, "Shape and paint…", "visual",
-                 "Corner radius, gradients, opacity, and icon colors"),
-          FALSE);
-  box_add(box, label_new("Changes apply to selected shapes.", "muted"), FALSE);
-  return box;
-}
 static void grid_changed(GtkToggleButton *b, gpointer data) {
   App *a = data;
   a->grid = gtk_toggle_button_get_active(b);
@@ -2896,6 +2753,7 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
 }
 static gboolean closing(GtkWidget *w, GdkEvent *event, gpointer data) {
   App *a = data;
+  ui_inspector_cancel_pending(a, NULL);
   if (a->dragging)
     end_gesture(a);
   if (!app_save(a)) {
@@ -3155,13 +3013,11 @@ static int app_run_full(int argc, char **argv, const char *path,
       .trigger_action = hook_trigger_action,
       .set_tool = hook_set_tool,
       .save_settings = save_settings,
-      .build_inspector_body = appearance,
       .build_menu_popover = menu_popover,
       .build_settings_popover = settings_popover,
       .build_chrome = chrome_controls,
       .zoom_step = hook_zoom_step,
       .responsive_legacy = responsive_legacy,
-      .sync_inspector = style_sync,
   };
   GtkWidget *workspace = NULL, *overlay = NULL;
   ui_shell_create(&a, &hooks, &workspace, &overlay);
@@ -3250,6 +3106,7 @@ finish:
   scene_cache_free(a.scene);
   a.bridge = NULL;
   navigator_free(&a);
+  ui_inspector_cancel_pending(&a, NULL);
   ui_shell_free(&a);
   g_free(pref_last_side);
   gtk_widget_destroy(a.window);

@@ -603,8 +603,6 @@ static void check_toolbar(App *a) {
   gtk_widget_get_allocation(a->area, &allocation);
   a->compact = -1;
   responsive(a->area, &allocation, a);
-  if (a->appearance)
-    gtk_widget_hide(a->appearance);
 }
 
 static void pump_gtk(void) {
@@ -635,22 +633,25 @@ static GtkWidget *find_named_widget(GtkWidget *root, const char *name) {
   return found;
 }
 
-static int count_active_style_buttons(GtkWidget *appearance) {
-  if (!appearance)
+static int count_active_style_buttons(GtkWidget *panel) {
+  if (!panel)
     return 0;
   int active = 0;
-  GList *rows = gtk_container_get_children(GTK_CONTAINER(appearance));
-  for (GList *l = rows; l; l = l->next) {
-    if (!GTK_IS_BOX(l->data))
-      continue;
-    GList *btns = gtk_container_get_children(GTK_CONTAINER(l->data));
-    for (GList *k = btns; k; k = k->next)
-      if (gtk_style_context_has_class(gtk_widget_get_style_context(k->data),
-                                      "active"))
-        active++;
-    g_list_free(btns);
+  GQueue q = G_QUEUE_INIT;
+  g_queue_push_tail(&q, panel);
+  while (!g_queue_is_empty(&q)) {
+    GtkWidget *w = g_queue_pop_head(&q);
+    if (GTK_IS_BUTTON(w) &&
+        gtk_style_context_has_class(gtk_widget_get_style_context(w), "active"))
+      active++;
+    if (GTK_IS_CONTAINER(w)) {
+      GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+      for (GList *l = children; l; l = l->next)
+        g_queue_push_tail(&q, l->data);
+      g_list_free(children);
+    }
   }
-  g_list_free(rows);
+  g_queue_clear(&q);
   return active;
 }
 
@@ -699,9 +700,9 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   pump_gtk();
   g_assert_true(ui_shell_properties_visible(a));
   g_assert_true(ui_inspector_is_built(a));
-  g_assert_nonnull(a->appearance);
-  g_assert_true(gtk_widget_get_visible(a->appearance));
-  g_assert_cmpint(count_active_style_buttons(a->appearance), ==, 4);
+  g_assert_nonnull(ui_inspector_panel(a));
+  g_assert_true(gtk_widget_get_visible(ui_inspector_panel(a)));
+  g_assert_cmpint(count_active_style_buttons(ui_inspector_panel(a)), >=, 4);
   g_assert_false(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
 
   /* 2. Camera center invariance & pointer hit accuracy when opening Objects via F2. */
@@ -1554,6 +1555,350 @@ static void check_navigation(App *a) {
   wait_navigation(a);
   doc_free(wide);
 }
+static GtkWidget *insp_entry(App *a, const char *name) {
+  GtkWidget *w = find_named_widget(ui_inspector_panel(a), name);
+  g_assert_nonnull(w);
+  return w;
+}
+static void cp3_properties_inspector(App *a) {
+  g_print("CP3 Properties inspector tests\n");
+  Doc *cp3 = doc_new("CP3 Properties");
+  cp3->path = g_build_filename(g_get_user_data_dir(), "cp3-props.ldv.json", NULL);
+  g_assert_true(switch_doc(a, cp3));
+  GtkAllocation wide = {.width = 1320, .height = 840};
+  window_size_allocate(a->window, &wide, a);
+  pump_gtk();
+
+  /* Repeated open/close builds lazily and leaves no stale locks or errors. */
+  ui_shell_set_properties(a, FALSE, TRUE);
+  pump_gtk();
+  g_assert_false(ui_shell_properties_visible(a));
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  pump_gtk();
+
+  /* No-selection canvas state: Grid and Snap toggles work without dirtying doc. */
+  g_hash_table_remove_all(a->selection);
+  app_refresh(a);
+  ui_shell_set_properties(a, TRUE, TRUE);
+  pump_gtk();
+  g_assert_true(ui_shell_properties_visible(a));
+  g_assert_true(ui_inspector_is_built(a));
+  gboolean orig_grid = a->grid, orig_snap = a->snap;
+  gboolean orig_dirty = a->doc->dirty;
+  guint64 orig_rev = a->doc->rev;
+  GtkWidget *grid_chk =
+      find_accessible(ui_inspector_panel(a), "Property show grid");
+  GtkWidget *snap_chk =
+      find_accessible(ui_inspector_panel(a), "Property snap grid");
+  g_assert_nonnull(grid_chk);
+  g_assert_nonnull(snap_chk);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(grid_chk), !orig_grid);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(snap_chk), !orig_snap);
+  pump_gtk();
+  g_assert_cmpint(a->grid, ==, !orig_grid);
+  g_assert_cmpint(a->snap, ==, !orig_snap);
+  g_assert_cmpuint(a->doc->rev, ==, orig_rev);
+  g_assert_cmpint(a->doc->dirty, ==, orig_dirty);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(grid_chk), orig_grid);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(snap_chk), orig_snap);
+  pump_gtk();
+
+  /* Create controlled fixtures covering frame+child, connector, pen, and multi-select. */
+  GError *e = NULL;
+  JsonNode *reply = agent(
+      a,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"cp3-frame\",\"type\":\"frame\","
+      "\"label\":\"Login Frame\",\"x\":1800,\"y\":1200,\"w\":390,\"h\":844}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"cp3-child\",\"type\":\"rounded\","
+      "\"screen\":\"cp3-frame\",\"label\":\"CTA\",\"x\":1840,\"y\":1280,\"w\":160,\"h\":48,"
+      "\"stroke\":\"#83baff\",\"fill\":\"#1e293b\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"cp3-other\",\"type\":\"ellipse\","
+      "\"label\":\"Badge\",\"x\":2060,\"y\":1280,\"w\":80,\"h\":80,"
+      "\"stroke\":\"#79e3bd\",\"fill\":\"#0f172a\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"cp3-conn\",\"type\":\"arrow\","
+      "\"from\":\"cp3-child\",\"to\":\"cp3-other\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"cp3-pen\",\"type\":\"pen\","
+      "\"points\":[[1900,1500],[1940,1520],[1980,1510]]}}]",
+      &e);
+  g_assert_no_error(e);
+  g_assert_nonnull(reply);
+  json_node_free(reply);
+
+  Shape *ch = doc_find(a->doc, "cp3-child");
+  g_assert_nonnull(ch);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-child");
+  app_refresh(a);
+  pump_gtk();
+
+  /* Single selection: Enter commit + Undo/Redo on X, Radius, Fill opacity, Label. */
+  GtkWidget *ex = insp_entry(a, "prop-x");
+  GtkWidget *er = insp_entry(a, "prop-radius");
+  GtkWidget *eo = insp_entry(a, "prop-opacity");
+  GtkWidget *el = insp_entry(a, "prop-label");
+  g_assert_true(gtk_widget_get_sensitive(ex));
+  g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(el)), ==, "CTA");
+
+  gtk_widget_grab_focus(ex);
+  gtk_entry_set_text(GTK_ENTRY(ex), "1860");
+  g_signal_emit_by_name(ex, "activate");
+  pump_gtk();
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->x, 1860.0,
+                                 1e-6);
+  g_assert_cmpstr(ui_inspector_error_text(a), ==, "");
+
+  /* Undo and redo restore and re-apply. */
+  guint64 rev_after_x = a->doc->rev;
+  g_assert_true(doc_undo(a->doc, FALSE, &e));
+  app_changed(a, "human");
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->x, 1840.0,
+                                 1e-6);
+  g_assert_true(doc_undo(a->doc, TRUE, &e));
+  app_changed(a, "human");
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->x, 1860.0,
+                                 1e-6);
+
+  /* No-op Enter (same numeric value "1860.0") emits zero rev/undo churn. */
+  guint undo_before_noop = a->doc->undo.length;
+  rev_after_x = a->doc->rev;
+  gtk_widget_grab_focus(ex);
+  gtk_entry_set_text(GTK_ENTRY(ex), "1860.0");
+  g_signal_emit_by_name(ex, "activate");
+  pump_gtk();
+  g_assert_cmpuint(a->doc->rev, ==, rev_after_x);
+  g_assert_cmpuint(a->doc->undo.length, ==, undo_before_noop);
+
+  /* Blur (focus-out) commits dirty Radius and Opacity. */
+  gtk_widget_grab_focus(er);
+  gtk_entry_set_text(GTK_ENTRY(er), "20");
+  gtk_widget_grab_focus(eo);
+  pump_gtk();
+  g_assert_cmpfloat_with_epsilon(
+      visual_radius(doc_find(a->doc, "cp3-child")->visual, 0), 20.0, 1e-6);
+
+  gtk_entry_set_text(GTK_ENTRY(eo), "65");
+  gtk_widget_grab_focus(el);
+  pump_gtk();
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->fill_opacity,
+                                 0.65, 1e-4);
+
+  /* Escape reverts focused dirty entry without revising the document. */
+  guint64 rev_before_esc = a->doc->rev;
+  gtk_widget_grab_focus(el);
+  gtk_entry_set_text(GTK_ENTRY(el), "Abandoned Label");
+  GdkEventKey esc = {.keyval = GDK_KEY_Escape, .state = 0};
+  g_assert_true(key_press(a->window, &esc, a));
+  pump_gtk();
+  g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(el)), ==, "CTA");
+  g_assert_cmpstr(doc_find(a->doc, "cp3-child")->label, ==, "CTA");
+  g_assert_cmpuint(a->doc->rev, ==, rev_before_esc);
+
+  /* Invalid input keeps focus, shows inline error, blocks Ctrl+S save; Ctrl+S
+   * with valid dirty edit commits first AND saves. */
+  GtkWidget *ew = insp_entry(a, "prop-w");
+  char *saved_path = a->doc->path;
+  char *cp3_tmp =
+      g_build_filename(g_get_tmp_dir(), "sidesketch-cp3-insp.ldv.json", NULL);
+  a->doc->path = cp3_tmp;
+  double orig_w = doc_find(a->doc, "cp3-child")->w;
+  guint64 rev_before_bad = a->doc->rev;
+  gtk_widget_grab_focus(ew);
+  gtk_entry_set_text(GTK_ENTRY(ew), "-25");
+  g_signal_emit_by_name(ew, "activate");
+  pump_gtk();
+  g_assert_cmpstr(ui_inspector_error_text(a), !=, "");
+  g_assert_true(gtk_window_get_focus(GTK_WINDOW(a->window)) == ew);
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->w, orig_w, 1e-6);
+  g_assert_cmpuint(a->doc->rev, ==, rev_before_bad);
+
+  GdkEventKey ctrl_s = {.keyval = GDK_KEY_s, .state = GDK_CONTROL_MASK};
+  g_assert_true(key_press(a->window, &ctrl_s, a));
+  pump_gtk();
+  g_assert_true(gtk_window_get_focus(GTK_WINDOW(a->window)) == ew);
+  g_assert_cmpuint(a->doc->rev, ==, rev_before_bad);
+
+  gtk_entry_set_text(GTK_ENTRY(ew), "210");
+  g_assert_true(key_press(a->window, &ctrl_s, a));
+  pump_gtk();
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->w, 210.0, 1e-6);
+  g_assert_false(a->doc->dirty);
+  g_unlink(cp3_tmp);
+  g_free(cp3_tmp);
+  a->doc->path = saved_path;
+
+  /* Frame move preserves child relative offset; frame resize does not scale children. */
+  Shape *fr = doc_find(a->doc, "cp3-frame");
+  g_assert_nonnull(fr);
+  ch = doc_find(a->doc, "cp3-child");
+  double child_dx_before = ch->x - fr->x;
+  double child_w_before = ch->w;
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-frame");
+  app_refresh(a);
+  pump_gtk();
+  ex = insp_entry(a, "prop-x");
+  ew = insp_entry(a, "prop-w");
+  gtk_widget_grab_focus(ex);
+  gtk_entry_set_text(GTK_ENTRY(ex), "1850");
+  g_signal_emit_by_name(ex, "activate");
+  pump_gtk();
+  fr = doc_find(a->doc, "cp3-frame");
+  ch = doc_find(a->doc, "cp3-child");
+  g_assert_cmpfloat_with_epsilon(fr->x, 1850.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(ch->x - fr->x, child_dx_before, 1e-6);
+
+  gtk_widget_grab_focus(ew);
+  gtk_entry_set_text(GTK_ENTRY(ew), "430");
+  g_signal_emit_by_name(ew, "activate");
+  pump_gtk();
+  fr = doc_find(a->doc, "cp3-frame");
+  ch = doc_find(a->doc, "cp3-child");
+  g_assert_cmpfloat_with_epsilon(fr->w, 430.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(ch->w, child_w_before, 1e-6);
+
+  /* Read-only geometry for pen & arrow + connector routing buttons. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-pen");
+  app_refresh(a);
+  pump_gtk();
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-x")));
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-w")));
+
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-conn");
+  app_refresh(a);
+  pump_gtk();
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-x")));
+  GtkWidget *elbow_btn =
+      find_accessible(ui_inspector_panel(a), "Elbow routing");
+  g_assert_nonnull(elbow_btn);
+  gtk_button_clicked(GTK_BUTTON(elbow_btn));
+  pump_gtk();
+  g_assert_true(doc_find(a->doc, "cp3-conn")->elbow);
+
+  /* Mixed multi-selection disables X/Y/W/H, keeps blanks, updates only edited Stroke. */
+  ch = doc_find(a->doc, "cp3-child");
+  Shape *other = doc_find(a->doc, "cp3-other");
+  char *orig_child_fill = g_strdup(ch->fill);
+  char *orig_other_fill = g_strdup(other->fill);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-child");
+  selection_add(a, "cp3-other");
+  app_refresh(a);
+  pump_gtk();
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-x")));
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-y")));
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-w")));
+  g_assert_false(gtk_widget_get_sensitive(insp_entry(a, "prop-h")));
+  GtkWidget *efill = insp_entry(a, "prop-fill");
+  GtkWidget *estroke = insp_entry(a, "prop-stroke");
+  g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(efill)), ==, "");
+  g_assert_cmpstr(gtk_entry_get_placeholder_text(GTK_ENTRY(efill)), ==, "Mixed");
+  gtk_widget_grab_focus(estroke);
+  gtk_entry_set_text(GTK_ENTRY(estroke), "#b5a4ff");
+  g_signal_emit_by_name(estroke, "activate");
+  pump_gtk();
+  ch = doc_find(a->doc, "cp3-child");
+  other = doc_find(a->doc, "cp3-other");
+  g_assert_cmpstr(ch->stroke, ==, "#b5a4ff");
+  g_assert_cmpstr(other->stroke, ==, "#b5a4ff");
+  g_assert_cmpstr(ch->fill, ==, orig_child_fill);
+  g_assert_cmpstr(other->fill, ==, orig_other_fill);
+  g_free(orig_child_fill);
+  g_free(orig_other_fill);
+
+  /* Expected-revision live-agent conflict reloads without clobbering agent edit. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-child");
+  app_refresh(a);
+  pump_gtk();
+  el = insp_entry(a, "prop-label");
+  gtk_widget_grab_focus(el);
+  gtk_entry_set_text(GTK_ENTRY(el), "Stale Human Edit");
+  char *ag_cmd = g_strdup_printf(
+      "[{\"op\":\"update\",\"id\":\"cp3-child\",\"expected_revision\":%"
+      G_GUINT64_FORMAT ",\"changes\":{\"label\":\"Agent Live\"}}]",
+      doc_find(a->doc, "cp3-child")->rev);
+  JsonNode *ag_up = agent(a, ag_cmd, &e);
+  g_free(ag_cmd);
+  g_assert_no_error(e);
+  json_node_free(ag_up);
+  g_signal_emit_by_name(el, "activate");
+  pump_gtk();
+  g_assert_cmpstr(doc_find(a->doc, "cp3-child")->label, ==, "Agent Live");
+  g_assert_nonnull(strstr(ui_inspector_error_text(a), "Conflict: modified externally"));
+
+  /* Selection switch while dirty cancels pending edit cleanly. */
+  gtk_widget_grab_focus(el);
+  gtk_entry_set_text(GTK_ENTRY(el), "Abandoned On Switch");
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-other");
+  app_refresh(a);
+  pump_gtk();
+  g_assert_cmpstr(doc_find(a->doc, "cp3-child")->label, ==, "Agent Live");
+  g_assert_cmpstr(doc_find(a->doc, "cp3-other")->label, ==, "Badge");
+  g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(el)), ==, "Badge");
+
+  /* Modal, gesture, and Play gates disable inspector editing. */
+  a->dragging = TRUE;
+  app_refresh(a);
+  g_assert_false(gtk_widget_is_sensitive(insp_entry(a, "prop-x")));
+  a->dragging = FALSE;
+  a->playing = TRUE;
+  app_refresh(a);
+  g_assert_false(gtk_widget_is_sensitive(insp_entry(a, "prop-x")));
+  a->playing = FALSE;
+  g_hash_table_add(a->locked, g_strdup("cp3-lock"));
+  app_refresh(a);
+  g_assert_false(gtk_widget_is_sensitive(insp_entry(a, "prop-x")));
+  g_hash_table_remove(a->locked, "cp3-lock");
+  app_refresh(a);
+  g_assert_true(gtk_widget_is_sensitive(insp_entry(a, "prop-stroke")));
+
+  /* Preserved modal dialogs (Shape and paint / Text and fill) reachable from inspector. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp3-child");
+  app_refresh(a);
+  pump_gtk();
+  GtkWidget *paint_btn =
+      find_accessible(ui_inspector_panel(a), "Shape and paint");
+  g_assert_nonnull(paint_btn);
+  g_timeout_add(50, set_visual, a);
+  gtk_button_clicked(GTK_BUTTON(paint_btn));
+  pump_gtk();
+  g_assert_true(visual_has_gradient(doc_find(a->doc, "cp3-child")->visual));
+  GtkWidget *typo_btn =
+      find_accessible(ui_inspector_panel(a), "Text and fill");
+  g_assert_nonnull(typo_btn);
+  g_timeout_add(50, set_typography, a);
+  gtk_button_clicked(GTK_BUTTON(typo_btn));
+  pump_gtk();
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "cp3-child")->font_size, 18.0,
+                                 1e-6);
+
+  /* Switching documents while an inspector field is dirty cancels cleanly. */
+  el = insp_entry(a, "prop-label");
+  gtk_widget_grab_focus(el);
+  gtk_entry_set_text(GTK_ENTRY(el), "Abandoned On Doc Switch");
+  Doc *cp3_next = doc_new("CP3 Next Doc");
+  cp3_next->path =
+      g_build_filename(g_get_user_data_dir(), "cp3-next.ldv.json", NULL);
+  g_assert_true(switch_doc(a, cp3_next));
+  pump_gtk();
+  g_assert_cmpstr(ui_inspector_error_text(a), ==, "");
+  g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(insp_entry(a, "prop-label"))),
+                  ==, "");
+
+  for (int i = 0; i < 3; i++) {
+    ui_shell_set_properties(a, FALSE, TRUE);
+    pump_gtk();
+    ui_shell_set_properties(a, TRUE, TRUE);
+    pump_gtk();
+  }
+  ui_shell_set_properties(a, FALSE, TRUE);
+  pump_gtk();
+  g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   /* Sanitized startup may reach the timer before the first canvas draw. */
@@ -1779,7 +2124,6 @@ static gboolean run_scenario(gpointer unused) {
     app_refresh(a);
     g_assert_false(ui_shell_properties_visible(a));
     g_assert_false(ui_inspector_is_built(a));
-    g_assert_null(a->appearance);
     g_assert_true(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
     g_print("Export dialog\n");
     g_timeout_add(120, close_export, NULL);
@@ -1848,6 +2192,7 @@ static gboolean run_scenario(gpointer unused) {
     g_free(rect_id);
     g_free(ellipse_id);
     cp2_objects_screens(a);
+    cp3_properties_inspector(a);
     GtkWidget *close = find_accessible(a->title_label, "Close");
     g_assert_nonnull(close);
     gtk_button_clicked(GTK_BUTTON(close));
