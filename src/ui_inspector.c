@@ -133,7 +133,7 @@ static gboolean shape_has_fill_opacity(const Shape *s) {
 }
 
 static gboolean shape_has_typography(const Shape *s) {
-  return s && !shape_is_pen_or_vec(s) && !shape_is_frame(s);
+  return s && !shape_is_frame(s);
 }
 
 static const char *pretty_type(const char *t) {

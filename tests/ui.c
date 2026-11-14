@@ -316,7 +316,7 @@ static GtkWidget *find_accessible(GtkWidget *w, const char *name) {
   return NULL;
 }
 static gboolean close_export(gpointer data) {
-  static int step;
+  static int step, resize_wait;
   GList *windows = gtk_window_list_toplevels();
   for (GList *l = windows; l; l = l->next)
     if (GTK_IS_DIALOG(l->data) && gtk_widget_get_visible(l->data)) {
@@ -340,6 +340,11 @@ static gboolean close_export(gpointer data) {
           height = gtk_widget_get_allocated_height(l->data);
       g_assert_cmpint(width, <=, work.width - 32);
       g_assert_cmpint(height, <=, work.height - 64);
+      if (step > 6 && (width > 440 || height > 320) && resize_wait < 20) {
+        resize_wait++;
+        g_list_free(windows);
+        return G_SOURCE_CONTINUE;
+      }
       if (step > 7) {
         g_assert_cmpint(width, <=, 440);
         g_assert_cmpint(height, <=, 320);
@@ -386,6 +391,8 @@ static gboolean close_export(gpointer data) {
                                         GDK_HINT_MAX_SIZE);
           gtk_window_set_default_size(GTK_WINDOW(l->data), 420, 300);
           gtk_window_resize(GTK_WINDOW(l->data), 420, 300);
+          gtk_widget_queue_resize(l->data);
+          resize_wait = 0;
         }
         step++;
         g_list_free(windows);
@@ -396,6 +403,7 @@ static gboolean close_export(gpointer data) {
                       >, 30);
       gtk_dialog_response(l->data, GTK_RESPONSE_CANCEL);
       step = 0;
+      resize_wait = 0;
       break;
     }
   g_list_free(windows);
@@ -656,7 +664,7 @@ static int count_active_style_buttons(GtkWidget *panel) {
 }
 
 static void settle_layout_until(App *a, int expected_w) {
-  gint64 deadline = g_get_monotonic_time() + 400000;
+  gint64 deadline = g_get_monotonic_time() + 1500000;
   int win_w = gtk_widget_get_allocated_width(a->window);
   while (g_get_monotonic_time() < deadline) {
     while (gtk_events_pending())
@@ -765,12 +773,14 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   pump_gtk();
   GtkAllocation narrow = {.width = 680, .height = 760};
   window_size_allocate(a->window, &narrow, a);
+  ui_shell_flush_layout(a);
   g_assert_true(ui_shell_objects_visible(a));
   g_assert_false(ui_shell_properties_visible(a));
   g_assert_true(gtk_widget_get_visible(ui_shell_overflow_button(a)));
 
   GtkAllocation mid = {.width = 760, .height = 760};
   window_size_allocate(a->window, &mid, a);
+  ui_shell_flush_layout(a);
   g_assert_true(ui_shell_objects_visible(a));
   g_assert_false(ui_shell_properties_visible(a));
 
@@ -784,6 +794,8 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   g_free(settings);
 
   window_size_allocate(a->window, &wide, a);
+  ui_shell_flush_layout(a);
+  pump_gtk();
   g_assert_true(ui_shell_objects_visible(a));
   g_assert_true(ui_shell_properties_visible(a));
   g_assert_false(gtk_widget_get_visible(ui_shell_overflow_button(a)));
@@ -2155,7 +2167,7 @@ static void cp5_home_and_recents(App *a) {
                                     "drawings", NULL);
   g_mkdir_with_parents(draw_dir, 0700);
   GPtrArray *created_files = g_ptr_array_new_with_free_func(g_free);
-  for (int i = 0; i < 40; i++) {
+  for (int i = 0; i < 80; i++) {
     char *fp = g_strdup_printf("%s/cp5-disc-%02d.ldv.json", draw_dir, i);
     char *content = g_strdup_printf(
         "{\"version\":5,\"id\":\"cp5-%02d\",\"name\":\"CP5 Disc %02d\","
@@ -2194,9 +2206,20 @@ static void cp5_home_and_recents(App *a) {
   ui_start_record_recent(a, g_ptr_array_index(created_files, 1));
 
   action(a, "home");
-  for (int i = 0; i < 60 && ui_start_has_discovery_pending(a); i++)
-    pump_gtk();
+  guint peak_queued = 0, peak_cands = 0;
+  for (int i = 0; i < 400 && ui_start_has_discovery_pending(a); i++) {
+    guint q = 0, c = 0;
+    ui_start_discovery_counts(a, &q, &c);
+    peak_queued = MAX(peak_queued, q);
+    peak_cands = MAX(peak_cands, c);
+    g_assert_cmpuint(q, <=, 50);
+    g_assert_cmpuint(c, <=, 50);
+    g_main_context_iteration(NULL, FALSE);
+  }
+  pump_gtk();
   g_assert_false(ui_start_has_discovery_pending(a));
+  g_assert_cmpuint(peak_queued, <=, 50);
+  g_assert_cmpuint(peak_cands, <=, 50);
 
   GtkWidget *home_root = gtk_widget_get_parent(ui_start_search_entry(a));
   while (home_root && !GTK_IS_STACK(gtk_widget_get_parent(home_root)))
@@ -2206,17 +2229,39 @@ static void cp5_home_and_recents(App *a) {
   g_assert_cmpuint(total_rows, >, 0);
   g_assert_cmpuint(total_rows, <=, 50);
 
-  /* Verify symlink dedup + non-destructive Remove button. */
+  /* Verify symlink dedup + non-destructive Remove button & persistence. */
   GtkWidget *rem_btn = find_button_by_label(home_root, "×");
   g_assert_nonnull(rem_btn);
   gtk_button_clicked(GTK_BUTTON(rem_btn));
   pump_gtk();
   const char *real0 = g_ptr_array_index(created_files, 0);
-  ui_start_remove_recent(a, g_ptr_array_index(created_files, 1));
+  const char *removed1 = g_ptr_array_index(created_files, 1);
+  ui_start_remove_recent(a, removed1);
   g_assert_true(g_file_test(real0, G_FILE_TEST_EXISTS));
-  g_assert_true(
-      g_file_test(g_ptr_array_index(created_files, 1), G_FILE_TEST_EXISTS));
+  g_assert_true(g_file_test(removed1, G_FILE_TEST_EXISTS));
   pump_gtk();
+
+  /* Reopening Home must keep the removed drawing excluded even though it is on disk. */
+  ui_start_show_editor(a, FALSE);
+  pump_gtk();
+  action(a, "home");
+  for (int i = 0; i < 400 && ui_start_has_discovery_pending(a); i++)
+    g_main_context_iteration(NULL, FALSE);
+  pump_gtk();
+  g_assert_false(ui_start_has_discovery_pending(a));
+  GtkWidget *search_check = ui_start_search_entry(a);
+  gtk_entry_set_text(GTK_ENTRY(search_check), "CP5 Disc 01");
+  pump_gtk();
+  g_assert_cmpuint(count_list_rows(home_root), ==, 0);
+  gtk_entry_set_text(GTK_ENTRY(search_check), "");
+  pump_gtk();
+  char *sjson = NULL;
+  g_assert_true(g_file_get_contents(a->settings_path, &sjson, NULL, NULL));
+  g_assert_nonnull(strstr(sjson, "removed_recent_paths"));
+  g_assert_nonnull(strstr(sjson, "cp5-disc-01.ldv.json"));
+  g_free(sjson);
+  ui_start_unremove_recent(a, removed1);
+  ui_start_unremove_recent(a, real0);
 
   /* In-memory search filters rows without re-reading disk. */
   GtkWidget *search = ui_start_search_entry(a);
@@ -2298,11 +2343,77 @@ static void cp5_home_and_recents(App *a) {
   g_test_assert_expected_messages();
   g_assert_true(a->save_failed);
   g_assert_true(a->doc->dirty);
+
+  /* Save failure must stay visible on Home AND when interface is hidden. */
+  ui_start_show(a, FALSE);
+  pump_gtk();
+  GtkWidget *home_badge = ui_shell_save_badge(a);
+  g_assert_nonnull(home_badge);
+  g_assert_true(gtk_widget_get_visible(home_badge));
+  g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(home_badge)), ==, "SAVE FAILED");
+  g_assert_true(gtk_style_context_has_class(
+      gtk_widget_get_style_context(home_badge), "error"));
+
+  ui_start_show_editor(a, FALSE);
+  ui_shell_set_interface_hidden(a, TRUE);
+  pump_gtk();
+  GtkWidget *restore_btn = ui_shell_restore_button(a);
+  g_assert_nonnull(restore_btn);
+  g_assert_true(gtk_widget_get_visible(restore_btn));
+  g_assert_true(gtk_style_context_has_class(
+      gtk_widget_get_style_context(restore_btn), "error"));
+  g_assert_nonnull(strstr(gtk_button_get_label(GTK_BUTTON(restore_btn)),
+                          "SAVE FAILED"));
+
   g_free(a->doc->path);
   a->doc->path = saved_path;
   a->save_failed = FALSE;
   g_assert_true(app_save(a));
   g_assert_false(a->doc->dirty);
+  pump_gtk();
+  g_assert_false(gtk_style_context_has_class(
+      gtk_widget_get_style_context(restore_btn), "error"));
+  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(restore_btn)), ==,
+                  "Show interface · Tab");
+  ui_shell_set_interface_hidden(a, FALSE);
+  pump_gtk();
+
+  /* Labeled pen and vector shapes expose Typography controls while keeping X/Y/W/H read-only. */
+  JsonNode *pv_node = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"ui-pen-typo\",\"type\":\"pen\","
+      "\"x\":20,\"y\":20,\"w\":90,\"h\":50,\"points\":[[20,20],[110,70]],"
+      "\"label\":\"Pen label\",\"font_size\":19}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-vec-typo\",\"type\":\"vector\","
+      "\"x\":140,\"y\":20,\"w\":48,\"h\":48,"
+      "\"vector\":{\"view_box\":[0,0,24,24],\"paths\":[{\"stroke\":\"#222222\","
+      "\"stroke_width\":2,\"commands\":[[\"M\",4,4],[\"L\",20,20]]}]}}}]",
+      NULL);
+  g_assert_true(app_apply(a, json_node_get_array(pv_node), "review", NULL));
+  json_node_free(pv_node);
+  const char *pv_ids[2] = {"ui-pen-typo", "ui-vec-typo"};
+  for (int i = 0; i < 2; i++) {
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, pv_ids[i]);
+    ui_shell_set_properties(a, TRUE, TRUE);
+    app_refresh(a);
+    pump_gtk();
+    GtkWidget *panel = ui_inspector_panel(a);
+    g_assert_true(gtk_widget_get_visible(find_named_widget(panel, "prop-label")));
+    g_assert_true(gtk_widget_get_visible(find_named_widget(panel, "prop-font")));
+    g_assert_true(
+        gtk_widget_get_visible(find_named_widget(panel, "prop-font-size")));
+    g_assert_nonnull(find_accessible(panel, "Text and fill"));
+    g_assert_true(
+        gtk_widget_get_visible(find_accessible(panel, "Text and fill")));
+    g_assert_false(
+        gtk_widget_get_sensitive(find_named_widget(panel, "prop-x")));
+  }
+  ui_shell_set_properties(a, FALSE, TRUE);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-pen-typo");
+  selection_add(a, "ui-vec-typo");
+  delete_selection(a);
+  pump_gtk();
   ui_start_set_pref(a, TRUE);
 
   unlink(sym_path);

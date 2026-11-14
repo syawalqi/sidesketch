@@ -239,6 +239,8 @@ static char *theme_build_css(const ThemePalette *p) {
       "box.quiet-statusbar button.quiet-props-pill{background:%s;border-color:%s;color:%s;}"
       "button.quiet-restore{background:%s;border:1px solid %s;border-radius:999px;padding:6px 14px;color:%s;font-size:12px;font-weight:500;box-shadow:%s;}"
       "button.quiet-restore:hover{background:%s;border-color:%s;color:%s;}"
+      "button.quiet-restore.error{background:%s;border-color:%s;color:%s;font-weight:700;}"
+      "button.quiet-restore.error:hover{background:%s;border-color:%s;color:%s;}"
       "button.quiet-dock-toggle{min-width:28px;min-height:28px;padding:2px 8px;background:%s;border:1px solid %s;border-radius:8px;color:%s;}"
       "button.quiet-dock-toggle:hover{background:%s;color:%s;}"
       ".quiet-start-page,.quiet-start-page viewport{background:%s;color:%s;}"
@@ -262,7 +264,9 @@ static char *theme_build_css(const ThemePalette *p) {
       p->selected, p->accent, p->text, p->disabled, p->chrome, p->border,
       p->muted, p->muted, p->err_fg, p->muted, p->surface, p->border, p->text,
       p->selected, p->accent, p->text, p->dock_bg, p->border, p->text,
-      p->dock_shadow, p->surface_hover, p->accent, p->text, p->dock_bg,
+      p->dock_shadow, p->surface_hover, p->accent, p->text, p->err_bg,
+      p->err_border, p->err_badge_fg, p->err_bg, p->err_border, p->err_badge_fg,
+      p->dock_bg,
       p->border, p->muted, p->surface_hover, p->text,
       p->canvas, p->text, p->text,
       p->text, p->canvas, p->text, p->primary_hover,

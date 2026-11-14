@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #define HOME_RECENT_PERSIST 20
+#define HOME_REMOVED_PERSIST 100
 #define HOME_MAX_ROWS 50
 #define HOME_DISCOVERY_BUDGET 32
 
@@ -36,6 +37,7 @@ struct UiStart {
   UiHooks hooks;
   gboolean show_start_screen;
   GPtrArray *recent_paths;
+  GPtrArray *removed_paths;
 
   gboolean visible;
   gboolean needs_initial_fit;
@@ -163,6 +165,7 @@ void ui_start_init(App *a, gboolean show_start_screen) {
   st->app = a;
   st->show_start_screen = show_start_screen;
   st->recent_paths = g_ptr_array_new_with_free_func(g_free);
+  st->removed_paths = g_ptr_array_new_with_free_func(g_free);
   st->entries =
       g_ptr_array_new_with_free_func((GDestroyNotify)recent_entry_free);
   a->start = st;
@@ -175,6 +178,8 @@ void ui_start_free(App *a) {
   cancel_discovery(st);
   if (st->recent_paths)
     g_ptr_array_unref(st->recent_paths);
+  if (st->removed_paths)
+    g_ptr_array_unref(st->removed_paths);
   if (st->entries)
     g_ptr_array_unref(st->entries);
   g_free(st);
@@ -217,11 +222,75 @@ const GPtrArray *ui_start_recent_paths(App *a) {
   return a && a->start ? a->start->recent_paths : NULL;
 }
 
+static gboolean is_removed_identity(UiStart *st, const char *id,
+                                    const char *path) {
+  if (!st || !st->removed_paths)
+    return FALSE;
+  for (guint i = 0; i < st->removed_paths->len; i++) {
+    const char *rp = g_ptr_array_index(st->removed_paths, i);
+    if ((id && !strcmp(rp, id)) || (path && !strcmp(rp, path)))
+      return TRUE;
+    char *rid = resolve_identity(rp);
+    gboolean match = (id && !strcmp(rid, id)) || (path && !strcmp(rid, path));
+    g_free(rid);
+    if (match)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+void ui_start_set_removed_paths(App *a, GPtrArray *paths) {
+  if (!a || !a->start || !a->start->removed_paths)
+    return;
+  g_ptr_array_set_size(a->start->removed_paths, 0);
+  if (!paths)
+    return;
+  GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  for (guint i = 0; i < paths->len &&
+                    a->start->removed_paths->len < HOME_REMOVED_PERSIST;
+       i++) {
+    const char *p = g_ptr_array_index(paths, i);
+    if (!p || !*p)
+      continue;
+    char *id = resolve_identity(p);
+    if (!g_hash_table_contains(seen, id)) {
+      g_hash_table_add(seen, g_strdup(id));
+      g_ptr_array_add(a->start->removed_paths, g_strdup(id));
+    }
+    g_free(id);
+  }
+  g_hash_table_unref(seen);
+}
+
+const GPtrArray *ui_start_removed_paths(App *a) {
+  return a && a->start ? a->start->removed_paths : NULL;
+}
+
+void ui_start_unremove_recent(App *a, const char *path) {
+  if (!a || !a->start || !a->start->removed_paths || !path || !*path)
+    return;
+  UiStart *st = a->start;
+  char *id = resolve_identity(path);
+  for (guint i = st->removed_paths->len; i > 0; i--) {
+    const char *cur = g_ptr_array_index(st->removed_paths, i - 1);
+    char *cur_id = resolve_identity(cur);
+    gboolean match = !strcmp(cur_id, id) || !strcmp(cur, id) || !strcmp(cur, path);
+    g_free(cur_id);
+    if (match)
+      g_ptr_array_remove_index(st->removed_paths, i - 1);
+  }
+  g_free(id);
+}
+
 void ui_start_record_recent(App *a, const char *path) {
   if (!a || !a->start || !path || !*path)
     return;
   UiStart *st = a->start;
   char *id = resolve_identity(path);
+  if (is_removed_identity(st, id, path)) {
+    g_free(id);
+    return;
+  }
   for (guint i = st->recent_paths->len; i > 0; i--) {
     const char *cur = g_ptr_array_index(st->recent_paths, i - 1);
     char *cur_id = resolve_identity(cur);
@@ -255,8 +324,26 @@ void ui_start_remove_recent(App *a, const char *path) {
   }
   for (guint i = st->entries->len; i > 0; i--) {
     RecentEntry *e = g_ptr_array_index(st->entries, i - 1);
-    if (!strcmp(e->identity, id) || !strcmp(e->path, path))
+    if (!strcmp(e->identity, id) || !strcmp(e->path, path)) {
       g_ptr_array_remove_index(st->entries, i - 1);
+      changed = TRUE;
+    }
+  }
+  if (st->removed_paths) {
+    gboolean already_head =
+        st->removed_paths->len > 0 &&
+        !strcmp(g_ptr_array_index(st->removed_paths, 0), id);
+    if (!already_head) {
+      for (guint i = st->removed_paths->len; i > 0; i--) {
+        if (!strcmp(g_ptr_array_index(st->removed_paths, i - 1), id))
+          g_ptr_array_remove_index(st->removed_paths, i - 1);
+      }
+      g_ptr_array_insert(st->removed_paths, 0, g_strdup(id));
+      while (st->removed_paths->len > HOME_REMOVED_PERSIST)
+        g_ptr_array_remove_index(st->removed_paths,
+                                 st->removed_paths->len - 1);
+      changed = TRUE;
+    }
   }
   g_free(id);
   if (changed && st->hooks.save_settings)
@@ -515,15 +602,40 @@ static int compare_entries(gconstpointer ap, gconstpointer bp) {
   return g_strcmp0(a->title, b->title);
 }
 
+static void insert_bounded_candidate(DiscoveryJob *j, RecentEntry *e) {
+  guint pos = j->candidates->len;
+  for (guint i = 0; i < j->candidates->len; i++) {
+    RecentEntry *cur = g_ptr_array_index(j->candidates, i);
+    if (compare_entries(&e, &cur) < 0) {
+      pos = i;
+      break;
+    }
+  }
+  if (pos >= HOME_MAX_ROWS) {
+    recent_entry_free(e);
+    return;
+  }
+  g_ptr_array_insert(j->candidates, pos, e);
+  while (j->candidates->len > HOME_MAX_ROWS)
+    g_ptr_array_remove_index(j->candidates, j->candidates->len - 1);
+}
+
 static void inspect_candidate_file(App *a, DiscoveryJob *j, const char *path) {
   if (!path || !*path)
     return;
   char *id = resolve_identity(path);
-  if (g_hash_table_contains(j->seen_files, id)) {
+  if (is_removed_identity(a->start, id, path) ||
+      g_hash_table_contains(j->seen_files, id)) {
     g_free(id);
     return;
   }
-  g_hash_table_add(j->seen_files, g_strdup(id));
+  for (guint i = 0; i < j->candidates->len; i++) {
+    RecentEntry *existing = g_ptr_array_index(j->candidates, i);
+    if (!strcmp(existing->identity, id)) {
+      g_free(id);
+      return;
+    }
+  }
 
   struct stat stbuf;
   gboolean accessible = (stat(path, &stbuf) == 0 && S_ISREG(stbuf.st_mode) &&
@@ -551,6 +663,22 @@ static void inspect_candidate_file(App *a, DiscoveryJob *j, const char *path) {
     is_current = !strcmp(doc_id, id);
     g_free(doc_id);
   }
+  if (from_recent_list || is_current)
+    g_hash_table_add(j->seen_files, g_strdup(id));
+
+  gboolean missing = !accessible;
+  gint64 mtime = accessible ? (gint64)stbuf.st_mtime : 0;
+  if (j->candidates->len >= HOME_MAX_ROWS) {
+    const RecentEntry *worst =
+        g_ptr_array_index(j->candidates, HOME_MAX_ROWS - 1);
+    if (missing != worst->missing
+            ? missing
+            : (mtime != worst->mtime ? mtime < worst->mtime
+                                     : (!is_current && worst->is_current))) {
+      g_free(id);
+      return;
+    }
+  }
 
   char *base = g_path_get_basename(path);
   char *title =
@@ -564,11 +692,11 @@ static void inspect_candidate_file(App *a, DiscoveryJob *j, const char *path) {
   e->path = g_strdup(path);
   e->identity = id;
   e->title = title;
-  e->missing = !accessible;
+  e->missing = missing;
   e->is_current = is_current;
-  e->mtime = accessible ? (gint64)stbuf.st_mtime : 0;
+  e->mtime = mtime;
   e->subtitle = format_subtitle(a, path, e->missing, e->is_current);
-  g_ptr_array_add(j->candidates, e);
+  insert_bounded_candidate(j, e);
 }
 
 static void enqueue_dir_if_new(DiscoveryJob *j, const char *dir) {
@@ -596,6 +724,13 @@ static gboolean discovery_idle_cb(gpointer data) {
 
   int budget = HOME_DISCOVERY_BUDGET;
   while (budget > 0) {
+    if (!g_queue_is_empty(&j->files)) {
+      char *fpath = g_queue_pop_head(&j->files);
+      inspect_candidate_file(a, j, fpath);
+      g_free(fpath);
+      budget--;
+      continue;
+    }
     if (!j->cur_dir && !g_queue_is_empty(&j->dirs)) {
       g_free(j->cur_dir_path);
       j->cur_dir_path = g_queue_pop_head(&j->dirs);
@@ -615,13 +750,6 @@ static gboolean discovery_idle_cb(gpointer data) {
                           g_build_filename(j->cur_dir_path, name, NULL));
       continue;
     }
-    if (!g_queue_is_empty(&j->files)) {
-      char *fpath = g_queue_pop_head(&j->files);
-      inspect_candidate_file(a, j, fpath);
-      g_free(fpath);
-      budget--;
-      continue;
-    }
     break;
   }
 
@@ -629,7 +757,6 @@ static gboolean discovery_idle_cb(gpointer data) {
       !g_queue_is_empty(&j->files))
     return G_SOURCE_CONTINUE;
 
-  g_ptr_array_sort(j->candidates, compare_entries);
   g_ptr_array_set_size(st->entries, 0);
   for (guint i = 0; i < j->candidates->len && i < HOME_MAX_ROWS; i++) {
     RecentEntry *e = g_ptr_array_index(j->candidates, i);
@@ -659,12 +786,20 @@ static void start_discovery(App *a) {
   j->candidates =
       g_ptr_array_new_with_free_func((GDestroyNotify)recent_entry_free);
 
-  if (a->doc && a->doc->path && *a->doc->path)
-    g_queue_push_tail(&j->files, g_strdup(a->doc->path));
+  if (a->doc && a->doc->path && *a->doc->path) {
+    char *did = resolve_identity(a->doc->path);
+    if (!is_removed_identity(st, did, a->doc->path))
+      g_queue_push_tail(&j->files, g_strdup(a->doc->path));
+    g_free(did);
+  }
   if (st->recent_paths) {
-    for (guint i = 0; i < st->recent_paths->len; i++)
-      g_queue_push_tail(&j->files,
-                        g_strdup(g_ptr_array_index(st->recent_paths, i)));
+    for (guint i = 0; i < st->recent_paths->len; i++) {
+      const char *rp = g_ptr_array_index(st->recent_paths, i);
+      char *rid = resolve_identity(rp);
+      if (!is_removed_identity(st, rid, rp))
+        g_queue_push_tail(&j->files, g_strdup(rp));
+      g_free(rid);
+    }
   }
 
   char *internal_dir =
@@ -703,6 +838,7 @@ static void on_open_clicked(GtkButton *b, gpointer data) {
     a->start->hooks.trigger_action(a, "open");
   if (a->doc != before) {
     if (a->doc && a->doc->path && !a->save_failed) {
+      ui_start_unremove_recent(a, a->doc->path);
       ui_start_record_recent(a, a->doc->path);
       if (a->start->hooks.save_settings)
         a->start->hooks.save_settings(a);
@@ -771,6 +907,7 @@ static void on_recover_clicked(GtkButton *b, gpointer data) {
   g_free(chosen);
   if (a->doc != before) {
     if (a->doc && a->doc->path && !a->save_failed) {
+      ui_start_unremove_recent(a, a->doc->path);
       ui_start_record_recent(a, a->doc->path);
       if (a->start->hooks.save_settings)
         a->start->hooks.save_settings(a);
@@ -1062,6 +1199,18 @@ gboolean ui_start_needs_initial_fit(App *a) {
 
 gboolean ui_start_has_discovery_pending(App *a) {
   return a && a->start ? a->start->discovery_idle != 0 : FALSE;
+}
+
+void ui_start_discovery_counts(App *a, guint *queued, guint *candidates) {
+  guint q = 0, c = 0;
+  if (a && a->start && a->start->job) {
+    q = a->start->job->files.length;
+    c = a->start->job->candidates ? a->start->job->candidates->len : 0;
+  }
+  if (queued)
+    *queued = q;
+  if (candidates)
+    *candidates = c;
 }
 
 guint ui_start_recent_count(App *a) {

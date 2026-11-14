@@ -45,7 +45,10 @@ gboolean ui_start_pref(App *a);
 void ui_start_set_pref(App *a, gboolean show_start_screen);
 void ui_start_set_recent_paths(App *a, GPtrArray *paths);
 const GPtrArray *ui_start_recent_paths(App *a);
+void ui_start_set_removed_paths(App *a, GPtrArray *paths);
+const GPtrArray *ui_start_removed_paths(App *a);
 void ui_start_record_recent(App *a, const char *path);
+void ui_start_unremove_recent(App *a, const char *path);
 void ui_start_remove_recent(App *a, const char *path);
 GtkWidget *ui_start_build(App *a, const UiHooks *hooks);
 void ui_start_show(App *a, gboolean initial_startup);
@@ -55,6 +58,7 @@ void ui_start_refresh(App *a);
 void ui_start_on_editor_allocated(App *a);
 gboolean ui_start_needs_initial_fit(App *a);
 gboolean ui_start_has_discovery_pending(App *a);
+void ui_start_discovery_counts(App *a, guint *queued, guint *candidates);
 guint ui_start_recent_count(App *a);
 
 /* Lazy Properties right-drawer inspector. */
@@ -104,6 +108,7 @@ void ui_shell_refresh(App *a);
 
 void ui_shell_on_window_allocate(App *a, GtkAllocation *alloc);
 void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc);
+void ui_shell_flush_layout(App *a);
 void ui_shell_on_navigator_changed(App *a, gboolean open,
                                    gboolean explicit_user);
 void navigator_close_cleanup(App *a);

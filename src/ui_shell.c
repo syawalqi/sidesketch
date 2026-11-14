@@ -32,6 +32,10 @@ struct UiShell {
   int last_win_w, last_win_h;
   gboolean have_area_alloc;
   int prev_area_w, prev_area_h;
+  guint layout_idle_id;
+  gboolean pending_effective_state;
+  gboolean pending_dock_margins;
+  int pending_dock_w;
 
   /* Header & cluster containers */
   GtkWidget *app_stack;
@@ -127,6 +131,58 @@ static int effective_window_width(UiShell *s) {
   return 1280;
 }
 
+static void sync_save_failure_chrome(App *a, UiShell *s, gboolean on_home) {
+  if (!a || !s)
+    return;
+  if (s->save_badge && a->doc) {
+    GtkStyleContext *bctx = gtk_widget_get_style_context(s->save_badge);
+    gtk_style_context_remove_class(bctx, "dirty");
+    gtk_style_context_remove_class(bctx, "error");
+    if (a->save_failed) {
+      gtk_label_set_text(GTK_LABEL(s->save_badge), "SAVE FAILED");
+      gtk_style_context_add_class(bctx, "error");
+      gtk_widget_set_tooltip_text(
+          s->save_badge,
+          "Current drawing failed to save — fix its location or use Save As");
+    } else if (a->doc->dirty) {
+      gtk_label_set_text(GTK_LABEL(s->save_badge), "Saving…");
+      gtk_style_context_add_class(bctx, "dirty");
+      gtk_widget_set_tooltip_text(s->save_badge, NULL);
+    } else {
+      gtk_label_set_text(GTK_LABEL(s->save_badge), "Saved");
+      gtk_widget_set_tooltip_text(s->save_badge, NULL);
+    }
+    gtk_widget_set_visible(s->save_badge, !on_home || a->save_failed);
+  }
+  if (s->status_bar) {
+    GtkStyleContext *sctx = gtk_widget_get_style_context(s->status_bar);
+    if (a->save_failed)
+      gtk_style_context_add_class(sctx, "error");
+    else
+      gtk_style_context_remove_class(sctx, "error");
+  }
+  if (s->restore_btn) {
+    GtkStyleContext *rctx = gtk_widget_get_style_context(s->restore_btn);
+    if (a->save_failed) {
+      gtk_button_set_label(GTK_BUTTON(s->restore_btn),
+                           "SAVE FAILED · Show interface · Tab");
+      gtk_style_context_add_class(rctx, "error");
+      atk_object_set_name(gtk_widget_get_accessible(s->restore_btn),
+                          "Save failed, Show interface");
+      gtk_widget_set_tooltip_text(
+          s->restore_btn,
+          "Save failed — restore workspace controls to check or Save As (Tab)");
+    } else {
+      gtk_button_set_label(GTK_BUTTON(s->restore_btn), "Show interface · Tab");
+      gtk_style_context_remove_class(rctx, "error");
+      atk_object_set_name(gtk_widget_get_accessible(s->restore_btn),
+                          "Show interface");
+      gtk_widget_set_tooltip_text(s->restore_btn,
+                                  "Restore workspace controls (Tab)");
+    }
+  }
+}
+
 static void apply_effective_state(UiShell *s) {
   if (!s || !s->app)
     return;
@@ -212,8 +268,7 @@ static void apply_effective_state(UiShell *s) {
     gtk_widget_set_visible(s->home_brand_lbl, on_home);
   if (s->doc_title_label)
     gtk_widget_set_visible(s->doc_title_label, !on_home);
-  if (s->save_badge)
-    gtk_widget_set_visible(s->save_badge, !on_home);
+  sync_save_failure_chrome(a, s, on_home);
   if (s->left_sep2)
     gtk_widget_set_visible(s->left_sep2, !on_home);
   if (s->undo_btn)
@@ -1034,6 +1089,10 @@ void ui_shell_finalize(App *a) {
 void ui_shell_free(App *a) {
   if (!a)
     return;
+  if (a->shell && a->shell->layout_idle_id) {
+    g_source_remove(a->shell->layout_idle_id);
+    a->shell->layout_idle_id = 0;
+  }
   ui_inspector_free(a);
   ui_start_free(a);
   ui_theme_free(a);
@@ -1253,33 +1312,12 @@ void ui_shell_refresh(App *a) {
     return;
   UiShell *s = a->shell;
 
-  /* Document title & concise save status badge in header. */
+  /* Document title, save status badge, and interface-hidden/Home error notice. */
   if (s->doc_title_label && a->doc)
     gtk_label_set_text(GTK_LABEL(s->doc_title_label),
                        a->doc->name ? a->doc->name : "Untitled");
 
-  if (s->save_badge && a->doc) {
-    GtkStyleContext *bctx = gtk_widget_get_style_context(s->save_badge);
-    gtk_style_context_remove_class(bctx, "dirty");
-    gtk_style_context_remove_class(bctx, "error");
-    if (a->save_failed) {
-      gtk_label_set_text(GTK_LABEL(s->save_badge), "SAVE FAILED");
-      gtk_style_context_add_class(bctx, "error");
-    } else if (a->doc->dirty) {
-      gtk_label_set_text(GTK_LABEL(s->save_badge), "Saving…");
-      gtk_style_context_add_class(bctx, "dirty");
-    } else {
-      gtk_label_set_text(GTK_LABEL(s->save_badge), "Saved");
-    }
-  }
-
-  if (s->status_bar) {
-    GtkStyleContext *sctx = gtk_widget_get_style_context(s->status_bar);
-    if (a->save_failed)
-      gtk_style_context_add_class(sctx, "error");
-    else
-      gtk_style_context_remove_class(sctx, "error");
-  }
+  sync_save_failure_chrome(a, s, ui_start_is_visible(a));
 
   /* Undo / redo header state. */
   if (s->undo_btn && a->doc) {
@@ -1318,6 +1356,58 @@ void ui_shell_refresh(App *a) {
   ui_inspector_refresh(a);
 }
 
+static gboolean flush_layout_idle_cb(gpointer data) {
+  UiShell *s = data;
+  if (!s)
+    return G_SOURCE_REMOVE;
+  s->layout_idle_id = 0;
+  if (s->pending_effective_state) {
+    s->pending_effective_state = FALSE;
+    apply_effective_state(s);
+  }
+  if (s->pending_dock_margins) {
+    s->pending_dock_margins = FALSE;
+    App *a = s->app;
+    if (a && a->toolbar && s->pending_dock_w > 1) {
+      if (s->pending_dock_w < 500) {
+        gtk_widget_set_halign(a->toolbar, GTK_ALIGN_START);
+        gtk_widget_set_margin_start(a->toolbar, 8);
+        gtk_widget_set_margin_end(a->toolbar, 48);
+      } else {
+        gtk_widget_set_halign(a->toolbar, GTK_ALIGN_CENTER);
+        gtk_widget_set_margin_start(a->toolbar, 12);
+        gtk_widget_set_margin_end(a->toolbar, 52);
+      }
+    }
+  }
+  return G_SOURCE_REMOVE;
+}
+
+static void schedule_layout_sync(UiShell *s, gboolean effective,
+                                 gboolean dock_margins, int dock_w) {
+  if (!s)
+    return;
+  if (effective)
+    s->pending_effective_state = TRUE;
+  if (dock_margins) {
+    s->pending_dock_margins = TRUE;
+    s->pending_dock_w = dock_w;
+  }
+  if (!s->layout_idle_id)
+    s->layout_idle_id =
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, flush_layout_idle_cb, s, NULL);
+}
+
+void ui_shell_flush_layout(App *a) {
+  if (!a || !a->shell)
+    return;
+  if (a->shell->layout_idle_id) {
+    g_source_remove(a->shell->layout_idle_id);
+    a->shell->layout_idle_id = 0;
+  }
+  flush_layout_idle_cb(a->shell);
+}
+
 void ui_shell_on_window_allocate(App *a, GtkAllocation *alloc) {
   if (!a || !a->shell || !alloc)
     return;
@@ -1326,7 +1416,9 @@ void ui_shell_on_window_allocate(App *a, GtkAllocation *alloc) {
     return;
   s->last_win_w = alloc->width;
   s->last_win_h = alloc->height;
-  apply_effective_state(s);
+  /* Defer show/hide changes out of GtkWindow::size-allocate so child
+   * gtk_widget_queue_resize() calls never corrupt ancestor alloc flags. */
+  schedule_layout_sync(s, TRUE, FALSE, 0);
 }
 
 void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc) {
@@ -1365,17 +1457,8 @@ void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc) {
 
   /* Keep dock clear of bottom-right toggle button and left edge even in
    * narrow half-screen split widths (~380-460 px canvas). */
-  if (a->toolbar && new_w > 1) {
-    if (new_w < 500) {
-      gtk_widget_set_halign(a->toolbar, GTK_ALIGN_START);
-      gtk_widget_set_margin_start(a->toolbar, 8);
-      gtk_widget_set_margin_end(a->toolbar, 48);
-    } else {
-      gtk_widget_set_halign(a->toolbar, GTK_ALIGN_CENTER);
-      gtk_widget_set_margin_start(a->toolbar, 12);
-      gtk_widget_set_margin_end(a->toolbar, 52);
-    }
-  }
+  if (a->toolbar && new_w > 1)
+    schedule_layout_sync(s, FALSE, TRUE, new_w);
 
   if (s->hooks.responsive_legacy)
     s->hooks.responsive_legacy(a, alloc);

@@ -126,6 +126,13 @@ static void save_settings(App *a) {
       json_array_add_string_element(arr, g_ptr_array_index(recents, i));
     json_object_set_array_member(o, "recent_paths", arr);
   }
+  const GPtrArray *removed = ui_start_removed_paths(a);
+  if (removed && removed->len) {
+    JsonArray *arr = json_array_new();
+    for (guint i = 0; i < removed->len; i++)
+      json_array_add_string_element(arr, g_ptr_array_index(removed, i));
+    json_object_set_array_member(o, "removed_recent_paths", arr);
+  }
   char *s = json_string(n, TRUE);
   char *dir = g_path_get_dirname(a->settings_path);
   g_mkdir_with_parents(dir, 0700);
@@ -2127,6 +2134,7 @@ static void open_doc(App *a, const char *path) {
       doc_free(d);
       d = doc_recover(path, &saved, &error);
       if (d) {
+        ui_start_unremove_recent(a, path);
         if (switch_doc(a, d)) {
           a->save_failed = !saved;
           app_refresh(a);
@@ -2143,6 +2151,7 @@ static void open_doc(App *a, const char *path) {
     report_error(a, error);
     return;
   }
+  ui_start_unremove_recent(a, path);
   switch_doc(a, d);
 }
 static gboolean switch_new_drawing(App *a, const char *frame_label, double w,
@@ -2643,8 +2652,10 @@ static void action(App *a, const char *name) {
         a->save_timer = 0;
       }
       bridge_changed(a->bridge, "document_changed", "human");
-      if (a->doc->path)
+      if (a->doc->path) {
+        ui_start_unremove_recent(a, a->doc->path);
         ui_start_record_recent(a, a->doc->path);
+      }
       save_settings(a);
       app_refresh(a);
     } else
@@ -3036,6 +3047,7 @@ static int app_run_full(int argc, char **argv, const char *path,
   char *pref_last_side = g_strdup("objects");
   char *pref_theme = g_strdup("dark");
   GPtrArray *pref_recents = g_ptr_array_new_with_free_func(g_free);
+  GPtrArray *pref_removed = g_ptr_array_new_with_free_func(g_free);
   if (g_file_get_contents(a.settings_path, &settings, NULL, NULL)) {
     JsonNode *n = json_parse(settings, NULL);
     if (n && JSON_NODE_HOLDS_OBJECT(n)) {
@@ -3067,6 +3079,17 @@ static int app_run_full(int argc, char **argv, const char *path,
           }
         }
       }
+      if (json_object_has_member(o, "removed_recent_paths")) {
+        JsonNode *rm = json_object_get_member(o, "removed_recent_paths");
+        if (JSON_NODE_HOLDS_ARRAY(rm)) {
+          JsonArray *arr = json_node_get_array(rm);
+          for (guint i = 0; i < json_array_get_length(arr) && i < 100; i++) {
+            const char *rp = json_array_get_string_element(arr, i);
+            if (rp && *rp)
+              g_ptr_array_add(pref_removed, g_strdup(rp));
+          }
+        }
+      }
       if (!initial && !new_name && *jstr(o, "last", ""))
         initial = g_strdup(jstr(o, "last", ""));
     }
@@ -3077,7 +3100,9 @@ static int app_run_full(int argc, char **argv, const char *path,
   ui_theme_init(&a, pref_theme);
   ui_start_init(&a, pref_show_start);
   ui_start_set_recent_paths(&a, pref_recents);
+  ui_start_set_removed_paths(&a, pref_removed);
   g_ptr_array_unref(pref_recents);
+  g_ptr_array_unref(pref_removed);
   g_free(pref_theme);
   a.doc = opened ? opened : doc_new(new_name ? new_name : "Untitled");
   GError *startup_error = NULL;
@@ -3189,8 +3214,11 @@ static int app_run_full(int argc, char **argv, const char *path,
   ui_shell_apply_prefs(&a, pref_objects, pref_properties, pref_last_side);
   g_clear_pointer(&pref_last_side, g_free);
   toolbar_sync(&a);
-  if (!strict && a.doc && a.doc->path)
+  if (!strict && a.doc && a.doc->path) {
+    if (path != NULL)
+      ui_start_unremove_recent(&a, a.doc->path);
     ui_start_record_recent(&a, a.doc->path);
+  }
   gboolean explicit_editor = (path != NULL || new_name != NULL || strict);
   if (!explicit_editor && ui_start_pref(&a)) {
     ui_start_show(&a, TRUE);
