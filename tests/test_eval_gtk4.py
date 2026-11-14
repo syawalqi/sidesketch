@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Unit tests for tests/eval_gtk4.py child-process cleanup and strict camera parity."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
+import eval_gtk4  # noqa: E402
+
+
+def _make_canonical_job(case_name, zoom, variant, run_idx, started_at,
+                        override_zoom=None, override_pan_x=None,
+                        omit_keyframes=False, jitter_u=0.0):
+    cfg = eval_gtk4.DEFAULT_CASES[case_name]
+    ox, oy = cfg['x'], cfg['y']
+    s0_w, s0_h = eval_gtk4.STAGE0_CANVAS
+    stages = []
+    for idx, scenario in enumerate(eval_gtk4.EXPECTED_SCENARIOS):
+        cur_w, cur_h = (s0_w, s0_h) if idx == 0 else eval_gtk4.FS_CANVAS
+        sz, spx, spy = eval_gtk4.expected_canonical_camera(
+            idx, zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, 0.0)
+        ez, epx, epy = eval_gtk4.expected_canonical_camera(
+            idx, zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, 1.0)
+        if override_zoom is not None and idx == 2:
+            ez = override_zoom
+        if override_zoom is not None and idx == 3:
+            sz = override_zoom
+            ez = override_zoom
+        if override_pan_x is not None and idx == 1:
+            epx = override_pan_x
+
+        keyframes = []
+        if not omit_keyframes:
+            for cp in eval_gtk4.BENCH_CHECKPOINTS:
+                au = cp if cp in (0.0, 1.0) else min(0.99, max(0.01, cp + jitter_u))
+                kz, kpx, kpy = eval_gtk4.expected_canonical_camera(
+                    idx, zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, au)
+                keyframes.append({
+                    'checkpoint_u': cp,
+                    'actual_u': au,
+                    'zoom': kz,
+                    'pan_x': kpx,
+                    'pan_y': kpy,
+                })
+
+        stages.append({
+            'scenario': scenario,
+            'width': cur_w,
+            'height': cur_h,
+            'scale': eval_gtk4.EXPECTED_SCALE,
+            'objects': 1000,
+            'requested_initial_zoom': zoom,
+            'stage_start_zoom': sz,
+            'stage_end_zoom': ez,
+            'stage_start_pan_x': spx,
+            'stage_start_pan_y': spy,
+            'stage_end_pan_x': epx,
+            'stage_end_pan_y': epy,
+            'camera_updates': 90,
+            'idle_draws': 0 if idx == 4 else 1,
+            'visible_candidates_max_sampled': 250,
+            'canonical_route': True,
+            'keyframes': keyframes,
+        })
+
+    return {
+        'case': case_name,
+        'zoom': zoom,
+        'variant': variant,
+        'run': run_idx,
+        'started_at_epoch': started_at,
+        'stages': stages,
+    }
+
+
+class TestRunJobCleanup(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.drawing = Path(self._tmp.name) / 'dummy.ldv.json'
+        self.drawing.write_text('{}')
+        self.case_cfg = {'path': str(self.drawing), 'x': 100.0, 'y': 200.0}
+        self.variant_cfg = {
+            'binary': '/bin/false',
+            'env': {'SIDESKETCH_BENCH_CANONICAL': '1'},
+            'scope': 'minimal_viewer_gtk4',
+        }
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_sizing_failure_kills_and_reaps_child_and_closes_sampler(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 42424
+        fake_proc.poll.return_value = None
+        fake_proc.communicate.return_value = ('', '')
+
+        fake_sampler = mock.MagicMock()
+        fake_sampler.close.return_value = {'memory': {}, 'gpu': {}, 'synchronized': {}}
+
+        with mock.patch.object(eval_gtk4.subprocess, 'Popen', return_value=fake_proc), \
+             mock.patch.object(eval_gtk4, 'SynchronizedSampler', return_value=fake_sampler), \
+             mock.patch.object(eval_gtk4, 'float_and_size_window', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'Timed out waiting to size Hyprland window'):
+                eval_gtk4.run_job(
+                    'real-ui-design', self.case_cfg, 1.0,
+                    'gtk4_vulkan', self.variant_cfg, 1, 10, False,
+                )
+
+        fake_proc.kill.assert_called_once_with()
+        fake_proc.communicate.assert_called_once_with(timeout=5)
+        fake_sampler.close.assert_called_once_with()
+
+    def test_sizing_exception_still_cleans_up_child_and_preserves_error(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 52525
+        fake_proc.poll.return_value = None
+        fake_proc.communicate.side_effect = [
+            subprocess.TimeoutExpired(cmd='x', timeout=5),
+            ('', ''),
+        ]
+
+        fake_sampler = mock.MagicMock()
+
+        with mock.patch.object(eval_gtk4.subprocess, 'Popen', return_value=fake_proc), \
+             mock.patch.object(eval_gtk4, 'SynchronizedSampler', return_value=fake_sampler), \
+             mock.patch.object(eval_gtk4, 'float_and_size_window', side_effect=OSError('hyprctl gone')):
+            with self.assertRaisesRegex(OSError, 'hyprctl gone'):
+                eval_gtk4.run_job(
+                    'real-ui-design', self.case_cfg, 1.0,
+                    'gtk4_vulkan', self.variant_cfg, 1, 10, False,
+                )
+
+        self.assertEqual(fake_proc.kill.call_count, 2)
+        self.assertEqual(fake_proc.communicate.call_count, 2)
+        fake_sampler.close.assert_called_once_with()
+
+    def test_sampler_init_failure_kills_and_reaps_child(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.pid = 62626
+        fake_proc.poll.return_value = None
+        fake_proc.communicate.return_value = ('', '')
+
+        with mock.patch.object(eval_gtk4.subprocess, 'Popen', return_value=fake_proc), \
+             mock.patch.object(eval_gtk4, 'SynchronizedSampler', side_effect=RuntimeError('procfs failed')):
+            with self.assertRaisesRegex(RuntimeError, 'procfs failed'):
+                eval_gtk4.run_job(
+                    'real-ui-design', self.case_cfg, 1.0,
+                    'gtk4_vulkan', self.variant_cfg, 1, 10, False,
+                )
+
+        fake_proc.kill.assert_called_once_with()
+        fake_proc.communicate.assert_called_once_with(timeout=5)
+
+
+class TestCanonicalCohortValidation(unittest.TestCase):
+    def _build_alternating_jobs(self, **var_overrides):
+        jobs = []
+        for r in (1, 2, 3):
+            b_start = float(r * 100 + (0 if r % 2 == 1 else 20))
+            v_start = float(r * 100 + (20 if r % 2 == 1 else 0))
+            jobs.append(_make_canonical_job('real-ui-design', 1.0, 'gtk3_canonical', r, b_start))
+            kw = var_overrides if r == 2 else {}
+            jobs.append(_make_canonical_job('real-ui-design', 1.0, 'gtk4_vulkan', r, v_start, **kw))
+        return jobs
+
+    def test_accepts_exact_canonical_with_minor_frame_jitter(self):
+        jobs = []
+        for r in (1, 2, 3):
+            b_start = float(r * 100 + (0 if r % 2 == 1 else 20))
+            v_start = float(r * 100 + (20 if r % 2 == 1 else 0))
+            jobs.append(_make_canonical_job('real-ui-design', 1.0, 'gtk3_canonical', r, b_start, jitter_u=0.01))
+            jobs.append(_make_canonical_job('real-ui-design', 1.0, 'gtk4_vulkan', r, v_start, jitter_u=-0.02))
+        summary = eval_gtk4.validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
+        self.assertEqual(len(summary), 1)
+        self.assertIn('3 paired runs OK', summary[0])
+
+    def test_rejects_zoom_drift_3556_vs_3018(self):
+        jobs = self._build_alternating_jobs(override_zoom=3.556)
+        with self.assertRaisesRegex(AssertionError, 'stage_end_zoom=3.556 != expected='):
+            eval_gtk4.validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
+
+    def test_rejects_pan_mismatch(self):
+        jobs = self._build_alternating_jobs(override_pan_x=999.0)
+        with self.assertRaisesRegex(AssertionError, 'stage_end_pan_x=999.0 != expected='):
+            eval_gtk4.validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
+
+    def test_rejects_missing_keyframes(self):
+        jobs = self._build_alternating_jobs(omit_keyframes=True)
+        with self.assertRaisesRegex(AssertionError, 'unexpected keyframe checkpoints'):
+            eval_gtk4.validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

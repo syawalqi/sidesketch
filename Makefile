@@ -12,7 +12,7 @@ CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/frames.c src/html
 GUI_SOURCES = src/navigation.c src/navigator.c src/frame_ui.c src/prototype.c src/ui_shell.c src/ui_inspector.c src/ui_start.c src/ui_theme.c
 AGENT_SOURCES = src/agent.c src/bridge_client.c
 SOURCES = src/main.c $(CORE_SOURCES) src/bridge.c src/ui.c $(GUI_SOURCES) $(AGENT_SOURCES) src/mcp.c
-NATIVE_HEADERS = src/ld.h src/ui_internal.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h
+NATIVE_HEADERS = src/ld.h src/ui_internal.h src/html_bridge.inc src/text.h src/visual.h src/file_io.h src/bench_route.h
 HTML_SOURCES = src/html_compile.c src/svg.c src/text.c src/visual.c
 HTML_HEADERS = src/svg.h src/text.h src/visual.h
 HTML_FLAGS = $(shell pkg-config --cflags $(HTML_PKGS))
@@ -81,10 +81,10 @@ build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) $(NATIVE_HEADERS) Mak
 build/test-html-resource: tests/html_resource_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
-build/sidesketch-viewer4: src/viewer4.c $(CORE_SOURCES) src/ld.h src/file_io.h src/text.h src/visual.h Makefile
+build/sidesketch-viewer4: src/viewer4.c $(CORE_SOURCES) src/ld.h src/bench_route.h src/file_io.h src/text.h src/visual.h Makefile
 	@mkdir -p build
 	$(CC) $(GTK4_FLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GTK4_LIBS) -o $@
-build/sidesketch-viewer4-sanitize: src/viewer4.c $(CORE_SOURCES) src/ld.h src/file_io.h src/text.h src/visual.h Makefile
+build/sidesketch-viewer4-sanitize: src/viewer4.c $(CORE_SOURCES) src/ld.h src/bench_route.h src/file_io.h src/text.h src/visual.h Makefile
 	@mkdir -p build
 	$(CC) $(GTK4_FLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $< $(CORE_SOURCES) $(GTK4_LIBS) -o $@
 

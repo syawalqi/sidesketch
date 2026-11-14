@@ -1,8 +1,11 @@
 /* Continuous, actually displayed GTK frames. Run through fullscreen_ui.py
  * with SIDESKETCH_FULLSCREEN_BIN=build/test-navigation-ui; private files only. */
 #include "../src/ld.h"
+#include "../src/bench_route.h"
 #include <stdio.h>
 #include <time.h>
+static BenchRouteState route_state;
+static gboolean canonical_mode;
 #define SAMPLES 2048
 static gint64 launched, first_paint, first_complete, finishing, raster_settled;
 static double first_paint_duration;
@@ -154,6 +157,8 @@ static void report(void) {
   json_object_set_double_member(o, "requested_initial_zoom", initial_zoom);
   json_object_set_double_member(o, "stage_start_zoom", stage_zoom);
   json_object_set_double_member(o, "stage_end_zoom", app->zoom);
+  if (canonical_mode)
+    bench_route_write_json(o, &route_state);
   json_object_set_int_member(o, "visible_candidates_min_sampled",
                              visible_samples ? visible_min : 0);
   json_object_set_int_member(o, "visible_candidates_max_sampled", visible_max);
@@ -202,7 +207,8 @@ static void report(void) {
     gint64 p = gdk_frame_timings_get_presentation_time(t);
     gint64 frame = gdk_frame_timings_get_frame_counter(t);
     if (p && last && p > last && count < SAMPLES &&
-        (!g_getenv("SIDESKETCH_BENCH_SHORT") || moving_interval(last_frame, frame)))
+        ((!g_getenv("SIDESKETCH_BENCH_SHORT") && !canonical_mode) ||
+         moving_interval(last_frame, frame)))
       presented[count++] = (p - last) / 1000.;
     if (p) {
       last = p;
@@ -327,9 +333,32 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   if (stage && !(gdk_window_get_state(gtk_widget_get_window(app->window)) &
                  GDK_WINDOW_STATE_FULLSCREEN))
     return G_SOURCE_CONTINUE;
-  if (g_getenv("SIDESKETCH_BENCH_SHORT")
-          ? frames && now - input_started >= 1500000
+  gboolean short_run = g_getenv("SIDESKETCH_BENCH_SHORT") != NULL;
+  if ((canonical_mode || short_run)
+          ? frames && now - input_started >= BENCH_CANONICAL_STAGE_US
           : frames == frame_limit) {
+    if (canonical_mode) {
+      BenchCamera cam = bench_route_eval(
+          stage, initial_zoom, origin_x, origin_y,
+          route_state.stage0_w, route_state.stage0_h, app->width, app->height,
+          g_getenv("SIDESKETCH_BENCH_LONG_PAN") != NULL, 1.0);
+      gboolean zoom_changed = cam.zoom != app->zoom;
+      gboolean moved =
+          zoom_changed || cam.pan_x != app->pan_x || cam.pan_y != app->pan_y;
+      app->zoom = cam.zoom;
+      app->pan_x = cam.pan_x;
+      app->pan_y = cam.pan_y;
+      if (moved) {
+        view_changed(app);
+        if (zoom_changed)
+          app_refresh(app);
+        else
+          gtk_widget_queue_draw(app->area);
+      }
+      bench_route_record_progress(&route_state, 1.0, cam);
+      camera_updates += moved;
+      frames++;
+    }
     report();
     settling_report = json_array_get_object_element(
         reports, json_array_get_length(reports) - 1);
@@ -378,8 +407,16 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     query_ms = 0;
     stage_cpu = cpu_ms();
     stage_wall = g_get_monotonic_time() / 1000.;
-    stage_zoom = app->zoom;
     input_started = now;
+    if (canonical_mode) {
+      bench_route_begin_stage(&route_state, stage, initial_zoom, origin_x,
+                              origin_y, app->width, app->height,
+                              g_getenv("SIDESKETCH_BENCH_LONG_PAN") != NULL);
+      app->zoom = route_state.stage_start.zoom;
+      app->pan_x = route_state.stage_start.pan_x;
+      app->pan_y = route_state.stage_start.pan_y;
+    }
+    stage_zoom = app->zoom;
     input_pan_x = app->pan_x;
     input_pan_y = app->pan_y;
     if (stage == 5) begin_drag();
@@ -390,10 +427,30 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   if (previous_tick)
     intervals[frames - 1] = (time - previous_tick) / 1000.;
   previous_tick = time;
-  gboolean short_run = g_getenv("SIDESKETCH_BENCH_SHORT") != NULL;
   double position = (now - input_started) * 60. / G_USEC_PER_SEC;
   double previous_zoom = app->zoom, previous_x = app->pan_x, previous_y = app->pan_y;
-  if (stage == 0 || stage == 1 || stage == 4) {
+  if (canonical_mode) {
+    double u =
+        CLAMP((now - input_started) / BENCH_CANONICAL_STAGE_US, 0.0, 1.0);
+    BenchCamera cam = bench_route_eval(
+        stage, initial_zoom, origin_x, origin_y,
+        route_state.stage0_w, route_state.stage0_h, app->width, app->height,
+        g_getenv("SIDESKETCH_BENCH_LONG_PAN") != NULL, u);
+    app->zoom = cam.zoom;
+    app->pan_x = cam.pan_x;
+    app->pan_y = cam.pan_y;
+    bench_route_record_progress(&route_state, u, cam);
+    if (app->zoom != previous_zoom) {
+      view_changed(app);
+      app_refresh(app);
+      gtk_widget_queue_draw(app->area);
+    } else {
+      if (stage == 0 || stage == 1 || stage == 4 ||
+          app->pan_x != previous_x || app->pan_y != previous_y)
+        view_changed(app);
+      gtk_widget_queue_draw(app->area);
+    }
+  } else if (stage == 0 || stage == 1 || stage == 4) {
     double dx = g_getenv("SIDESKETCH_BENCH_LONG_PAN") ? 32 : .8,
            dy = g_getenv("SIDESKETCH_BENCH_LONG_PAN") ? 8 : .6;
     if (short_run) {
@@ -484,7 +541,8 @@ static gboolean start(gpointer data) {
 int main(int argc, char **argv) {
   launched = g_get_monotonic_time();
   g_assert_cmpint(argc, ==, 2);
-  if (g_getenv("SIDESKETCH_BENCH_SHORT")) {
+  canonical_mode = g_getenv("SIDESKETCH_BENCH_CANONICAL") != NULL;
+  if (g_getenv("SIDESKETCH_BENCH_SHORT") || canonical_mode) {
     frame_limit = 90;
     stage_limit = 5;
   }

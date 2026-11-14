@@ -2,6 +2,7 @@
 """Paired GTK 3 (5007220) vs minimal GTK 4 viewer modernization benchmark."""
 import argparse
 import json
+import math
 import os
 import shutil
 import statistics
@@ -23,6 +24,9 @@ EXPECTED_SCENARIOS = [
 STAGE0_CANVAS = (764, 736)
 FS_CANVAS = (1536, 827)
 EXPECTED_SCALE = 2
+BENCH_CHECKPOINTS = (0.0, 0.25, 0.50, 0.75, 1.0)
+LD_MIN_ZOOM = 0.00001
+LD_MAX_ZOOM = 8.0
 
 DRM_CARD_DIR = Path('/sys/class/drm/card1/device')
 UNIT_MULT = {
@@ -376,10 +380,18 @@ DEFAULT_VARIANTS = {
         'env': {},
         'scope': 'full_editor_gtk3',
     },
+    'gtk3_canonical': {
+        'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/test-navigation-ui',
+        'env': {
+            'SIDESKETCH_BENCH_CANONICAL': '1',
+        },
+        'scope': 'full_editor_gtk3_canonical_driver',
+    },
     'gtk4_vulkan': {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
         'env': {
             'GSK_RENDERER': 'vulkan',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
             'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
         },
@@ -389,6 +401,7 @@ DEFAULT_VARIANTS = {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
         'env': {
             'GSK_RENDERER': 'gl',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
             'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
         },
@@ -398,6 +411,7 @@ DEFAULT_VARIANTS = {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
         'env': {
             'GSK_RENDERER': 'cairo',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
             'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
         },
@@ -408,12 +422,56 @@ DEFAULT_VARIANTS = {
         'env': {
             'GSK_RENDERER': 'vulkan',
             'SIDESKETCH_GTK4_IGNORE_SCALE': '1',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
             'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
         },
         'scope': 'minimal_viewer_gtk4',
     },
 }
+
+
+def expected_canonical_camera(stage_idx, initial_zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, u, long_pan=False):
+    dx = 32.0 if long_pan else 0.8
+    dy = 8.0 if long_pan else 0.6
+    u = max(0.0, min(1.0, u))
+    pos = u * 90.0
+
+    def pan_dist(p):
+        phase = math.fmod(p, 80.0)
+        return min(phase, 80.0 - phase)
+
+    if stage_idx == 0:
+        d = pan_dist(pos)
+        return (initial_zoom, -ox * initial_zoom + d * dx, -oy * initial_zoom + d * dy)
+
+    s1_start_px = (-ox * initial_zoom + 10.0 * dx) + (cur_w - s0_w) * 0.5
+    s1_start_py = (-oy * initial_zoom + 10.0 * dy) + (cur_h - s0_h) * 0.5
+    if stage_idx == 1:
+        d = pan_dist(pos)
+        return (initial_zoom, s1_start_px + d * dx, s1_start_py + d * dy)
+
+    cx, cy = cur_w * 0.5, cur_h * 0.5
+    s1_end_px = s1_start_px + 10.0 * dx
+    s1_end_py = s1_start_py + 10.0 * dy
+    wcx = (cx - s1_end_px) / initial_zoom
+    wcy = (cy - s1_end_py) / initial_zoom
+
+    if stage_idx == 2:
+        phase = math.fmod(pos, 32.0)
+        exp = min(phase, 32.0 - phase)
+        z = max(LD_MIN_ZOOM, min(LD_MAX_ZOOM, initial_zoom * pow(1.2, exp)))
+        return (z, cx - wcx * z, cy - wcy * z)
+
+    if stage_idx == 3:
+        s3_base = max(LD_MIN_ZOOM, min(LD_MAX_ZOOM, initial_zoom * pow(1.2, 6.0)))
+        phase = math.fmod(pos, 32.0)
+        exp = min(phase, 6.0) if phase < 16.0 else 6.0 - min(phase - 16.0, 6.0)
+        z = max(LD_MIN_ZOOM, min(LD_MAX_ZOOM, s3_base * pow(1.15, exp)))
+        return (z, cx - wcx * z, cy - wcy * z)
+
+    d = pan_dist(pos)
+    return (initial_zoom, -ox * initial_zoom + d * dx, -oy * initial_zoom + d * dy)
 
 
 def validate_single_run(job, enforce_strict=True):
@@ -478,9 +536,59 @@ def validate_single_run(job, enforce_strict=True):
             f'{job["case"]} {job["variant"]} run={job["run"]} idle_draws={stages[-1].get("idle_draws")}'
         )
 
+    # Strict canonical camera route & keyframe curve verification
+    case_cfg = DEFAULT_CASES[job['case']]
+    ox, oy = case_cfg['x'], case_cfg['y']
+    for idx, st in enumerate(stages):
+        if not st.get('canonical_route'):
+            raise AssertionError(
+                f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                'missing canonical_route=True'
+            )
+        cur_w, cur_h = st['width'], st['height']
+        s0_w, s0_h = STAGE0_CANVAS
+        ez0, epx0, epy0 = expected_canonical_camera(idx, req_zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, 0.0)
+        ez1, epx1, epy1 = expected_canonical_camera(idx, req_zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, 1.0)
+        for label, actual, exp, tol in (
+            ('stage_start_zoom', st.get('stage_start_zoom'), ez0, 1e-6),
+            ('stage_start_pan_x', st.get('stage_start_pan_x'), epx0, 1e-2),
+            ('stage_start_pan_y', st.get('stage_start_pan_y'), epy0, 1e-2),
+            ('stage_end_zoom', st.get('stage_end_zoom'), ez1, 1e-6),
+            ('stage_end_pan_x', st.get('stage_end_pan_x'), epx1, 1e-2),
+            ('stage_end_pan_y', st.get('stage_end_pan_y'), epy1, 1e-2),
+        ):
+            if actual is None or abs(actual - exp) > tol:
+                raise AssertionError(
+                    f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]} '
+                    f'{label}={actual} != expected={exp} (tol={tol})'
+                )
+        kfs = st.get('keyframes', [])
+        if [k.get('checkpoint_u') for k in kfs] != list(BENCH_CHECKPOINTS):
+            raise AssertionError(
+                f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                f'unexpected keyframe checkpoints {[k.get("checkpoint_u") for k in kfs]}'
+            )
+        prev_u = -1.0
+        for k in kfs:
+            au = k.get('actual_u', -1.0)
+            cp = k['checkpoint_u']
+            if au < prev_u or (cp == 1.0 and abs(au - 1.0) > 1e-9) or (cp < 1.0 and abs(au - cp) > 0.06):
+                raise AssertionError(
+                    f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                    f'checkpoint {cp} actual_u={au} out of bounds'
+                )
+            prev_u = au
+            kz, kpx, kpy = expected_canonical_camera(idx, req_zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, au)
+            if abs(k['zoom'] - kz) > 1e-6 or abs(k['pan_x'] - kpx) > 1e-2 or abs(k['pan_y'] - kpy) > 1e-2:
+                raise AssertionError(
+                    f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]} '
+                    f'keyframe u={au:.4f} off-curve: got=({k["zoom"]:.6f},{k["pan_x"]:.3f},{k["pan_y"]:.3f}) '
+                    f'vs exp=({kz:.6f},{kpx:.3f},{kpy:.3f})'
+                )
 
-def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_5007220'):
-    """Verify >= min_runs alternating pairs and camera/visibility parity against baseline."""
+
+def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical'):
+    """Verify >= min_runs alternating pairs and exact canonical camera parity against baseline."""
     by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
     combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
     if not combos:
@@ -512,6 +620,19 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_5007220'):
             for sb, sv in zip(jb['stages'], jv['stages']):
                 if sb['objects'] != sv['objects']:
                     raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={r})')
+                for key, tol in (
+                    ('stage_start_zoom', 1e-6),
+                    ('stage_end_zoom', 1e-6),
+                    ('stage_start_pan_x', 1e-2),
+                    ('stage_start_pan_y', 1e-2),
+                    ('stage_end_pan_x', 1e-2),
+                    ('stage_end_pan_y', 1e-2),
+                ):
+                    if abs(sb[key] - sv[key]) > tol:
+                        raise AssertionError(
+                            f'Camera mismatch ({case}, z={zoom}, {variant} run={r} {sb["scenario"]} {key}): '
+                            f'base={sb[key]} vs var={sv[key]}'
+                        )
                 if sb['scenario'] in ('half-pan', 'fullscreen-pan', 'fullscreen-pan-repeat'):
                     vb = sb['visible_candidates_max_sampled']
                     vv = sv['visible_candidates_max_sampled']
@@ -520,15 +641,6 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_5007220'):
                         raise AssertionError(
                             f'Visibility divergence ({case}, z={zoom}, {variant} run={r} {sb["scenario"]}): '
                             f'base={vb} vs var={vv} (tol={tol})'
-                        )
-                else:
-                    zb = sb['stage_end_zoom']
-                    zv = sv['stage_end_zoom']
-                    # SIDESKETCH_BENCH_SHORT stops at wall-clock 1.5s (1.2^6..1.2^7, ~16.7% step).
-                    if zb > 0 and abs(zv - zb) / zb > 0.20:
-                        raise AssertionError(
-                            f'Zoom divergence ({case}, z={zoom}, {variant} run={r} {sb["scenario"]}): '
-                            f'base={zb:.4f} vs var={zv:.4f}'
                         )
         if seen_base_first + seen_var_first == len(shared) and (seen_base_first == 0 or seen_var_first == 0):
             raise AssertionError(
@@ -540,6 +652,16 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_5007220'):
             f'(order: base_first={seen_base_first}, var_first={seen_var_first})'
         )
     return summary
+
+
+def _cleanup_child(proc):
+    if proc.poll() is None:
+        proc.kill()
+    try:
+        proc.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
 
 
 def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
@@ -582,17 +704,25 @@ def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
             stderr=subprocess.PIPE,
             text=True,
         )
-        sampler = SynchronizedSampler(proc.pid, interval=0.04)
+        sampler = None
+        communicated = False
         try:
+            sampler = SynchronizedSampler(proc.pid, interval=0.04)
             if not float_and_size_window(proc.pid, width=STAGE0_CANVAS[0], height=834):
                 raise RuntimeError(f'Timed out waiting to size Hyprland window for pid={proc.pid}')
             stdout, stderr = proc.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
-            raise RuntimeError(f'Timed out running {case_name} {variant_name} z={zoom}')
+            communicated = True
+        except subprocess.TimeoutExpired as exc:
+            _cleanup_child(proc)
+            communicated = True
+            raise RuntimeError(f'Timed out running {case_name} {variant_name} z={zoom}') from exc
         finally:
-            sample_summary = sampler.close()
+            try:
+                if not communicated:
+                    _cleanup_child(proc)
+            finally:
+                if sampler is not None:
+                    sample_summary = sampler.close()
 
         if proc.returncode != 0:
             raise RuntimeError(
@@ -652,7 +782,8 @@ def main():
                         default=['fixture-7616', 'fixture-10000', 'real-ui-design'])
     parser.add_argument('--zooms', type=float, nargs='+', default=[0.1, 1.0])
     parser.add_argument('--variants', nargs='+', choices=tuple(DEFAULT_VARIANTS),
-                        default=['gtk3_5007220', 'gtk4_vulkan'])
+                        default=['gtk3_canonical', 'gtk4_vulkan'])
+    parser.add_argument('--baseline', choices=tuple(DEFAULT_VARIANTS), default='gtk3_canonical')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--idle-seconds', type=int, default=10)
     parser.add_argument('--full-frames', action='store_true')
@@ -665,7 +796,7 @@ def main():
 
     if args.validate:
         data = json.loads(args.validate.read_text())
-        for line in validate_paired_cohorts(data.get('jobs', [])):
+        for line in validate_paired_cohorts(data.get('jobs', []), baseline_variant=args.baseline):
             print('[valid]', line)
         return
 
@@ -716,7 +847,7 @@ def main():
                     )
 
     if args.check_cohorts:
-        for line in validate_paired_cohorts(jobs, min_runs=args.runs):
+        for line in validate_paired_cohorts(jobs, min_runs=args.runs, baseline_variant=args.baseline):
             print('[valid]', line)
 
 
