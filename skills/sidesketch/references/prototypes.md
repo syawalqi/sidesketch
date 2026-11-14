@@ -54,7 +54,9 @@ human artwork merely because it is nearby.
 
 ## Review and handoff
 
-The native UI offers **Screens**, **Objects/Ctrl+F**, **Prototype**, and **Play**.
+The native UI offers **Objects** / **Screens** (**F2** or **Ctrl+F**),
+**Properties** (**F3**, including frame/prototype actions when selected), and
+**Play**.
 Prototype mode exposes a draggable blue connection dot and a keyboard-accessible
 interaction dialog. Play starts the selected frame, otherwise the marked start
 or first frame. Width fits without enlargement above 100%; tall screens scroll.

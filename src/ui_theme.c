@@ -62,8 +62,8 @@ static const ThemePalette dark_palette = {
     .err_bg = "#3B1E22",
     .err_border = "#94444D",
     .err_badge_fg = "#FFD9DC",
-    .dock_bg = "rgba(37,39,40,0.96)",
-    .dock_shadow = "0 8px 22px rgba(0,0,0,0.34)",
+    .dock_bg = "#252728",
+    .dock_shadow = "none",
 };
 
 static const ThemePalette light_palette = {
@@ -92,8 +92,8 @@ static const ThemePalette light_palette = {
     .err_bg = "#FCEBEC",
     .err_border = "#D1707A",
     .err_badge_fg = "#7A1721",
-    .dock_bg = "rgba(245,245,241,0.96)",
-    .dock_shadow = "0 4px 16px rgba(41,47,46,0.12)",
+    .dock_bg = "#F5F5F1",
+    .dock_shadow = "none",
 };
 
 static char *theme_build_css(const ThemePalette *p) {

@@ -2682,17 +2682,18 @@ static void action(App *a, const char *name) {
         GTK_WINDOW(a->window), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
         GTK_BUTTONS_CLOSE,
         "Tools: V select · R rectangle · C ellipse · A arrow\nL line · P pen · "
-        "T text · E erase\n\nShift: square/circle or constrained "
-        "line\nDouble-click a shape, or Enter: edit its label\nDrag corner "
-        "handles: resize\nCtrl+C / X / V: copy / cut / paste\n"
+        "T text · E erase (more tools in Shapes / More)\n\nShift: square/circle "
+        "or constrained line\nDouble-click a shape, or Enter: edit its label\n"
+        "Drag corner handles: resize\nCtrl+C / X / V: copy / cut / paste\n"
         "Ctrl+Shift+C: copy SVG for Figma Design (outlined labels)\nCtrl+D: "
         "duplicate · Ctrl+G / Shift+G: group / ungroup\nDelete: remove · "
         "Arrows: nudge · Shift: 10 units\nCtrl+Z / Shift+Z: undo / redo "
         "(shared history)\nSpace+drag / middle drag: pan · wheel: "
         "pan\nCtrl+wheel or + / −: zoom · 0: reset · 1: fit\nCtrl+N / O / S / "
-        "E: new / open / save / export\nCtrl+\\: show / hide toolbar\nEsc: "
-        "cancel gesture or "
-        "deselect\n\nLocal agents can connect through the built-in "
+        "E: new / open / save / export\nF2 / Ctrl+F: Objects & Screens · "
+        "F3: Properties\nCtrl+\\ or Ctrl+Shift+H (Tab): hide / restore "
+        "interface\nEsc: cancel gesture or deselect · Theme & Home in ☰ menu\n\n"
+        "Local agents can connect through the built-in "
         "bridge.\nEach agent transaction is one shared undo step.");
     gtk_dialog_run(GTK_DIALOG(d));
     gtk_widget_destroy(d);

@@ -49,26 +49,43 @@ working without a second executable. Existing `.ldv.json` drawings still open.
 
 ## Building and checking
 
-The **Objects** header button (or **Ctrl+F**) opens a searchable object navigator.
-Search labels or IDs, select a row to select that object, and activate a row or
-choose **Zoom to object** to find it on the canvas. Groups keep their matching
-children together. The panel starts closed and releases its tree rows on close.
+Launching `sidesketch` with no arguments opens the **Your drawings** Home
+screen (toggleable via **Show Home on startup** in the `☰` menu); passing a
+drawing path, `--new`, or opening via agent connector enters the editor canvas
+directly. In the editor, both side panels start closed and the primary drawing
+tools sit in a compact bottom dock (**Shapes** and **More** popovers hold
+secondary shapes and actions). **Dark** / **Light** appearance switches the
+workspace chrome and auto-contrasted canvas rendering without modifying any
+drawing file. Use **Ctrl+\\** or **Ctrl+Shift+H** to hide all interface chrome
+for canvas-only work (**Tab** or the subtle bottom-right **Show interface** pill
+restores it).
 
-**Screens** creates named screen frames with custom dimensions or Phone/Desktop
-presets. **Frame selection** wraps existing artwork; **Move selection to screen**
-assigns it explicitly. Moving a frame carries its contents, while resizing changes
-the boundary without scaling them. Objects dropped between frames move into the
-destination screen; existing groups stay together. Frame names are editable by
-double-clicking. **Unframe** keeps the artwork; deleting a frame deletes its contents.
-All of these edits support undo. Screens and click interactions require drawing
-format 5; older formats remain readable, and ordinary drawings retain their
-existing format. Contents clip to their frame in both the canvas and exports.
+The **Objects** header button (**F2** or **Ctrl+F**) opens a searchable object
+and screen navigator. Search labels or IDs, select a row to select that object,
+and activate a row or choose **Zoom to object** to find it on the canvas.
+Groups keep their matching children together. **Properties** (**F3**) opens an
+on-demand inspector for position/size, stroke, fill, gradient/radius, typography,
+frame actions, and prototype click links without opening automatically on canvas
+selection; closing either panel releases its dynamic rows and listeners, and
+windows narrower than `740 px` keep at most one side panel open at a time.
 
-In **Prototype** mode, select an object inside a screen and drag its blue dot
-to another screen, or choose **Click interaction…** to set navigation, Back,
-or remove the interaction. **Set starting screen** marks a selected frame (or
-the selected object's screen). **Play** starts the selected frame, otherwise
-the marked start or the first screen. Preview fits the width without enlarging
+**Screens** (inside the Objects panel's **Screens** tab) creates named screen
+frames with custom dimensions or Phone/Desktop presets. **Frame selection**
+wraps existing artwork; **Move selection to screen** assigns it explicitly.
+Moving a frame carries its contents, while resizing changes the boundary without
+scaling them. Objects dropped between frames move into the destination screen;
+existing groups stay together. Frame names are editable by double-clicking.
+**Unframe** keeps the artwork; deleting a frame deletes its contents. All of
+these edits support undo. Screens and click interactions require drawing format
+5; older formats remain readable, and ordinary drawings retain their existing
+format. Contents clip to their frame in both the canvas and exports.
+
+In **Prototype** mode (or the **Properties** prototype section for a selected
+screen object), select an object inside a screen and drag its blue dot to
+another screen, or choose **Click interaction…** to set navigation, Back, or
+remove the interaction. **Set starting screen** marks a selected frame (or the
+selected object's screen). **Play** starts the selected frame, otherwise the
+marked start or the first screen. Preview fits the width without enlarging
 above 100%; scroll tall screens with the wheel, scrollbar, or navigation keys.
 Back/Backspace restores the previous screen and scroll, R restarts, and Escape
 exits. Editing and external camera changes return BUSY during playback; reading,

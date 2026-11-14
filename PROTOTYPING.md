@@ -13,11 +13,14 @@ forms or run JavaScript. SVG/PNG exports remain static artwork.
    Drag an object or group into another frame to move it into that screen;
    drop it onto empty canvas to detach it. Use **Move selection to screen**
    for explicit assignment. Resizing a frame clips its contents without scaling.
-3. Use **Objects** or **Ctrl+F** to search labels/IDs. Select a row to select
-   that exact object; activate it or choose **Zoom to object** to find it.
-   On narrow canvases, the **Tools** dropdown keeps drawing tools accessible.
-4. Turn on **Prototype**, select a button/object inside a screen, and drag its
-   blue connection dot to another screen. **Click interaction…** also provides
+3. Use **Objects** (**F2** or **Ctrl+F**) to search labels/IDs and manage the
+   **Screens** tab. Select a row to select that exact object; activate it or
+   choose **Zoom to object** to find it. On narrow canvases or compact layouts,
+   secondary tools stay accessible in the bottom dock's **Shapes** and **More**
+   popovers.
+4. Turn on **Prototype** (from **Properties** via **F3** or header overflow on
+   narrow windows), select a button/object inside a screen, and drag its blue
+   connection dot to another screen. **Click interaction…** also provides
    keyboard-accessible destination selection, Back, and removal. For grouped
    artwork, use Objects to select the exact clickable shape.
 5. Select a frame and choose **Set starting screen**. Its canvas name receives

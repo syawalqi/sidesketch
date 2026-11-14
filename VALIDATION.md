@@ -1,4 +1,62 @@
-# Validation — 2026-11-08: SideSketch 0.6.0 prototypes
+# Validation — 2026-11-14: SideSketch Quiet Workspace UI
+
+The Quiet Workspace UI update on `0.6.0` introduces the **Your drawings** Home
+screen (`GtkStack` startup and return), collapsible docked **Objects/Screens**
+(**F2** / **Ctrl+F**) and lazy **Properties** (**F3**) drawers closed by default,
+a compact bottom drawing dock with **Shapes** and **More** popovers,
+single-panel enforcement below `740 px`, Dark/Light workspace chrome and
+auto-contrast Cairo canvas themes (without mutating drawing files or exports),
+and `Ctrl+\` / `Ctrl+Shift+H` (`Tab` / **Show interface**) canvas-only hiding.
+No new application thread or runtime dependency is added.
+
+## Quiet Workspace UI correctness and lifecycle
+
+- Full `make check` passed on `feat/quiet-workspace-ui`: `stress_fixtures.py`
+  (6/6), `make test` (`build/test` 57/57, `build/test-visual` 9/9,
+  `build/test-io` 7/7), `make test-ui`, `integration.py` (27/27 including
+  `HomeBridgeTests`), `mcp.py` (13/13), `html.py` (21/21), `saved_open.py`
+  (5/5), `recovery.py` (2/2), and `discovery.py` (8/8).
+- Complete `make check-sanitize` (ASan + UBSan + float-cast-overflow) passed on
+  all core, visual, I/O, native UI, bridge/CLI, MCP, HTML, saved-open,
+  recovery, and discovery suites with leak detection enabled on non-GTK suites.
+- Explicit visual inspection covered Dark and Light desktop (`1280×800`),
+  half-screen (`680×760`, `640×480`), Objects/Screens, lazy Properties (single,
+  none, multiple, frame, connector, inline error/revert), Home/Start screens,
+  canvas-only hide/restore, and Play restoration.
+
+## Matched 10k navigation and resource comparison
+
+Compared on the same machine (`eDP-1`, scale `2`) with `tests/cpu_navigation.py
+--regression-only` against frozen `0.6.0` control (`4d849ab`, identical
+`tests/navigation_ui.c` harness SHA-256 `f9fbb84e...`) on the 10,000-object
+fixture (`fixture-10000.ldv.json`, 3 alternating pairs at zooms `0.1` and `1.0`):
+
+- During initial CP6 piloting, a CSS blurred `box-shadow` on the `GtkOverlay`
+  dock triggered ~27 ms/frame software blur compositing in GTK3 (`+30.14%`
+  CPU, ~40 ms presentation p95). Switching the dock overlay to an opaque fill
+  with `box-shadow: none` resolved the regression.
+- **Closed panels (`3 pairs × zooms 0.1, 1.0`):** `no_cpu_regressions: true`
+  (aggregate fullscreen CPU `-4.20%`, worst stage `+4.85%`), `frame_gates: true`
+  (median `presentation_interval_p95_ms` `17.54–18.24 ms`), `settle_gates: true`,
+  `evidence_gates: true`, `idle_gates: true` (`0` idle draws). Peak RSS/PSS
+  deltas vs `4d849ab` were `+2.82` to `+5.92 MiB` RSS / `+1.13` to `+4.03 MiB` PSS
+  (conservative peak bound `107.43–109.82 MB`, well below the `250 MB` limit).
+- **Docked Objects panel (`--panel-after`, `3 pairs × zoom 0.1`):** passed all
+  gates (`presentation_interval_p95_ms` `17.40–17.62 ms`, conservative peak
+  `135.34 MB`, `peak_rss +31.91 MiB` / `peak_pss +17.31 MiB`); docking reduces
+  canvas allocation width so the `-4.5% to -19.5%` CPU reduction reflects fewer
+  rendered canvas pixels rather than renderer speedup.
+- **7.6k / 10k / 20k resources & 20-cycle retention:** `bench-7616` bound
+  `104.85 MB` (`idle_cpu 0.089%`), `bench-10000` bound `109.74 MB` (`idle_cpu
+  0.087%`, settled raster `19.39 MiB < 32 MiB`), `prototype-10k` bound
+  `108.79 MB` (`idle_cpu 0.172%`), experimental `prototype-20k` bound
+  `122.51 MB` (`idle_cpu 0.197%`); `20`-cycle warmed retention deltas on 10k
+  objects were `<= +0.117 MiB` RSS / `<= +0.445 MiB` PSS across Objects,
+  Properties, Hide/Restore interface, Home/Editor, and Dark/Light theme cohorts.
+  Empty editor idle (`--new`): `40.82 MiB` RSS / `18.91 MiB` PSS; Home idle:
+  `49.55 MiB` RSS / `25.14 MiB` PSS.
+
+# Historical Validation — 2026-11-08: SideSketch 0.6.0 prototypes
 
 The release adds object navigation, owned screen frames, and native clickable
 prototypes. The drawing format is 5 only when those features require it; old

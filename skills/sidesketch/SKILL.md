@@ -25,6 +25,10 @@ offline image alone:
   edits. Do not rebuild its objects into a new document to simulate opening.
   See [connection.md](references/connection.md) for examples and failures.
 - Verify that discovery/inspection identifies the ready editor and document.
+  If the window is currently showing the **Home** screen (`state_page` reports
+  `"start_screen": true`), read-only inspection leaves Home visible while
+  mutating edits (`apply_edits`, `compose`, `compose_html`), `focus_canvas`,
+  and undo/redo reveal the editor canvas automatically.
   Use desktop window inspection/activation if available to reveal a hidden
   window. `focus_canvas` frames content inside a window; it does not activate
   that desktop window. Do not change compositor settings to reveal it.
