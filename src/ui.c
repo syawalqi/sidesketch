@@ -486,10 +486,8 @@ void app_changed(App *a, const char *actor) {
   if (a->save_timer)
     g_source_remove(a->save_timer);
   a->save_timer = g_timeout_add(500, autosave, a);
-  if (a->bridge) {
-    const char *ev = a->doc->last_reverse ? "undo" : "commit";
-    bridge_changed(a->bridge, ev, actor);
-  }
+  if (a->bridge)
+    bridge_changed(a->bridge, "changed", actor);
   app_refresh(a);
   app_schedule_cleanup(a);
 }
@@ -3292,6 +3290,71 @@ static void export_dialog(App *a) {
   gtk_window_present(GTK_WINDOW(win));
 }
 
+static void on_history_dialog_destroy(GtkWidget *w, gpointer data) {
+  UiOpContext *op = data;
+  if (!op)
+    return;
+  if (op->dialog_win == w)
+    op->dialog_win = NULL;
+  ui_op_free(op);
+}
+
+static void history_dialog(App *a) {
+  if (!a || !a->window || !a->doc)
+    return;
+  UiOpContext *op = ui_op_new(a, a->doc->generation, NULL, NULL);
+  if (!op)
+    return;
+  GtkWidget *body = NULL;
+  GtkWidget *win = modal_dialog_create(a, op, "Shared history", 560, 380,
+                                       "Close", NULL, &body, NULL, NULL);
+  GtkWidget *view = gtk_text_view_new();
+  gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE);
+  gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(view), FALSE);
+  gtk_text_view_set_monospace(GTK_TEXT_VIEW(view), TRUE);
+  gtk_widget_set_margin_start(view, 10);
+  gtk_widget_set_margin_end(view, 10);
+  gtk_widget_set_margin_top(view, 10);
+  gtk_widget_set_margin_bottom(view, 10);
+
+  GString *text = g_string_new(
+      "Original transaction authors; undo/redo remains chronological.\n\n");
+  GQueue *queues[] = {&a->doc->undo, &a->doc->redo};
+  for (int k = 0; k < 2; k++) {
+    for (GList *l = queues[k]->tail; l; l = l->prev) {
+      History *h = l->data;
+      GDateTime *time = g_date_time_new_from_unix_local(h->timestamp / 1000000);
+      char *stamp = time ? g_date_time_format(time, "%H:%M:%S") : g_strdup("--:--:--");
+      if (time)
+        g_date_time_unref(time);
+      g_string_append_printf(text,
+                             "%s  %s  %s  revisions %" G_GUINT64_FORMAT
+                             "–%" G_GUINT64_FORMAT "  (%zu bytes)\n",
+                             stamp, k ? "redo" : "undo", h->actor,
+                             h->revision_before, h->revision_after, h->bytes);
+      if (h->html_before || h->html_after)
+        g_string_append(text, "    HTML source / page state changed\n");
+      g_free(stamp);
+    }
+  }
+  gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
+                           text->str, -1);
+  g_string_free(text, TRUE);
+
+  GtkWidget *scroll = gtk_scrolled_window_new();
+  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll),
+                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_propagate_natural_width(
+      GTK_SCROLLED_WINDOW(scroll), FALSE);
+  gtk_scrolled_window_set_propagate_natural_height(
+      GTK_SCROLLED_WINDOW(scroll), FALSE);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), view);
+  box_add(body, scroll, TRUE);
+
+  g_signal_connect(win, "destroy", G_CALLBACK(on_history_dialog_destroy), op);
+  gtk_window_present(GTK_WINDOW(win));
+}
+
 static void action(App *a, const char *name) {
   if (a->playing && strcmp(name, "save"))
     return;
@@ -3329,6 +3392,10 @@ static void action(App *a, const char *name) {
   }
   if (!strcmp(name, "export")) {
     export_dialog(a);
+    return;
+  }
+  if (!strcmp(name, "history")) {
+    history_dialog(a);
     return;
   }
   if (!strcmp(name, "html-select") || !strcmp(name, "html-detach")) {
@@ -3717,9 +3784,7 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
     GtkWidget *item = button(a, names[i], acts[i], NULL);
     box_add(box, item, FALSE);
   }
-  GtkWidget *hist =
-      button(a, "Shared history…", "history", "Available in later G5 checkpoint");
-  gtk_widget_set_sensitive(hist, FALSE);
+  GtkWidget *hist = button(a, "Shared history…", "history", NULL);
   box_add(box, hist, FALSE);
   box_add(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
   box_add(box, label_new("Appearance", "muted"), FALSE);
@@ -3852,11 +3917,15 @@ static gboolean presence_expired(gpointer data) {
 }
 
 gboolean ui_input_pointer_press(App *a, const UiPointerEvent *ev) {
-  if (!a || !a->doc || !ev || a->playing)
+  if (!a || !a->doc || !ev)
     return FALSE;
   a->last_activity = g_get_monotonic_time();
   a->mouse_x = ev->x;
   a->mouse_y = ev->y;
+  if (prototype_press(a, ev))
+    return TRUE;
+  if (a->playing)
+    return FALSE;
   if (a->area)
     gtk_widget_grab_focus(a->area);
   if (ev->button == 2 || (ev->button == 1 && a->space)) {
@@ -3963,11 +4032,15 @@ gboolean ui_input_pointer_press(App *a, const UiPointerEvent *ev) {
 }
 
 void ui_input_pointer_motion(App *a, const UiPointerEvent *ev) {
-  if (!a || !a->doc || !ev || a->playing)
+  if (!a || !a->doc || !ev)
     return;
   a->last_activity = g_get_monotonic_time();
   a->mouse_x = ev->x;
   a->mouse_y = ev->y;
+  if (prototype_motion(a, ev))
+    return;
+  if (a->playing)
+    return;
   if (a->panning) {
     double px = a->drag_pan_x + ev->x - a->start_x,
            py = a->drag_pan_y + ev->y - a->start_y;
@@ -4074,9 +4147,13 @@ void ui_input_pointer_motion(App *a, const UiPointerEvent *ev) {
 }
 
 void ui_input_pointer_release(App *a, const UiPointerEvent *ev) {
-  if (!a || !a->doc || !ev || a->playing)
+  if (!a || !a->doc || !ev)
     return;
   a->last_activity = g_get_monotonic_time();
+  if (prototype_release(a, ev))
+    return;
+  if (a->playing)
+    return;
   if (a->panning) {
     app_navigation_finish_pan(a);
     return;
@@ -4124,9 +4201,13 @@ void ui_input_pointer_release(App *a, const UiPointerEvent *ev) {
 }
 
 gboolean ui_input_scroll(App *a, const UiScrollEvent *ev) {
-  if (!a || !a->doc || !ev || a->playing)
+  if (!a || !a->doc || !ev)
     return FALSE;
   a->last_activity = g_get_monotonic_time();
+  if (prototype_scroll(a, ev))
+    return TRUE;
+  if (a->playing)
+    return FALSE;
   if (ev->state & GDK_CONTROL_MASK) {
     double step = ev->is_surface ? ev->dy / 24.0 : ev->dy;
     zoom_at(a, a->zoom * pow(1.15, -step), a->mouse_x, a->mouse_y);
@@ -4160,7 +4241,11 @@ void ui_input_pinch_scale(App *a, double scale) {
 }
 
 gboolean ui_input_key_press(App *a, const UiKeyEvent *ev) {
-  if (!a || !a->doc || !ev || a->playing)
+  if (!a || !a->doc || !ev)
+    return FALSE;
+  if (prototype_key(a, ev))
+    return TRUE;
+  if (a->playing)
     return FALSE;
   guint mods = ev->state & gtk_accelerator_get_default_mod_mask();
   gboolean ctrl = (mods & GDK_CONTROL_MASK) != 0;
@@ -4661,12 +4746,17 @@ static void on_window_realize(GtkWidget *w, gpointer data) {
   }
 }
 
-static void open_startup_report(const char *error_text) {
+static void open_startup_report(const char *message) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
-  json_object_set_boolean_member(o, "ok", error_text == NULL);
-  if (error_text)
-    json_object_set_string_member(o, "error", error_text);
+  json_object_set_boolean_member(o, "ready", !message);
+  if (message) {
+    char *bounded = g_strndup(message, 512);
+    char *valid = g_utf8_make_valid(bounded, -1);
+    json_object_set_string_member(o, "message", valid);
+    g_free(valid);
+    g_free(bounded);
+  }
   char *json = json_string(n, FALSE),
        *line = g_strconcat(json, "\n", NULL);
   const char *ptr = line, *end = line + strlen(line);
@@ -4887,32 +4977,38 @@ static int app_run_full(int argc, char **argv, const char *path,
   a.next_generation = 1;
   a.doc->generation = a.next_generation;
   char *initial_bak = initial ? g_strconcat(initial, ".bak", NULL) : NULL;
-  if (!strict && initial &&
-      (g_file_test(initial, G_FILE_TEST_EXISTS) ||
-       g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR))) {
-    if (!g_file_test(initial, G_FILE_TEST_EXISTS) ||
-        !doc_lock(a.doc, initial, &startup_error) ||
-        !doc_load(a.doc, initial, &startup_error)) {
-      gboolean locked_err = startup_error && startup_error->message &&
-                            strstr(startup_error->message, "already open");
-      if (!locked_err && g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR)) {
-        GError *e = NULL;
-        gboolean saved = FALSE;
-        Doc *rec = doc_recover(initial, &saved, &e);
-        if (rec) {
-          doc_free(a.doc);
-          a.doc = rec;
-          a.doc->generation = a.next_generation;
-          a.save_failed = !saved;
-          g_clear_error(&startup_error);
-          startup_error = e;
-          e = NULL;
-        }
-        g_clear_error(&e);
+  if (!strict && initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
+    if (!doc_load(a.doc, initial, &startup_error) &&
+        g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR)) {
+      GError *e = NULL;
+      gboolean saved = FALSE;
+      Doc *rec = doc_recover(initial, &saved, &e);
+      if (rec) {
+        doc_free(a.doc);
+        a.doc = rec;
+        a.doc->generation = a.next_generation;
+        a.save_failed = !saved;
+        g_clear_error(&startup_error);
+        startup_error = e;
+        e = NULL;
       }
+      g_clear_error(&e);
     }
   } else if (!strict && initial) {
-    if (doc_lock(a.doc, initial, &startup_error)) {
+    if (g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR)) {
+      GError *e = NULL;
+      gboolean saved = FALSE;
+      Doc *rec = doc_recover(initial, &saved, &e);
+      if (rec) {
+        doc_free(a.doc);
+        a.doc = rec;
+        a.doc->generation = a.next_generation;
+        a.save_failed = !saved;
+        startup_error = e;
+        e = NULL;
+      }
+      g_clear_error(&e);
+    } else if (doc_lock(a.doc, initial, &startup_error)) {
       a.doc->dirty = TRUE;
       doc_save(a.doc, &startup_error);
     }

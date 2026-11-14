@@ -206,4 +206,10 @@ gboolean ui_input_key_press(App *a, const UiKeyEvent *ev);
 gboolean ui_input_key_release(App *a, const UiKeyEvent *ev);
 void ui_input_focus_leave(App *a);
 
+gboolean prototype_press(App *a, const UiPointerEvent *ev);
+gboolean prototype_motion(App *a, const UiPointerEvent *ev);
+gboolean prototype_release(App *a, const UiPointerEvent *ev);
+gboolean prototype_scroll(App *a, const UiScrollEvent *ev);
+gboolean prototype_key(App *a, const UiKeyEvent *ev);
+
 #endif
