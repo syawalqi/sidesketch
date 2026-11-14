@@ -122,6 +122,7 @@ static JsonNode *html_page_action(Client *c, const char *tool, JsonObject *args,
   if (!doc_apply_html(a->doc, id, NULL, NULL, jstr(args, "actor", "agent"),
                       FALSE, error))
     return NULL;
+  app_reveal_editor(a, FALSE);
   app_changed(a, jstr(args, "actor", "agent"));
   app_schedule_cleanup(a);
   return html_feedback(c, args, NULL, FALSE, TRUE, FALSE, error);
@@ -312,8 +313,10 @@ static void html_done(GObject *object, GAsyncResult *res, gpointer data) {
                             jstr(args, "actor", "agent"), dry, &error);
       if (ok) {
         gboolean changed = a->doc->rev != before;
-        if (changed)
+        if (changed) {
+          app_reveal_editor(a, FALSE);
           app_changed(a, jstr(args, "actor", "agent"));
+        }
         result = html_feedback(c, args, page, FALSE, changed, dry, &error);
         if (result && json_object_has_member(o, "compiler")) {
           JsonNode *stats =

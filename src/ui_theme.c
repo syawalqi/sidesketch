@@ -241,13 +241,37 @@ static char *theme_build_css(const ThemePalette *p) {
       "button.quiet-restore:hover{background:%s;border-color:%s;color:%s;}"
       "button.quiet-dock-toggle{min-width:28px;min-height:28px;padding:2px 8px;background:%s;border:1px solid %s;border-radius:8px;color:%s;}"
       "button.quiet-dock-toggle:hover{background:%s;color:%s;}"
-      "button:focus,togglebutton:focus,checkbutton:focus,entry:focus,treeview:focus{outline:2px solid %s;outline-offset:1px;}",
+      ".quiet-start-page,.quiet-start-page viewport{background:%s;color:%s;}"
+      ".quiet-start-title{font-size:24px;font-weight:700;color:%s;}"
+      "button.quiet-start-primary{background:%s;color:%s;border:1px solid %s;border-radius:5px;padding:7px 14px;font-weight:600;}"
+      "button.quiet-start-primary:hover{background:%s;}"
+      "button.quiet-start-secondary{background:%s;color:%s;border:1px solid %s;border-radius:5px;padding:7px 14px;}"
+      "button.quiet-start-secondary:hover{background:%s;border-color:%s;}"
+      "list.quiet-start-list{background:transparent;border-top:1px solid %s;}"
+      "row.quiet-start-row{background:transparent;border-bottom:1px solid %s;padding:10px 8px;border-radius:0;}"
+      "row.quiet-start-row:hover{background:%s;}"
+      "row.quiet-start-row:selected{background:%s;color:%s;}"
+      ".quiet-start-row-title{font-size:14px;font-weight:600;color:%s;}"
+      ".quiet-start-row-title.missing{color:%s;}"
+      "button.quiet-start-link{background:transparent;border:none;color:%s;padding:4px 8px;border-radius:4px;font-weight:500;}"
+      "button.quiet-start-link:hover{background:%s;color:%s;}"
+      "button.quiet-start-remove{background:transparent;border:none;color:%s;min-width:24px;min-height:24px;padding:2px 6px;border-radius:4px;}"
+      "button.quiet-start-remove:hover{background:%s;color:%s;}"
+      "button:focus,togglebutton:focus,checkbutton:focus,entry:focus,treeview:focus,row:focus{outline:2px solid %s;outline-offset:1px;}",
       p->dock_bg, p->border, p->dock_shadow, p->muted, p->surface, p->text,
       p->selected, p->accent, p->text, p->disabled, p->chrome, p->border,
       p->muted, p->muted, p->err_fg, p->muted, p->surface, p->border, p->text,
       p->selected, p->accent, p->text, p->dock_bg, p->border, p->text,
       p->dock_shadow, p->surface_hover, p->accent, p->text, p->dock_bg,
-      p->border, p->muted, p->surface_hover, p->text, p->accent);
+      p->border, p->muted, p->surface_hover, p->text,
+      p->canvas, p->text, p->text,
+      p->text, p->canvas, p->text, p->primary_hover,
+      p->surface, p->text, p->border, p->surface_hover, p->border_hover,
+      p->border, p->border, p->surface, p->selected, p->text,
+      p->text, p->err_fg,
+      p->muted, p->surface, p->text,
+      p->muted, p->surface_hover, p->text,
+      p->accent);
   return g_string_free(g, FALSE);
 }
 

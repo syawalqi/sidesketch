@@ -32,7 +32,7 @@ class Connection:
         self.file.close();self.socket.close()
 
 class RunningApp:
-    def __init__(self,runtime=None,drawing=None,binary=None,observe_start=None,startup_timeout=5):
+    def __init__(self,runtime=None,drawing=None,binary=None,observe_start=None,startup_timeout=5,editor=True):
         self.temp=tempfile.TemporaryDirectory(prefix='ld-integration-')
         self.root=Path(self.temp.name)
         self.env=os.environ|{'XDG_CONFIG_HOME':str(self.root/'config'),'XDG_DATA_HOME':str(self.root/'data')}
@@ -45,6 +45,8 @@ class RunningApp:
             copy=self.root/'workload.ldv.json'
             shutil.copyfile(drawing,copy)
             args.append(str(copy))
+        elif editor:
+            args.append('--new')
         self.process=subprocess.Popen(args,env=self.env,stdout=subprocess.DEVNULL,stderr=self.log)
         self.path=None
         if observe_start:observe_start(self)
@@ -456,5 +458,74 @@ class BridgeTests(unittest.TestCase):
             self.app.cli('viewport','--zoom',str(state['zoom']),
                          '--x',str(state['viewport']['x']),
                          '--y',str(state['viewport']['y']),'--compact')
+
+class HomeBridgeTests(unittest.TestCase):
+    def test_01_read_only_and_rejected_stay_on_home_then_apply_reveals(self):
+        app=RunningApp(editor=False)
+        try:
+            self.assertTrue(app.initial['start_screen'])
+            self.assertTrue(app.cli('capabilities').returncode==0)
+            self.assertTrue(app.cli('find').returncode==0)
+            out_svg=app.root/'home-ro.svg'
+            self.assertEqual(app.cli('export','--output',str(out_svg),'--format','svg').returncode,0)
+            self.assertTrue(out_svg.exists())
+            self.assertTrue(app.state()['start_screen'])
+
+            bad=app.apply([{'op':'move','id':'missing','dx':10,'expected_revision':1}])
+            self.assertFalse(bad['ok'])
+            self.assertTrue(app.state()['start_screen'])
+
+            st=app.state()
+            dry=app.connection.request(method='apply',document=st['id'],generation=st['generation'],
+                                       commands=[{'op':'create','shape':{'id':'dry','type':'rectangle','x':10,'y':10,'w':80,'h':50}}],
+                                       dry_run=True)
+            self.assertTrue(dry['ok'],dry)
+            self.assertTrue(app.state()['start_screen'])
+
+            good=app.apply([{'op':'create','shape':{'id':'reveal1','type':'rectangle','x':40,'y':40,'w':180,'h':90,'label':'Home Reveal'}}])
+            self.assertTrue(good['ok'],good)
+            after=app.state()
+            self.assertFalse(after['start_screen'])
+            self.assertIn('reveal1',[s['id'] for s in after['objects']])
+        finally:
+            app.close()
+
+    def test_02_focus_canvas_and_html_reveal_editor(self):
+        app=RunningApp(editor=False)
+        try:
+            st=app.state()
+            self.assertTrue(st['start_screen'])
+            ref={'session':st['session'],'document':st['id'],'generation':st['generation'],'revision':st['revision']}
+            dry_html={'canvas':ref,'page_id':'home-html','x':40,'y':40,'width':320,'dry_run':True,
+                      'html':'<!doctype html><html><body><div>Dry</div></body></html>'}
+            r=subprocess.run([app.binary,'bridge','agent','compose_html'],
+                             input=json.dumps(dry_html),text=True,capture_output=True,env=app.env,timeout=10)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertTrue(app.state()['start_screen'])
+
+            focus={'canvas':ref,'scope':{'kind':'region','x':0,'y':0,'w':400,'h':260}}
+            r=subprocess.run([app.binary,'bridge','agent','focus_canvas'],
+                             input=json.dumps(focus),text=True,capture_output=True,env=app.env,timeout=10)
+            self.assertEqual(r.returncode,0,r.stderr)
+            st2=app.state()
+            self.assertFalse(st2['start_screen'])
+            self.assertGreater(st2['zoom'],0.1)
+        finally:
+            app.close()
+
+    def test_03_compose_html_and_detach_reveal_editor(self):
+        app=RunningApp(editor=False)
+        try:
+            st=app.state()
+            self.assertTrue(st['start_screen'])
+            ref={'session':st['session'],'document':st['id'],'generation':st['generation'],'revision':st['revision']}
+            real_html={'canvas':ref,'page_id':'home-html-live','x':40,'y':40,'width':320,
+                       'html':'<!doctype html><html><body><div style="width:200px;height:60px;background:#335577">Live</div></body></html>'}
+            r=subprocess.run([app.binary,'bridge','agent','compose_html'],
+                             input=json.dumps(real_html),text=True,capture_output=True,env=app.env,timeout=10)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertFalse(app.state()['start_screen'])
+        finally:
+            app.close()
 
 if __name__=='__main__':unittest.main(verbosity=2)

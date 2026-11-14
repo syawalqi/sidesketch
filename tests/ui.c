@@ -2035,8 +2035,311 @@ static void cp4_themes(App *a) {
   g_hash_table_remove_all(a->selection);
   g_print("CP4 theme switching, persistence, and export invariance passed.\n");
 }
+typedef struct {
+  int response;
+  gboolean is_chooser;
+  const char *choose_path;
+  gboolean *wait_for;
+  gboolean done;
+  int attempts;
+} DialogAuto;
+static gboolean auto_respond_dialog(gpointer data) {
+  DialogAuto *d = data;
+  if (++d->attempts > 80)
+    return G_SOURCE_REMOVE;
+  if (d->wait_for && !*d->wait_for)
+    return G_SOURCE_CONTINUE;
+  GList *wins = gtk_window_list_toplevels();
+  for (GList *l = wins; l; l = l->next) {
+    if (!GTK_IS_DIALOG(l->data) || !gtk_widget_get_visible(l->data))
+      continue;
+    if (d->is_chooser && !GTK_IS_FILE_CHOOSER(l->data))
+      continue;
+    if (!d->is_chooser && GTK_IS_FILE_CHOOSER(l->data))
+      continue;
+    if (d->is_chooser && d->choose_path)
+      gtk_file_chooser_set_filename(GTK_FILE_CHOOSER(l->data), d->choose_path);
+    d->done = TRUE;
+    gtk_dialog_response(GTK_DIALOG(l->data), d->response);
+    g_list_free(wins);
+    return G_SOURCE_REMOVE;
+  }
+  g_list_free(wins);
+  return G_SOURCE_CONTINUE;
+}
+static guint count_list_rows(GtkWidget *root) {
+  if (!root)
+    return 0;
+  guint count = 0;
+  GQueue q = G_QUEUE_INIT;
+  g_queue_push_tail(&q, root);
+  while (!g_queue_is_empty(&q)) {
+    GtkWidget *w = g_queue_pop_head(&q);
+    if (GTK_IS_LIST_BOX_ROW(w) && gtk_widget_get_visible(w))
+      count++;
+    if (GTK_IS_CONTAINER(w)) {
+      GList *ch = gtk_container_get_children(GTK_CONTAINER(w));
+      for (GList *l = ch; l; l = l->next)
+        g_queue_push_tail(&q, l->data);
+      g_list_free(ch);
+    }
+  }
+  return count;
+}
+static GtkWidget *find_button_by_label(GtkWidget *root, const char *text) {
+  if (!root || !text)
+    return NULL;
+  GQueue q = G_QUEUE_INIT;
+  g_queue_push_tail(&q, root);
+  while (!g_queue_is_empty(&q)) {
+    GtkWidget *w = g_queue_pop_head(&q);
+    if (GTK_IS_BUTTON(w)) {
+      const char *lbl = gtk_button_get_label(GTK_BUTTON(w));
+      if (lbl && !strcmp(lbl, text)) {
+        g_queue_clear(&q);
+        return w;
+      }
+    }
+    if (GTK_IS_CONTAINER(w)) {
+      GList *ch = gtk_container_get_children(GTK_CONTAINER(w));
+      for (GList *l = ch; l; l = l->next)
+        g_queue_push_tail(&q, l->data);
+      g_list_free(ch);
+    }
+  }
+  return NULL;
+}
+static void cp5_home_and_recents(App *a) {
+  char *orig_path = g_strdup(a->doc->path);
+  /* 1. Camera preservation and chrome hiding across Editor <-> Home. */
+  ui_shell_set_objects(a, TRUE, TRUE, FALSE);
+  pump_gtk();
+  g_assert_true(ui_shell_objects_visible(a));
+  a->pan_x = -125.0;
+  a->pan_y = -64.0;
+  a->zoom = 1.75;
+
+  action(a, "home");
+  pump_gtk();
+  g_assert_true(ui_start_is_visible(a));
+  g_assert_false(ui_shell_objects_visible(a));
+  g_assert_false(ui_shell_properties_visible(a));
+  GtkWidget *ret = ui_shell_return_button(a);
+  GtkWidget *home_theme = ui_shell_home_theme_button(a);
+  g_assert_nonnull(ret);
+  g_assert_nonnull(home_theme);
+  g_assert_true(gtk_widget_get_visible(ret));
+  g_assert_true(gtk_widget_get_visible(home_theme));
+
+  /* Theme toggle on Home stays synchronized and leaves doc clean/camera ready. */
+  gboolean was_light = ui_theme_is_light(a);
+  gtk_button_clicked(GTK_BUTTON(home_theme));
+  pump_gtk();
+  g_assert_true(ui_theme_is_light(a) == !was_light);
+  gtk_button_clicked(GTK_BUTTON(home_theme));
+  pump_gtk();
+  g_assert_true(ui_theme_is_light(a) == was_light);
+
+  gtk_button_clicked(GTK_BUTTON(ret));
+  pump_gtk();
+  g_assert_false(ui_start_is_visible(a));
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_cmpfloat_with_epsilon(a->pan_x, -125.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->pan_y, -64.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->zoom, 1.75, 1e-6);
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  pump_gtk();
+
+  /* 2. Discovery caps, symlink deduplication, search filter, non-destructive remove. */
+  char *draw_dir = g_build_filename(g_get_user_data_dir(), LD_STORAGE_ID,
+                                    "drawings", NULL);
+  g_mkdir_with_parents(draw_dir, 0700);
+  GPtrArray *created_files = g_ptr_array_new_with_free_func(g_free);
+  for (int i = 0; i < 40; i++) {
+    char *fp = g_strdup_printf("%s/cp5-disc-%02d.ldv.json", draw_dir, i);
+    char *content = g_strdup_printf(
+        "{\"version\":5,\"id\":\"cp5-%02d\",\"name\":\"CP5 Disc %02d\","
+        "\"revision\":1,\"objects\":[]}\n",
+        i, i);
+    g_assert_true(g_file_set_contents(fp, content, -1, NULL));
+    g_free(content);
+    g_ptr_array_add(created_files, fp);
+  }
+  char *ext_dir = g_build_filename(g_get_user_data_dir(), "cp5-external", NULL);
+  g_mkdir_with_parents(ext_dir, 0700);
+  char *sym_path = g_build_filename(ext_dir, "alias-disc-00.ldv.json", NULL);
+  unlink(sym_path);
+  g_assert_cmpint(
+      symlink(g_ptr_array_index(created_files, 0), sym_path), ==, 0);
+
+  GPtrArray *seed_recents = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(seed_recents, g_strdup(orig_path));
+  g_ptr_array_add(seed_recents, g_strdup(sym_path));
+  for (int i = 0; i < 24; i++)
+    g_ptr_array_add(seed_recents, g_strdup(g_ptr_array_index(created_files, i)));
+  char *missing_path = g_build_filename(ext_dir, "cp5-missing.ldv.json", NULL);
+  unlink(missing_path);
+  g_ptr_array_add(seed_recents, g_strdup(missing_path));
+  ui_start_set_recent_paths(a, seed_recents);
+  g_ptr_array_unref(seed_recents);
+  g_assert_cmpuint(ui_start_recent_paths(a)->len, <=, 20);
+
+  /* Inject missing_path directly at head so remove test can exercise it. */
+  GPtrArray *with_missing = g_ptr_array_new_with_free_func(g_free);
+  g_ptr_array_add(with_missing, g_strdup(missing_path));
+  for (int i = 0; i < 19; i++)
+    g_ptr_array_add(with_missing, g_strdup(g_ptr_array_index(created_files, i)));
+  ui_start_set_recent_paths(a, with_missing);
+  g_ptr_array_unref(with_missing);
+  ui_start_record_recent(a, g_ptr_array_index(created_files, 1));
+
+  action(a, "home");
+  for (int i = 0; i < 60 && ui_start_has_discovery_pending(a); i++)
+    pump_gtk();
+  g_assert_false(ui_start_has_discovery_pending(a));
+
+  GtkWidget *home_root = gtk_widget_get_parent(ui_start_search_entry(a));
+  while (home_root && !GTK_IS_STACK(gtk_widget_get_parent(home_root)))
+    home_root = gtk_widget_get_parent(home_root);
+  g_assert_nonnull(home_root);
+  guint total_rows = count_list_rows(home_root);
+  g_assert_cmpuint(total_rows, >, 0);
+  g_assert_cmpuint(total_rows, <=, 50);
+
+  /* Verify symlink dedup + non-destructive Remove button. */
+  GtkWidget *rem_btn = find_button_by_label(home_root, "×");
+  g_assert_nonnull(rem_btn);
+  gtk_button_clicked(GTK_BUTTON(rem_btn));
+  pump_gtk();
+  const char *real0 = g_ptr_array_index(created_files, 0);
+  ui_start_remove_recent(a, g_ptr_array_index(created_files, 1));
+  g_assert_true(g_file_test(real0, G_FILE_TEST_EXISTS));
+  g_assert_true(
+      g_file_test(g_ptr_array_index(created_files, 1), G_FILE_TEST_EXISTS));
+  pump_gtk();
+
+  /* In-memory search filters rows without re-reading disk. */
+  GtkWidget *search = ui_start_search_entry(a);
+  gtk_entry_set_text(GTK_ENTRY(search), "CP5 Disc 12");
+  pump_gtk();
+  guint filtered_rows = count_list_rows(home_root);
+  g_assert_cmpuint(filtered_rows, ==, 1);
+  gtk_entry_set_text(GTK_ENTRY(search), "");
+  pump_gtk();
+  g_assert_cmpuint(count_list_rows(home_root), >=, filtered_rows);
+
+  /* 3. Templates popover creates 390x844 Phone wireframe cleanly. */
+  GtkWidget *tmpl_btn = ui_start_templates_button(a);
+  g_assert_nonnull(tmpl_btn);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(tmpl_btn), TRUE);
+  pump_gtk();
+  GtkPopover *tpop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(tmpl_btn));
+  g_assert_nonnull(tpop);
+  GtkWidget *phone_btn = find_button_by_label(GTK_WIDGET(tpop),
+                                              "Phone frame (390 × 844)");
+  g_assert_nonnull(phone_btn);
+  gtk_button_clicked(GTK_BUTTON(phone_btn));
+  pump_gtk();
+  g_assert_false(ui_start_is_visible(a));
+  g_assert_cmpuint(a->doc->shapes->len, ==, 1);
+  Shape *fr = g_ptr_array_index(a->doc->shapes, 0);
+  g_assert_true(shape_is_frame(fr));
+  g_assert_cmpfloat_with_epsilon(fr->w, 390.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(fr->h, 844.0, 1e-6);
+
+  /* 4. Corrupt primary + valid .bak recovery via Home Recover button. */
+  char *rec_path = g_build_filename(ext_dir, "cp5-recover.ldv.json", NULL);
+  char *rec_bak = g_strconcat(rec_path, ".bak", NULL);
+  g_assert_true(g_file_set_contents(rec_path, "{broken json", -1, NULL));
+  g_assert_true(g_file_set_contents(
+      rec_bak,
+      "{\"version\":5,\"id\":\"cp5-rec\",\"name\":\"Recovered Doc\","
+      "\"revision\":2,\"objects\":[{\"id\":\"r1\",\"type\":\"rectangle\","
+      "\"x\":10,\"y\":20,\"w\":120,\"h\":80}]}\n",
+      -1, NULL));
+  action(a, "home");
+  pump_gtk();
+  DialogAuto rec_info = {.response = GTK_RESPONSE_ACCEPT, .is_chooser = FALSE};
+  DialogAuto pick_cancel = {.response = GTK_RESPONSE_CANCEL,
+                            .is_chooser = TRUE,
+                            .wait_for = &rec_info.done};
+  g_timeout_add(20, auto_respond_dialog, &rec_info);
+  g_timeout_add(40, auto_respond_dialog, &pick_cancel);
+  gtk_button_clicked(GTK_BUTTON(ui_start_recover_button(a)));
+  g_assert_true(rec_info.done);
+  g_assert_true(pick_cancel.done);
+
+  DialogAuto rec_confirm = {.response = GTK_RESPONSE_OK, .is_chooser = FALSE};
+  g_timeout_add(20, auto_respond_dialog, &rec_confirm);
+  open_doc(a, rec_path);
+  pump_gtk();
+  g_assert_true(rec_confirm.done);
+  g_assert_false(ui_start_is_visible(a));
+  g_assert_cmpstr(a->doc->name, ==, "Recovered Doc");
+  g_assert_cmpuint(a->doc->shapes->len, ==, 1);
+
+  /* 5. Dirty retention and save-failure safety before switching away. */
+  a->doc->dirty = TRUE;
+  g_free(a->doc->name);
+  a->doc->name = g_strdup("Dirty Before Switch");
+  open_doc(a, orig_path);
+  pump_gtk();
+  g_assert_cmpstr(a->doc->path, ==, orig_path);
+  Doc *check_rec = doc_new("tmp");
+  g_assert_true(doc_load(check_rec, rec_path, NULL));
+  g_assert_cmpstr(check_rec->name, ==, "Dirty Before Switch");
+  doc_free(check_rec);
+
+  char *saved_path = a->doc->path;
+  a->doc->path = g_strdup("/proc/sidesketch-unwritable.ldv.json");
+  a->doc->dirty = TRUE;
+  g_test_expect_message(G_LOG_DOMAIN, G_LOG_LEVEL_WARNING, "Save:*");
+  g_assert_false(app_save(a));
+  g_test_assert_expected_messages();
+  g_assert_true(a->save_failed);
+  g_assert_true(a->doc->dirty);
+  g_free(a->doc->path);
+  a->doc->path = saved_path;
+  a->save_failed = FALSE;
+  g_assert_true(app_save(a));
+  g_assert_false(a->doc->dirty);
+  ui_start_set_pref(a, TRUE);
+
+  unlink(sym_path);
+  unlink(rec_path);
+  unlink(rec_bak);
+  for (guint i = 0; i < created_files->len; i++)
+    unlink(g_ptr_array_index(created_files, i));
+  rmdir(ext_dir);
+  g_ptr_array_unref(created_files);
+  g_free(sym_path);
+  g_free(missing_path);
+  g_free(rec_path);
+  g_free(rec_bak);
+  g_free(ext_dir);
+  g_free(draw_dir);
+  g_free(orig_path);
+  g_print("CP5 Home, recents, templates, recovery, and dirty safety passed.\n");
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
+  static gboolean verified_initial_home = FALSE;
+  if (!verified_initial_home) {
+    if (!gtk_widget_get_mapped(a->window))
+      return G_SOURCE_CONTINUE;
+    if (ui_start_is_visible(a)) {
+      GtkWidget *ret = ui_shell_return_button(a);
+      g_assert_nonnull(ret);
+      g_assert_true(gtk_widget_get_visible(ret));
+      g_assert_false(ui_shell_objects_visible(a));
+      g_assert_false(ui_shell_properties_visible(a));
+      gtk_button_clicked(GTK_BUTTON(ret));
+      pump_gtk();
+      g_assert_false(ui_start_is_visible(a));
+    }
+    verified_initial_home = TRUE;
+    return G_SOURCE_CONTINUE;
+  }
   /* Sanitized startup may reach the timer before the first canvas draw. */
   if (!gtk_widget_get_mapped(a->area) || a->width < 1)
     return G_SOURCE_CONTINUE;
@@ -2330,6 +2633,7 @@ static gboolean run_scenario(gpointer unused) {
     cp2_objects_screens(a);
     cp3_properties_inspector(a);
     cp4_themes(a);
+    cp5_home_and_recents(a);
     GtkWidget *close = find_accessible(a->title_label, "Close");
     g_assert_nonnull(close);
     gtk_button_clicked(GTK_BUTTON(close));

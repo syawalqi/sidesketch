@@ -347,6 +347,8 @@ gboolean app_apply(App *app, JsonArray *commands, const char *actor,
 void app_changed(App *app, const char *actor);
 void app_schedule_cleanup(App *app);
 void app_refresh(App *app);
+void app_reveal_editor(App *app, gboolean fit_or_explicit);
+gboolean ui_start_is_visible(App *app);
 void app_fit(App *app);
 gboolean app_save(App *app);
 int app_run(int argc, char **argv, const char *path);

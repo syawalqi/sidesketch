@@ -14,6 +14,12 @@ typedef struct {
   void (*build_chrome)(App *a);
   void (*zoom_step)(App *a, int delta);
   void (*responsive_legacy)(App *a, GtkAllocation *alloc);
+  gboolean (*switch_new_drawing)(App *a, const char *frame_label, double w,
+                                 double h);
+  void (*open_path)(App *a, const char *path);
+  void (*toggle_theme)(App *a);
+  void (*fit_drawing)(App *a);
+  void (*cancel_inline_edit)(App *a);
 } UiHooks;
 
 typedef enum {
@@ -21,7 +27,10 @@ typedef enum {
   UI_SIDE_PROPERTIES = 1,
 } UiSidePanel;
 
-/* Theme scaffold (full Dark/Light theme switching in CP4). */
+/* Shared bounded 4 KiB JSON header name reader for Home/menu recents. */
+char *ui_drawing_title_from_header(const char *path, const char *fallback);
+
+/* Theme palette and GTK CSS. */
 void ui_theme_init(App *a, const char *theme_name);
 void ui_theme_apply(App *a);
 void ui_theme_free(App *a);
@@ -29,13 +38,24 @@ const char *ui_theme_name(App *a);
 gboolean ui_theme_is_light(App *a);
 void ui_theme_set(App *a, const char *theme_name);
 
-/* Start / Home preference scaffold (full Home view in CP5). */
+/* Start / Home screen and recents manager. */
 void ui_start_init(App *a, gboolean show_start_screen);
 void ui_start_free(App *a);
 gboolean ui_start_pref(App *a);
 void ui_start_set_pref(App *a, gboolean show_start_screen);
 void ui_start_set_recent_paths(App *a, GPtrArray *paths);
 const GPtrArray *ui_start_recent_paths(App *a);
+void ui_start_record_recent(App *a, const char *path);
+void ui_start_remove_recent(App *a, const char *path);
+GtkWidget *ui_start_build(App *a, const UiHooks *hooks);
+void ui_start_show(App *a, gboolean initial_startup);
+void ui_start_show_editor(App *a, gboolean explicit_camera);
+gboolean ui_start_is_visible(App *a);
+void ui_start_refresh(App *a);
+void ui_start_on_editor_allocated(App *a);
+gboolean ui_start_needs_initial_fit(App *a);
+gboolean ui_start_has_discovery_pending(App *a);
+guint ui_start_recent_count(App *a);
 
 /* Lazy Properties right-drawer inspector. */
 GtkWidget *ui_inspector_create(App *a, const UiHooks *hooks);
@@ -94,6 +114,14 @@ void prototype_set_start(App *a);
 void prototype_edit_interaction(App *a);
 
 /* Widget accessors for focus, integration, and tests. */
+void ui_shell_select_page(App *a, const char *name);
+GtkWidget *ui_shell_return_button(App *a);
+GtkWidget *ui_shell_home_theme_button(App *a);
+GtkWidget *ui_start_search_entry(App *a);
+GtkWidget *ui_start_new_button(App *a);
+GtkWidget *ui_start_open_button(App *a);
+GtkWidget *ui_start_templates_button(App *a);
+GtkWidget *ui_start_recover_button(App *a);
 GtkWidget *ui_shell_app_menu_button(App *a);
 GtkWidget *ui_shell_properties_button(App *a);
 GtkWidget *ui_shell_objects_button(App *a);

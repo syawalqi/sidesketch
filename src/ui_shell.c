@@ -34,21 +34,30 @@ struct UiShell {
   int prev_area_w, prev_area_h;
 
   /* Header & cluster containers */
+  GtkWidget *app_stack;
+  GtkWidget *home_page;
   GtkWidget *root;
   GtkWidget *workspace;
   GtkWidget *overlay;
   GtkWidget *header_left;
   GtkWidget *header_right;
   GtkWidget *app_menu_btn;
+  GtkWidget *left_sep1;
+  GtkWidget *home_brand_lbl;
   GtkWidget *doc_title_label;
   GtkWidget *save_badge;
+  GtkWidget *left_sep2;
   GtkWidget *undo_btn;
   GtkWidget *redo_btn;
+  GtkWidget *home_return_btn;
+  GtkWidget *home_theme_btn;
   GtkWidget *objects_btn;
   GtkWidget *properties_btn;
   GtkWidget *screens_btn;
   GtkWidget *prototype_btn;
+  GtkWidget *right_play_sep;
   GtkWidget *play_btn;
+  GtkWidget *right_end_sep;
   GtkWidget *overflow_btn;
   GtkWidget *overflow_popover;
   GtkWidget *overflow_redo_btn;
@@ -127,10 +136,11 @@ static void apply_effective_state(UiShell *s) {
   int left_w = narrow ? UI_LEFT_NARROW : UI_LEFT_WIDE;
   int right_w = narrow ? UI_RIGHT_NARROW : UI_RIGHT_WIDE;
 
+  gboolean on_home = ui_start_is_visible(a);
   gboolean want_obj = s->req_objects;
   gboolean want_prop = s->req_properties;
 
-  if (a->playing || s->interface_hidden) {
+  if (a->playing || s->interface_hidden || on_home) {
     want_obj = FALSE;
     want_prop = FALSE;
   } else if (want_obj && want_prop) {
@@ -166,7 +176,7 @@ static void apply_effective_state(UiShell *s) {
             focus &&
             (focus == nav_panel || gtk_widget_is_ancestor(focus, nav_panel));
         navigator_close_cleanup(a);
-        if (had_focus && a->area && !a->playing)
+        if (had_focus && a->area && !a->playing && !on_home)
           gtk_widget_grab_focus(a->area);
       }
     }
@@ -193,11 +203,37 @@ static void apply_effective_state(UiShell *s) {
                                    want_prop);
   }
 
-  /* Header, dock, status bar, and restore control visibility. */
-  gboolean hide_chrome = s->interface_hidden && !a->playing;
-  gboolean show_editor_chrome = !a->playing && !hide_chrome;
+  /* Header, dock, status bar, Home vs Editor chrome, and restore control. */
+  gboolean hide_chrome = !on_home && s->interface_hidden && !a->playing;
+  gboolean show_editor_chrome = !on_home && !a->playing && !hide_chrome;
   if (a->title_label)
-    gtk_widget_set_visible(a->title_label, !hide_chrome);
+    gtk_widget_set_visible(a->title_label, on_home || !hide_chrome);
+  if (s->home_brand_lbl)
+    gtk_widget_set_visible(s->home_brand_lbl, on_home);
+  if (s->doc_title_label)
+    gtk_widget_set_visible(s->doc_title_label, !on_home);
+  if (s->save_badge)
+    gtk_widget_set_visible(s->save_badge, !on_home);
+  if (s->left_sep2)
+    gtk_widget_set_visible(s->left_sep2, !on_home);
+  if (s->undo_btn)
+    gtk_widget_set_visible(s->undo_btn, !on_home);
+
+  if (s->home_return_btn)
+    gtk_widget_set_visible(s->home_return_btn, on_home);
+  if (s->home_theme_btn)
+    gtk_widget_set_visible(s->home_theme_btn, on_home);
+  if (s->objects_btn)
+    gtk_widget_set_visible(s->objects_btn, !on_home);
+  if (s->properties_btn)
+    gtk_widget_set_visible(s->properties_btn, !on_home);
+  if (s->right_play_sep)
+    gtk_widget_set_visible(s->right_play_sep, !on_home);
+  if (s->play_btn)
+    gtk_widget_set_visible(s->play_btn, !on_home);
+  if (s->right_end_sep)
+    gtk_widget_set_visible(s->right_end_sep, !on_home);
+
   if (s->status_bar)
     gtk_widget_set_visible(s->status_bar, show_editor_chrome);
   if (a->toolbar)
@@ -208,15 +244,15 @@ static void apply_effective_state(UiShell *s) {
   if (s->restore_btn)
     gtk_widget_set_visible(s->restore_btn, hide_chrome);
 
-  /* Responsive header overflow below 740 px. */
+  /* Responsive header overflow below 740 px (editor mode only). */
   if (s->redo_btn)
-    gtk_widget_set_visible(s->redo_btn, !narrow);
+    gtk_widget_set_visible(s->redo_btn, !on_home && !narrow);
   if (s->screens_btn)
-    gtk_widget_set_visible(s->screens_btn, !narrow);
+    gtk_widget_set_visible(s->screens_btn, !on_home && !narrow);
   if (s->prototype_btn)
-    gtk_widget_set_visible(s->prototype_btn, !narrow);
+    gtk_widget_set_visible(s->prototype_btn, !on_home && !narrow);
   if (s->overflow_btn)
-    gtk_widget_set_visible(s->overflow_btn, narrow);
+    gtk_widget_set_visible(s->overflow_btn, !on_home && narrow);
 
   s->syncing = FALSE;
 }
@@ -472,6 +508,20 @@ static GtkWidget *make_pop_action(UiShell *s, const char *label,
   return b;
 }
 
+static void on_home_return_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  UiShell *s = data;
+  if (s && s->app)
+    ui_start_show_editor(s->app, FALSE);
+}
+
+static void on_home_theme_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  UiShell *s = data;
+  if (s && s->app && s->hooks.toggle_theme)
+    s->hooks.toggle_theme(s->app);
+}
+
 void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
                      GtkWidget **out_overlay) {
   UiShell *s = g_new0(UiShell, 1);
@@ -506,7 +556,14 @@ void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(app_menu),
                                 s->hooks.build_menu_popover(a, app_menu));
   gtk_box_pack_start(GTK_BOX(left), app_menu, FALSE, FALSE, 0);
-  gtk_box_pack_start(GTK_BOX(left), make_vsep(), FALSE, FALSE, 2);
+  GtkWidget *left_sep1 = make_vsep();
+  gtk_box_pack_start(GTK_BOX(left), left_sep1, FALSE, FALSE, 2);
+
+  GtkWidget *home_brand = gtk_label_new("SideSketch");
+  gtk_style_context_add_class(gtk_widget_get_style_context(home_brand),
+                              "quiet-doc-title");
+  gtk_widget_set_no_show_all(home_brand, TRUE);
+  gtk_box_pack_start(GTK_BOX(left), home_brand, FALSE, FALSE, 0);
 
   GtkWidget *doc_title = gtk_label_new("Untitled");
   gtk_label_set_ellipsize(GTK_LABEL(doc_title), PANGO_ELLIPSIZE_END);
@@ -521,7 +578,8 @@ void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
   gtk_style_context_add_class(gtk_widget_get_style_context(badge),
                               "quiet-badge");
   gtk_box_pack_start(GTK_BOX(left), badge, FALSE, FALSE, 2);
-  gtk_box_pack_start(GTK_BOX(left), make_vsep(), FALSE, FALSE, 2);
+  GtkWidget *left_sep2 = make_vsep();
+  gtk_box_pack_start(GTK_BOX(left), left_sep2, FALSE, FALSE, 2);
 
   GtkWidget *undo = make_history_btn(s, FALSE, "undo", "Undo (Ctrl+Z)");
   atk_object_set_name(gtk_widget_get_accessible(undo), "Undo");
@@ -535,18 +593,33 @@ void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
 
   s->header_left = left;
   s->app_menu_btn = app_menu;
+  s->left_sep1 = left_sep1;
+  s->home_brand_lbl = home_brand;
   s->doc_title_label = doc_title;
   s->save_badge = badge;
+  s->left_sep2 = left_sep2;
   s->undo_btn = undo;
   s->redo_btn = redo;
 
-  /* 2. Root VBox, horizontal workspace, overlay canvas */
+  /* 2. Root Stack (`home` + `editor`), VBox, horizontal workspace, overlay */
+  GtkWidget *stack = gtk_stack_new();
+  gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_NONE);
+  gtk_stack_set_homogeneous(GTK_STACK(stack), FALSE);
   GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   GtkWidget *workspace = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   GtkWidget *overlay = gtk_overlay_new();
-  gtk_container_add(GTK_CONTAINER(a->window), root);
+  gtk_container_add(GTK_CONTAINER(a->window), stack);
+  gtk_widget_show(root);
+  gtk_stack_add_named(GTK_STACK(stack), root, "editor");
+  GtkWidget *home_page = ui_start_build(a, &s->hooks);
+  if (home_page)
+    gtk_stack_add_named(GTK_STACK(stack), home_page, "home");
+  gtk_stack_set_visible_child_name(GTK_STACK(stack), "editor");
+  gtk_widget_show(stack);
   gtk_box_pack_start(GTK_BOX(root), workspace, TRUE, TRUE, 0);
 
+  s->app_stack = stack;
+  s->home_page = home_page;
   s->root = root;
   s->workspace = workspace;
   s->overlay = overlay;
@@ -876,11 +949,27 @@ void ui_shell_finalize(App *a) {
       g_signal_connect(sp, "closed", G_CALLBACK(on_screens_closed), s);
   }
 
-  gtk_box_pack_start(GTK_BOX(right), make_vsep(), FALSE, FALSE, 2);
+  GtkWidget *right_play_sep = make_vsep();
+  gtk_box_pack_start(GTK_BOX(right), right_play_sep, FALSE, FALSE, 2);
   adopt_header_widget(hbar, GTK_BOX(right), play_btn);
   if (play_btn)
     gtk_style_context_add_class(gtk_widget_get_style_context(play_btn),
                                 "quiet-play");
+
+  GtkWidget *home_ret = gtk_button_new_with_label("Return to drawing");
+  gtk_widget_set_tooltip_text(home_ret, "Return to the open canvas");
+  atk_object_set_name(gtk_widget_get_accessible(home_ret), "Return to drawing");
+  g_signal_connect(home_ret, "clicked", G_CALLBACK(on_home_return_clicked), s);
+  gtk_widget_set_no_show_all(home_ret, TRUE);
+  gtk_box_pack_start(GTK_BOX(right), home_ret, FALSE, FALSE, 0);
+
+  GtkWidget *home_theme = gtk_button_new_with_label("Light theme");
+  gtk_widget_set_tooltip_text(home_theme, "Switch light or dark theme");
+  atk_object_set_name(gtk_widget_get_accessible(home_theme), "Toggle theme");
+  g_signal_connect(home_theme, "clicked", G_CALLBACK(on_home_theme_clicked), s);
+  gtk_widget_set_no_show_all(home_theme, TRUE);
+  gtk_box_pack_start(GTK_BOX(right), home_theme, FALSE, FALSE, 0);
+
   gboolean has_end_chrome = FALSE;
   GList *rem = gtk_container_get_children(GTK_CONTAINER(hbar));
   for (GList *l = rem; l; l = l->next) {
@@ -894,8 +983,11 @@ void ui_shell_finalize(App *a) {
       has_end_chrome = TRUE;
   }
   g_list_free(rem);
-  if (has_end_chrome)
-    gtk_box_pack_start(GTK_BOX(right), make_vsep(), FALSE, FALSE, 2);
+  GtkWidget *right_end_sep = NULL;
+  if (has_end_chrome) {
+    right_end_sep = make_vsep();
+    gtk_box_pack_start(GTK_BOX(right), right_end_sep, FALSE, FALSE, 2);
+  }
 
   gtk_widget_show_all(right);
   gtk_header_bar_pack_end(hbar, right);
@@ -903,11 +995,15 @@ void ui_shell_finalize(App *a) {
   gtk_widget_set_no_show_all(a->title_label, TRUE);
 
   s->header_right = right;
+  s->home_return_btn = home_ret;
+  s->home_theme_btn = home_theme;
   s->objects_btn = obj_btn;
   s->properties_btn = props_btn;
   s->screens_btn = scr_btn;
   s->prototype_btn = proto_btn;
+  s->right_play_sep = right_play_sep;
   s->play_btn = play_btn;
+  s->right_end_sep = right_end_sep;
   s->overflow_btn = over;
   s->overflow_popover = opop;
   s->overflow_redo_btn = oredo;
@@ -1197,12 +1293,16 @@ void ui_shell_refresh(App *a) {
   if (s->redo_btn && a->doc)
     gtk_widget_set_sensitive(s->redo_btn, !g_queue_is_empty(&a->doc->redo));
 
+  if (s->home_theme_btn)
+    gtk_button_set_label(GTK_BUTTON(s->home_theme_btn),
+                         ui_theme_is_light(a) ? "Dark theme" : "Light theme");
+
   /* Contextual status-bar Properties affordance when selection > 0 & closed. */
   if (s->status_props_btn) {
     guint sel = a->selection ? g_hash_table_size(a->selection) : 0;
     gtk_widget_set_visible(s->status_props_btn,
                            sel > 0 && !s->eff_properties && !a->playing &&
-                               !s->interface_hidden);
+                               !s->interface_hidden && !ui_start_is_visible(a));
   }
 
   /* Highlight active tool in bottom dock + Shapes/More popovers. */
@@ -1239,9 +1339,9 @@ void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc) {
 
   /* Preserve world coordinate at the visual canvas center when dock/panel/window
    * resize changes a->area allocation, leaving zoom untouched. */
-  if (s->have_area_alloc && !a->opening && !a->playing && !a->panning &&
-      !a->dragging && a->zoom > 0 && s->prev_area_w > 1 && s->prev_area_h > 1 &&
-      new_w > 1 && new_h > 1 &&
+  if (s->have_area_alloc && !ui_start_is_visible(a) && !a->opening &&
+      !a->playing && !a->panning && !a->dragging && a->zoom > 0 &&
+      s->prev_area_w > 1 && s->prev_area_h > 1 && new_w > 1 && new_h > 1 &&
       (new_w != s->prev_area_w || new_h != s->prev_area_h)) {
     double world_cx = (s->prev_area_w / 2.0 - a->pan_x) / a->zoom;
     double world_cy = (s->prev_area_h / 2.0 - a->pan_y) / a->zoom;
@@ -1281,6 +1381,19 @@ void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc) {
     s->hooks.responsive_legacy(a, alloc);
 }
 
+void ui_shell_select_page(App *a, const char *name) {
+  if (!a || !a->shell || !a->shell->app_stack || !name)
+    return;
+  gtk_stack_set_visible_child_name(GTK_STACK(a->shell->app_stack), name);
+  apply_effective_state(a->shell);
+  ui_shell_refresh(a);
+}
+GtkWidget *ui_shell_return_button(App *a) {
+  return a && a->shell ? a->shell->home_return_btn : NULL;
+}
+GtkWidget *ui_shell_home_theme_button(App *a) {
+  return a && a->shell ? a->shell->home_theme_btn : NULL;
+}
 GtkWidget *ui_shell_app_menu_button(App *a) {
   return a && a->shell ? a->shell->app_menu_btn : NULL;
 }

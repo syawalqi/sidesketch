@@ -241,6 +241,7 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
   json_object_set_int_member(o, "protocol", 1);
   json_object_set_string_member(o, "editor_version", LD_VERSION);
   json_object_set_string_member(o, "mode", a->playing ? "preview" : "editor");
+  json_object_set_boolean_member(o, "start_screen", ui_start_is_visible(a));
   json_object_set_string_member(o, "active_screen", prototype_active(a));
   json_object_set_boolean_member(o, "prototype_editing", a->prototype_editing);
   json_object_set_boolean_member(o, "can_undo",
@@ -618,6 +619,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
         fail(error, "Object not found");
         return NULL;
       }
+      app_reveal_editor(a, TRUE);
       double x, y, w, h;
       shape_bounds(a->doc, s, &x, &y, &w, &h);
       a->zoom = CLAMP(MIN(MAX(1, a->width - 80) / (w + 40),
@@ -625,9 +627,10 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
                       LD_MIN_ZOOM, LD_MAX_ZOOM);
       a->pan_x = a->width / 2. - (x + w / 2) * a->zoom;
       a->pan_y = a->height / 2. - (y + h / 2) * a->zoom;
-    } else if (jbool(o, "fit", FALSE))
+    } else if (jbool(o, "fit", FALSE)) {
+      app_reveal_editor(a, TRUE);
       app_fit(a);
-    else {
+    } else {
       double z = jnum(o, "zoom", a->zoom),
              x = jnum(o, "x", -a->pan_x / a->zoom),
              y = jnum(o, "y", -a->pan_y / a->zoom);
@@ -636,6 +639,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
         fail(error, "Invalid viewport");
         return NULL;
       }
+      app_reveal_editor(a, TRUE);
       a->zoom = z;
       a->pan_x = -x * z;
       a->pan_y = -y * z;
@@ -650,6 +654,8 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
       fail(error, "Object not found");
       return NULL;
     }
+    if (*id || jbool(o, "reveal", FALSE))
+      app_reveal_editor(a, FALSE);
     g_free(a->highlight);
     a->highlight = g_strdup(id);
     if (s) {
@@ -759,6 +765,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
     }
     if (!doc_undo(a->doc, !strcmp(method, "redo"), error))
       return NULL;
+    app_reveal_editor(a, FALSE);
     app_changed(a, actor);
     return reply_state(a, o);
   }
@@ -815,6 +822,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
         a->agent_actor = g_strdup(actor);
       }
     }
+    app_reveal_editor(a, jbool(o, "reveal", FALSE));
     if (jbool(o, "reveal", FALSE) && !a->dragging && !a->panning)
       app_fit(a);
     app_refresh(a);
@@ -930,6 +938,7 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
       return NULL;
     }
     if (!strcmp(method, "viewport")) {
+      app_reveal_editor(a, TRUE);
       if (!opts.region)
         json_object_set_boolean_member(o, "fit", TRUE);
       else {
