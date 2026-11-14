@@ -5,7 +5,7 @@ CPPFLAGS += $(shell pkg-config --cflags $(PKGS)) -Isrc
 CFLAGS ?= -Os -g
 HARDENING_CFLAGS ?= -fstack-protector-strong -D_FORTIFY_SOURCE=2
 HARDENING_LDFLAGS ?= -Wl,-z,relro,-z,now
-CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter $(HARDENING_CFLAGS)
+CFLAGS += -std=c23 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter $(HARDENING_CFLAGS)
 LDFLAGS += $(HARDENING_LDFLAGS)
 LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
 CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/frames.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
@@ -17,6 +17,9 @@ HTML_SOURCES = src/html_compile.c src/svg.c src/text.c src/visual.c
 HTML_HEADERS = src/svg.h src/text.h src/visual.h
 HTML_FLAGS = $(shell pkg-config --cflags $(HTML_PKGS))
 HTML_LIBS = $(shell pkg-config --libs $(HTML_PKGS)) -lm
+GTK4_PKGS = gtk4 pangocairo gio-unix-2.0 json-glib-1.0
+GTK4_FLAGS = $(shell pkg-config --cflags $(GTK4_PKGS)) -Isrc
+GTK4_LIBS = $(shell pkg-config --libs $(GTK4_PKGS)) -lz -lm
 OBJECTS = $(SOURCES:src/%.c=build/%.o)
 SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
 
@@ -78,6 +81,12 @@ build/test-navigation-ui: tests/navigation_ui.c $(SOURCES) $(NATIVE_HEADERS) Mak
 build/test-html-resource: tests/html_resource_ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GUI_SOURCES) $(AGENT_SOURCES) $(LDLIBS) -o $@
+build/sidesketch-viewer4: src/viewer4.c $(CORE_SOURCES) src/ld.h src/file_io.h src/text.h src/visual.h Makefile
+	@mkdir -p build
+	$(CC) $(GTK4_FLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_SOURCES) $(GTK4_LIBS) -o $@
+build/sidesketch-viewer4-sanitize: src/viewer4.c $(CORE_SOURCES) src/ld.h src/file_io.h src/text.h src/visual.h Makefile
+	@mkdir -p build
+	$(CC) $(GTK4_FLAGS) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $< $(CORE_SOURCES) $(GTK4_LIBS) -o $@
 
 # Experimental 20k binaries are never installed.
 build/sidesketch-stress20k: $(SOURCES) $(NATIVE_HEADERS) Makefile

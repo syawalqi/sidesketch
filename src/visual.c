@@ -43,6 +43,7 @@ struct Visual {
  * eviction. Access is confined to the model/compiler thread, like Shape
  * parsing. */
 static GHashTable *vectors;
+static gboolean bad(GError **error, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
 static gboolean bad(GError **error, const char *fmt, ...) {
   va_list args;
   va_start(args, fmt);

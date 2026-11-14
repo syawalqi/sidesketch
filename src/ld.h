@@ -164,11 +164,13 @@ const char *prototype_active(App *a);
 void prototype_resize(App *a);
 gboolean prototype_draw(App *a, cairo_t *cr);
 void prototype_overlay(App *a, cairo_t *cr);
+#if !GTK_CHECK_VERSION(4, 0, 0)
 gboolean prototype_press(App *a, GdkEventButton *event);
 gboolean prototype_release(App *a, GdkEventButton *event);
 gboolean prototype_motion(App *a, GdkEventMotion *event);
 gboolean prototype_scroll(App *a, GdkEventScroll *event);
 gboolean prototype_key(App *a, GdkEventKey *event);
+#endif
 void prototype_cancel_link(App *a);
 void navigator_create(App *a, GtkWidget *host);
 void navigator_toggle(App *a, gboolean search);
@@ -295,6 +297,7 @@ void render_layout_cache_end(void);
 SceneCache *scene_cache_new(void);
 void scene_cache_set_interactive(SceneCache *cache, gboolean enabled);
 void scene_cache_set_light(SceneCache *cache, gboolean light);
+void scene_cache_set_target_scale(SceneCache *cache, double scale);
 void scene_cache_draw_shape(SceneCache *cache, cairo_t *cr, Doc *doc, Shape *s);
 void scene_cache_free(SceneCache *cache);
 void scene_cache_draw(SceneCache *cache, cairo_t *cr, Doc *doc,

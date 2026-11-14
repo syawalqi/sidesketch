@@ -42,7 +42,7 @@ struct SceneCache {
   cairo_rectangle_int_t damage;
   gboolean damaged;
   gsize bytes;
-  double scale, font_dpi;
+  double scale, target_scale, font_dpi;
   gboolean interactive, overview;
   double detail_zoom, detail_scale, font_pixels;
   gboolean raster_grid, light_theme;
@@ -184,6 +184,10 @@ SceneCache *scene_cache_new(void) {
   c->ordered = g_ptr_array_new();
   c->large = g_ptr_array_new();
   return c;
+}
+void scene_cache_set_target_scale(SceneCache *c, double scale) {
+  if (c)
+    c->target_scale = isfinite(scale) && scale > 0 ? scale : 0;
 }
 void scene_cache_free(SceneCache *c) {
   if (!c)
@@ -663,7 +667,7 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
   prepare(c, d, hidden);
   double sx, sy;
   cairo_surface_get_device_scale(cairo_get_target(cr), &sx, &sy);
-  double scale = MAX(sx, sy);
+  double scale = c->target_scale > 0 ? c->target_scale : MAX(sx, sy);
   if (!isfinite(scale) || scale <= 0)
     scale = 1;
   cairo_matrix_t matrix;

@@ -19,6 +19,7 @@ typedef struct {
   char previous;
   GError **error;
 } Svg;
+static gboolean fail_svg(Svg *s, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
 static gboolean fail_svg(Svg *s, const char *fmt, ...) {
   if (s->error && *s->error)
     return FALSE;
