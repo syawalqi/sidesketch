@@ -1,4 +1,5 @@
 #include "ld.h"
+#include "ui_internal.h"
 
 static void apply(App *a, JsonArray *commands) {
   GError *error = NULL;
@@ -257,11 +258,9 @@ static void screen_action(GtkButton *button, gpointer data) {
     frame_assign(a, gtk_combo_box_get_active_id(GTK_COMBO_BOX(combo)));
   gtk_widget_destroy(dialog);
 }
-void frame_ui_create(App *a) {
-  GtkWidget *menu = gtk_menu_button_new(), *popover = gtk_popover_new(menu),
-            *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-  gtk_button_set_label(GTK_BUTTON(menu), "Screens");
-  g_object_set_data(G_OBJECT(menu), "editor-control", GINT_TO_POINTER(1));
+GtkWidget *frame_ui_build_menu_box(App *a, GtkWidget *popover) {
+  (void)popover;
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   const char *names[] = {"Custom screen…",
                          "Phone · 390 × 844…",
                          "Desktop · 1440 × 900…",
@@ -275,6 +274,13 @@ void frame_ui_create(App *a) {
     g_signal_connect(b, "clicked", G_CALLBACK(screen_action), a);
     gtk_box_pack_start(GTK_BOX(box), b, FALSE, FALSE, 0);
   }
+  return box;
+}
+void frame_ui_create(App *a) {
+  GtkWidget *menu = gtk_menu_button_new(), *popover = gtk_popover_new(menu),
+            *box = frame_ui_build_menu_box(a, popover);
+  gtk_button_set_label(GTK_BUTTON(menu), "Screens");
+  g_object_set_data(G_OBJECT(menu), "editor-control", GINT_TO_POINTER(1));
   gtk_container_add(GTK_CONTAINER(popover), box);
   gtk_widget_show_all(box);
   gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);

@@ -83,6 +83,10 @@ void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc);
 void ui_shell_on_navigator_changed(App *a, gboolean open,
                                    gboolean explicit_user);
 void navigator_close_cleanup(App *a);
+gboolean navigator_has_pending_update(App *a);
+gboolean navigator_is_screens_tab(App *a);
+GtkWidget *frame_ui_build_menu_box(App *a, GtkWidget *popover);
+void prototype_set_start(App *a);
 
 /* Widget accessors for focus, integration, and tests. */
 GtkWidget *ui_shell_app_menu_button(App *a);

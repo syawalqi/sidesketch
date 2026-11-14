@@ -504,11 +504,13 @@ static void edit_interaction(App *a) {
   g_free(id);
   gtk_widget_destroy(d);
 }
-static void set_start(App *a) {
+void prototype_set_start(App *a) {
+  if (!a || a->playing || a->dragging || g_hash_table_size(a->locked))
+    return;
   Shape *s = selected_shape(a);
   if (!shape_is_frame(s))
     s = shape_screen(a->doc, s);
-  if (!s || a->dragging)
+  if (!s)
     return;
   JsonArray *commands = commands_new();
   for (guint i = 0; i < a->doc->shapes->len; i++) {
@@ -541,7 +543,7 @@ static void clicked(GtkButton *b, gpointer data) {
   else if (!a->playing && op == 5)
     edit_interaction(a);
   else if (!a->playing && op == 6)
-    set_start(a);
+    prototype_set_start(a);
 }
 static GtkWidget *button(App *a, const char *label, int op) {
   GtkWidget *b = gtk_button_new_with_label(label);

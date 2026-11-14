@@ -885,6 +885,255 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   ui_shell_set_properties(a, FALSE, TRUE);
 }
 
+static guint count_tree_rows(GtkTreeModel *model, GtkTreeIter *parent) {
+  guint total = 0;
+  GtkTreeIter iter;
+  if (!gtk_tree_model_iter_children(model, &iter, parent))
+    return 0;
+  do {
+    total += 1 + count_tree_rows(model, &iter);
+  } while (gtk_tree_model_iter_next(model, &iter));
+  return total;
+}
+
+static void pump_navigator(App *a) {
+  gint64 deadline = g_get_monotonic_time() + 5000000;
+  do {
+    pump_gtk();
+    if (!navigator_has_pending_update(a))
+      break;
+    g_usleep(1000);
+  } while (g_get_monotonic_time() < deadline);
+  g_assert_false(navigator_has_pending_update(a));
+}
+
+static void cp2_objects_screens(App *a) {
+  GtkWidget *nav_tree = find_named_widget(a->window, "object-tree");
+  GtkWidget *nav_search = find_named_widget(a->window, "object-search");
+  GtkWidget *tab_obj = find_accessible(a->window, "Objects tab");
+  GtkWidget *tab_scr = find_accessible(a->window, "Screens tab");
+  GtkWidget *close_btn = find_accessible(a->window, "Close Objects");
+  GtkWidget *start_btn = find_accessible(a->window, "Make starting screen");
+  GtkWidget *add_btn = find_accessible(a->window, "Add screen");
+  g_assert_nonnull(nav_tree);
+  g_assert_nonnull(nav_search);
+  g_assert_nonnull(tab_obj);
+  g_assert_nonnull(tab_scr);
+  g_assert_nonnull(close_btn);
+  g_assert_nonnull(start_btn);
+  g_assert_nonnull(add_btn);
+
+  GtkTreeModel *model = gtk_tree_view_get_model(GTK_TREE_VIEW(nav_tree));
+  g_assert_nonnull(model);
+  g_assert_false(navigator_visible(a));
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 0);
+  g_assert_false(navigator_has_pending_update(a));
+
+  /* Open Objects tab and verify shared single-model population + Screens count. */
+  ui_shell_set_objects(a, TRUE, TRUE, FALSE);
+  pump_navigator(a);
+  g_assert_true(navigator_visible(a));
+  g_assert_false(navigator_is_screens_tab(a));
+  g_assert_false(gtk_widget_get_visible(start_btn));
+  char *expected_scr_lbl = g_strdup_printf("Screens %u", a->doc->frame_count);
+  g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(tab_scr)), ==, expected_scr_lbl);
+  g_free(expected_scr_lbl);
+  guint all_rows = count_tree_rows(model, NULL);
+  g_assert_cmpuint(all_rows, >=, a->doc->frame_count);
+
+  /* Switch to Screens tab on the same model: only root frame rows remain. */
+  gtk_button_clicked(GTK_BUTTON(tab_scr));
+  pump_navigator(a);
+  g_assert_true(navigator_is_screens_tab(a));
+  g_assert_true(gtk_tree_view_get_model(GTK_TREE_VIEW(nav_tree)) == model);
+  g_assert_true(gtk_widget_get_visible(start_btn));
+  g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==,
+                  (gint)a->doc->frame_count);
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, a->doc->frame_count);
+
+  /* Select first screen row and toggle starting screen cleanly from Screens tab. */
+  GtkTreeIter first_scr;
+  g_assert_true(gtk_tree_model_get_iter_first(model, &first_scr));
+  char *first_id = NULL, *first_text = NULL;
+  gtk_tree_model_get(model, &first_scr, 0, &first_id, 1, &first_text, -1);
+  g_assert_nonnull(first_id);
+  gtk_tree_selection_select_iter(
+      gtk_tree_view_get_selection(GTK_TREE_VIEW(nav_tree)), &first_scr);
+  pump_gtk();
+  g_assert_true(g_hash_table_contains(a->selection, first_id));
+  g_assert_true(gtk_widget_get_sensitive(start_btn));
+  gtk_button_clicked(GTK_BUTTON(start_btn));
+  pump_navigator(a);
+  g_assert_true(doc_find(a->doc, first_id)->prototype_start);
+  g_assert_true(gtk_tree_model_get_iter_first(model, &first_scr));
+  g_free(first_text);
+  gtk_tree_model_get(model, &first_scr, 1, &first_text, -1);
+  g_assert_true(g_str_has_prefix(first_text, "▶ "));
+  g_free(first_text);
+  g_free(first_id);
+
+  /* Verify + Add screen popover contains frame/preset/assign/unframe actions. */
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(add_btn), TRUE);
+  pump_gtk();
+  GtkPopover *add_pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(add_btn));
+  g_assert_nonnull(add_pop);
+  g_assert_true(gtk_widget_get_visible(GTK_WIDGET(add_pop)));
+  g_assert_nonnull(find_accessible(GTK_WIDGET(add_pop), "Phone · 390 × 844…"));
+  g_assert_nonnull(
+      find_accessible(GTK_WIDGET(add_pop), "Move selection to screen…"));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(add_btn), FALSE);
+  pump_gtk();
+
+  /* Case-insensitive label & ID search inside Screens tab, then return to Objects. */
+  gtk_entry_set_text(GTK_ENTRY(nav_search), "screen-b");
+  gint64 search_wait = g_get_monotonic_time() + 250000;
+  while (g_get_monotonic_time() < search_wait) {
+    pump_gtk();
+    g_usleep(1000);
+  }
+  pump_navigator(a);
+  g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, 1);
+  gtk_entry_set_text(GTK_ENTRY(nav_search), "");
+  search_wait = g_get_monotonic_time() + 250000;
+  while (g_get_monotonic_time() < search_wait) {
+    pump_gtk();
+    g_usleep(1000);
+  }
+  pump_navigator(a);
+  gtk_button_clicked(GTK_BUTTON(tab_obj));
+  pump_navigator(a);
+  g_assert_false(navigator_is_screens_tab(a));
+
+  /* External create/update/delete synchronization including selected deletion. */
+  JsonNode *ext = agent(
+      a,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"cp2-ext-item\",\"type\":\"rounded\","
+      "\"x\":90,\"y\":90,\"w\":120,\"h\":50,\"label\":\"CP2 Initial\"}}]",
+      NULL);
+  g_assert_nonnull(ext);
+  json_node_free(ext);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp2-ext-item");
+  pump_navigator(a);
+  char *upd_cmd = g_strdup_printf(
+      "[{\"op\":\"update\",\"id\":\"cp2-ext-item\",\"expected_revision\":%" G_GUINT64_FORMAT ","
+      "\"changes\":{\"label\":\"CP2 Renamed\"}}]",
+      doc_find(a->doc, "cp2-ext-item")->rev);
+  ext = agent(a, upd_cmd, NULL);
+  g_free(upd_cmd);
+  g_assert_nonnull(ext);
+  json_node_free(ext);
+  pump_navigator(a);
+  char *del_cmd = g_strdup_printf(
+      "[{\"op\":\"delete\",\"id\":\"cp2-ext-item\",\"expected_revision\":%" G_GUINT64_FORMAT "}]",
+      doc_find(a->doc, "cp2-ext-item")->rev);
+  ext = agent(a, del_cmd, NULL);
+  g_free(del_cmd);
+  g_assert_nonnull(ext);
+  json_node_free(ext);
+  pump_navigator(a);
+  g_assert_false(g_hash_table_contains(a->selection, "cp2-ext-item"));
+
+  /* Arm search debounce timer, then close via drawer × button:
+   * assert 0 retained rows, 0 timers, and focus restored to canvas. */
+  gtk_entry_set_text(GTK_ENTRY(nav_search), "Question");
+  g_assert_true(navigator_has_pending_update(a));
+  gtk_button_clicked(GTK_BUTTON(close_btn));
+  pump_gtk();
+  g_assert_false(navigator_visible(a));
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 0);
+  g_assert_false(navigator_has_pending_update(a));
+  g_assert_true(gtk_window_get_focus(GTK_WINDOW(a->window)) == a->area);
+
+  /* Switch to an isolated second document with 10,000 shapes across 4 screens.
+   * Keep Objects closed during document switch & initial edits: prove 0 rows/timers. */
+  Doc *big = doc_new("CP2 Ten Thousand");
+  big->path = g_build_filename(g_get_user_data_dir(), "cp2-10k.ldv.json", NULL);
+  JsonArray *batch = commands_new();
+  for (int f = 0; f < 4; f++) {
+    char *fid = g_strdup_printf("cp2-scr-%d", f);
+    char *flbl = g_strdup_printf("Screen %d", f);
+    Shape *fr = shape_new("frame", f * 480.0, 0, 390, 844);
+    shape_string_set(&fr->id, fid);
+    shape_string_set(&fr->label, flbl);
+    commands_add(batch, command_create(fr));
+    shape_free(fr);
+    g_free(fid);
+    g_free(flbl);
+  }
+  for (int i = 0; i < 9995; i++) {
+    char *sid = g_strdup_printf("cp2-item-%05d", i);
+    char *lbl = g_strdup_printf(i == 9876 ? "Needle10kTarget" : "Item %05d", i);
+    char *scr = g_strdup_printf("cp2-scr-%d", i % 4);
+    Shape *r = shape_new("rounded", (i % 4) * 480.0 + 20.0, (i / 4) * 12.0, 80, 10);
+    shape_string_set(&r->id, sid);
+    shape_string_set(&r->label, lbl);
+    shape_string_set(&r->screen, scr);
+    if ((i % 4) == 0 && i < 100)
+      shape_string_set(&r->parent, "cp2-grp");
+    commands_add(batch, command_create(r));
+    shape_free(r);
+    g_free(sid);
+    g_free(lbl);
+    g_free(scr);
+  }
+  g_assert_true(doc_apply(big, batch, "test", NULL));
+  json_array_unref(batch);
+
+  gtk_entry_set_text(GTK_ENTRY(nav_search), "");
+  g_assert_true(switch_doc(a, big));
+  pump_gtk();
+  g_assert_false(navigator_visible(a));
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 0);
+  g_assert_false(navigator_has_pending_update(a));
+
+  /* Open Objects on 10k doc, inject an external edit mid-chunked rebuild,
+   * verify bounded completion and exact count (4 screens + 1 group + 10001 items). */
+  ui_shell_set_objects(a, TRUE, TRUE, FALSE);
+  g_main_context_iteration(NULL, FALSE);
+  JsonNode *mid = agent(
+      a,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"cp2-mid-rebuild\",\"type\":\"rectangle\","
+      "\"screen\":\"cp2-scr-0\",\"x\":30,\"y\":30,\"w\":40,\"h\":20,\"label\":\"MidAdd\"}}]",
+      NULL);
+  g_assert_nonnull(mid);
+  json_node_free(mid);
+  pump_navigator(a);
+  /* Top-level rows are the 4 screens; total rows include 4 screens + 1 group + 9996 items. */
+  g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, 4);
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 4 + 1 + 9996);
+
+  /* Search in 10k doc finds Needle10kTarget under its screen, then closes cleanly. */
+  gtk_entry_set_text(GTK_ENTRY(nav_search), "Needle10k");
+  search_wait = g_get_monotonic_time() + 250000;
+  while (g_get_monotonic_time() < search_wait) {
+    pump_gtk();
+    g_usleep(1000);
+  }
+  pump_navigator(a);
+  g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, 1);
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 2);
+
+  gtk_entry_set_text(GTK_ENTRY(nav_search), "");
+  search_wait = g_get_monotonic_time() + 250000;
+  while (g_get_monotonic_time() < search_wait) {
+    pump_gtk();
+    g_usleep(1000);
+  }
+  pump_navigator(a);
+
+  gtk_button_clicked(GTK_BUTTON(tab_scr));
+  pump_navigator(a);
+  g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, 4);
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 4);
+
+  gtk_button_clicked(GTK_BUTTON(close_btn));
+  pump_gtk();
+  g_assert_false(navigator_visible(a));
+  g_assert_cmpuint(count_tree_rows(model, NULL), ==, 0);
+  g_assert_false(navigator_has_pending_update(a));
+}
+
 static gboolean set_visual(gpointer data) {
   App *a = data;
   g_assert_cmpuint(g_hash_table_size(a->locked), >, 0);
@@ -1598,6 +1847,7 @@ static gboolean run_scenario(gpointer unused) {
     g_free(st);
     g_free(rect_id);
     g_free(ellipse_id);
+    cp2_objects_screens(a);
     GtkWidget *close = find_accessible(a->title_label, "Close");
     g_assert_nonnull(close);
     gtk_button_clicked(GTK_BUTTON(close));
