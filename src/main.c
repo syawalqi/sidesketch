@@ -21,33 +21,6 @@ int main(int argc, char **argv) {
     }
     return mcp_run();
   }
-  if (argc > 1 && !strcmp(argv[1], "--new")) {
-    if (argc > 3 || (argc == 3 && (!*argv[2] || strlen(argv[2]) > 4096)))
-      return 2;
-    return app_new(1, argv, argc == 3 ? argv[2] : "Untitled");
-  }
-  /* Connector startup: stdout is a private, bounded readiness pipe. */
-  if (argc > 1 && !strcmp(argv[1], "--open-existing")) {
-    if (argc != 3 || !g_path_is_absolute(argv[2]))
-      return 2;
-    return app_open_existing(1, argv, argv[2]);
-  }
-  if (argc > 1 && !strcmp(argv[1], "--version")) {
-    puts(LD_VERSION);
-    return 0;
-  }
-  if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-    puts("SideSketch " LD_VERSION "\nUsage: sidesketch [drawing.ldv.json]\n"
-         "  sidesketch --new [NAME]\n  sidesketch mcp\n"
-         "  sidesketch bridge COMMAND --help\n  sidesketch export FILE "
-         "--output FILE [OPTIONS]\n"
-         "Export options: --format svg|png|text --background "
-         "canvas|transparent|HEX\n"
-         "  --theme dark|light --scale 1|2 --region X Y W H --id ID\n"
-         "  --title TEXT --legend TEXT --frame --columns 40..240 --ascii "
-         "--fenced --wrapper NAME");
-    return 0;
-  }
   if (argc > 1 && !strcmp(argv[1], "export")) {
     if (argc < 3 || !strcmp(argv[2], "--help")) {
       puts("sidesketch export FILE --output FILE [--format svg|png|text]\n"
@@ -150,5 +123,74 @@ int main(int argc, char **argv) {
     g_printerr("Invalid export arguments; use sidesketch export --help\n");
     return 2;
   }
-  return app_run(argc, argv, argc > 1 ? argv[1] : NULL);
+
+  const char *cli_renderer = NULL;
+  GPtrArray *rem = g_ptr_array_new();
+  g_ptr_array_add(rem, argv[0]);
+  for (int i = 1; i < argc; i++) {
+    const char *arg = argv[i];
+    if (!strcmp(arg, "--renderer")) {
+      g_printerr("Missing value for --renderer (expected auto, vulkan, opengl, "
+                 "or cairo)\n");
+      g_ptr_array_unref(rem);
+      return 2;
+    }
+    if (g_str_has_prefix(arg, "--renderer=")) {
+      const char *val = arg + strlen("--renderer=");
+      if (strcmp(val, "auto") && strcmp(val, "vulkan") &&
+          strcmp(val, "opengl") && strcmp(val, "cairo")) {
+        g_printerr("Invalid --renderer value '%s' (expected auto, vulkan, "
+                   "opengl, or cairo)\n",
+                   val);
+        g_ptr_array_unref(rem);
+        return 2;
+      }
+      cli_renderer = val;
+      continue;
+    }
+    g_ptr_array_add(rem, argv[i]);
+  }
+  int rargc = (int)rem->len;
+  g_ptr_array_add(rem, NULL);
+  char **rargv = (char **)rem->pdata;
+
+  int rc = 0;
+  if (rargc > 1 && !strcmp(rargv[1], "--version")) {
+    puts(LD_VERSION);
+  } else if (rargc > 1 && (!strcmp(rargv[1], "--help") || !strcmp(rargv[1], "-h"))) {
+    puts("SideSketch " LD_VERSION "\n"
+         "Usage: sidesketch [--renderer=auto|vulkan|opengl|cairo] "
+         "[drawing.ldv.json]\n"
+         "  sidesketch [--renderer=auto|vulkan|opengl|cairo] --new [NAME]\n"
+         "  sidesketch mcp\n"
+         "  sidesketch bridge COMMAND --help\n  sidesketch export FILE "
+         "--output FILE [OPTIONS]\n"
+         "Export options: --format svg|png|text --background "
+         "canvas|transparent|HEX\n"
+         "  --theme dark|light --scale 1|2 --region X Y W H --id ID\n"
+         "  --title TEXT --legend TEXT --frame --columns 40..240 --ascii "
+         "--fenced --wrapper NAME");
+  } else if (rargc > 1 && !strcmp(rargv[1], "--new")) {
+    if (rargc > 3 || (rargc == 3 && (!*rargv[2] || strlen(rargv[2]) > 4096)))
+      rc = 2;
+    else {
+      app_set_cli_renderer(cli_renderer);
+      rc = app_new(1, rargv, rargc == 3 ? rargv[2] : "Untitled");
+    }
+  } else if (rargc > 1 && !strcmp(rargv[1], "--open-existing")) {
+    if (rargc != 3 || !g_path_is_absolute(rargv[2]))
+      rc = 2;
+    else {
+      app_set_cli_renderer(cli_renderer);
+      rc = app_open_existing(1, rargv, rargv[2]);
+    }
+  } else if (rargc > 2) {
+    g_printerr("Unexpected argument: %s\n", rargv[2]);
+    rc = 2;
+  } else {
+    app_set_cli_renderer(cli_renderer);
+    rc = app_run(1, rargv, rargc > 1 ? rargv[1] : NULL);
+  }
+  g_ptr_array_unref(rem);
+  return rc;
 }

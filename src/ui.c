@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -12,91 +13,97 @@
 
 static const char *palette[] = {"#83baff", "#79e3bd", "#b5a4ff", "#f3c381",
                                 "#edf2f8"};
+static char g_cli_renderer[32] = "";
 
-static void error_dialog(App *a, const char *s) {
+const char *ui_renderer_key(int pref) {
+  switch (pref) {
+  case UI_RENDERER_VULKAN:
+    return "vulkan";
+  case UI_RENDERER_OPENGL:
+    return "opengl";
+  case UI_RENDERER_CAIRO:
+    return "cairo";
+  case UI_RENDERER_AUTO:
+  default:
+    return "auto";
+  }
+}
+
+int ui_renderer_from_key(const char *key, gboolean *valid) {
+  if (valid)
+    *valid = TRUE;
+  if (!key || !*key || !strcmp(key, "auto"))
+    return UI_RENDERER_AUTO;
+  if (!strcmp(key, "vulkan"))
+    return UI_RENDERER_VULKAN;
+  if (!strcmp(key, "opengl"))
+    return UI_RENDERER_OPENGL;
+  if (!strcmp(key, "cairo"))
+    return UI_RENDERER_CAIRO;
+  if (valid)
+    *valid = FALSE;
+  return UI_RENDERER_AUTO;
+}
+
+void app_set_cli_renderer(const char *name) {
+  if (!name || !*name) {
+    g_cli_renderer[0] = '\0';
+    return;
+  }
+  g_strlcpy(g_cli_renderer, name, sizeof(g_cli_renderer));
+}
+
+static void report_status_error(App *a, const char *s) {
   if (g_test_initialized())
     g_error("UI error: %s", s);
-  GtkWidget *d =
-      gtk_message_dialog_new(GTK_WINDOW(a->window), GTK_DIALOG_MODAL,
-                             GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE, "%s", s);
-  gtk_dialog_run(GTK_DIALOG(d));
-  gtk_widget_destroy(d);
+  if (a && a->status)
+    gtk_label_set_text(GTK_LABEL(a->status), s);
+  else
+    g_warning("UI error: %s", s);
 }
+
 static void report_error(App *a, GError *e) {
   if (e) {
-    error_dialog(a, e->message);
+    report_status_error(a, e->message);
     g_error_free(e);
   }
 }
-static gboolean confirm(App *a, const char *s) {
-  GtkWidget *d = gtk_message_dialog_new(GTK_WINDOW(a->window), GTK_DIALOG_MODAL,
-                                        GTK_MESSAGE_QUESTION,
-                                        GTK_BUTTONS_OK_CANCEL, "%s", s);
-  gboolean yes = gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_OK;
-  gtk_widget_destroy(d);
-  return yes;
-}
+
 static GtkWidget *label_new(const char *s, const char *style) {
   GtkWidget *w = gtk_label_new(s);
   gtk_label_set_xalign(GTK_LABEL(w), 0);
   if (style)
-    gtk_style_context_add_class(gtk_widget_get_style_context(w), style);
+    gtk_widget_add_css_class(w, style);
   return w;
 }
+
 static void box_add(GtkWidget *box, GtkWidget *child, gboolean expand) {
-  gtk_box_pack_start(GTK_BOX(box), child, expand, expand, 0);
+  gtk_widget_set_hexpand(child, expand &&
+                                      gtk_orientable_get_orientation(
+                                          GTK_ORIENTABLE(box)) ==
+                                          GTK_ORIENTATION_HORIZONTAL);
+  gtk_widget_set_vexpand(child, expand &&
+                                      gtk_orientable_get_orientation(
+                                          GTK_ORIENTABLE(box)) ==
+                                          GTK_ORIENTATION_VERTICAL);
+  gtk_box_append(GTK_BOX(box), child);
 }
+
+static void box_clear(GtkWidget *box) {
+  if (!box)
+    return;
+  GtkWidget *child = gtk_widget_get_first_child(box);
+  while (child) {
+    GtkWidget *next = gtk_widget_get_next_sibling(child);
+    gtk_box_remove(GTK_BOX(box), child);
+    child = next;
+  }
+}
+
 static void selection_add(App *a, const char *id) {
   g_hash_table_add(a->selection, g_strdup(id));
 }
-static Shape *selected_one(App *a) {
-  if (g_hash_table_size(a->selection) != 1)
-    return NULL;
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  g_hash_table_iter_next(&it, &id, NULL);
-  return doc_find(a->doc, id);
-}
-static Shape *hit(App *a, double x, double y) {
-  if (!a->scene)
-    a->scene = scene_cache_new();
-  scene_cache_set_interactive(a->scene, TRUE);
-  if (a->doc->frame_count && a->zoom >= .03) {
-    GPtrArray *frames = scene_cache_query(a->scene, a->doc, x - 1, y - 1,
-                                         2, 26 / a->zoom);
-    Shape *title = NULL;
-    for (gint i = frames->len - 1; i >= 0; i--) {
-      Shape *f = frames->pdata[i];
-      if (shape_is_frame(f) && x >= f->x && x <= f->x + f->w &&
-          y >= f->y - 24 / a->zoom && y < f->y) { title = f; break; }
-    }
-    g_ptr_array_unref(frames);
-    if (title) return title;
-  }
-  double tolerance = 6 / a->zoom;
-  GPtrArray *near =
-      scene_cache_query(a->scene, a->doc, x - tolerance, y - tolerance,
-                        2 * tolerance, 2 * tolerance);
-  Shape *found = NULL;
-  for (gint i = near->len - 1; i >= 0; i--) {
-    Shape *s = g_ptr_array_index(near, i);
-    if (shape_hit(a->doc, s, x, y, tolerance)) {
-      found = s;
-      break;
-    }
-  }
-  g_ptr_array_unref(near);
-  return found;
-}
-static void select_group(App *a, Shape *s) {
-  selection_add(a, s->id);
-  if (*s->parent) {
-    GPtrArray *members = doc_group(a->doc, s->parent);
-    for (guint i = 0; members && i < members->len; i++)
-      selection_add(a, ((Shape *)g_ptr_array_index(members, i))->id);
-  }
-}
+
 static void set_tool(App *a, const char *tool) {
   if (a->dragging)
     return;
@@ -104,10 +111,14 @@ static void set_tool(App *a, const char *tool) {
   a->tool = g_strdup(tool);
   app_refresh(a);
 }
+
 static void save_settings(App *a) {
+  if (!a || !a->settings_path)
+    return;
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
-  json_object_set_string_member(o, "last", a->doc->path ? a->doc->path : "");
+  json_object_set_string_member(o, "last",
+                                (a->doc && a->doc->path) ? a->doc->path : "");
   json_object_set_boolean_member(o, "grid", a->grid);
   json_object_set_boolean_member(o, "snap", a->snap);
   json_object_set_boolean_member(o, "toolbar_hidden", a->toolbar_hidden);
@@ -119,6 +130,9 @@ static void save_settings(App *a) {
   json_object_set_string_member(o, "last_side_panel",
                                 ui_shell_last_side_pref(a));
   json_object_set_boolean_member(o, "show_start_screen", ui_start_pref(a));
+  /* Persist only user preference; never overwrite it with CLI/env overrides. */
+  json_object_set_string_member(o, "renderer_preference",
+                                ui_renderer_key(a->renderer_pref));
   const GPtrArray *recents = ui_start_recent_paths(a);
   if (recents && recents->len) {
     JsonArray *arr = json_array_new();
@@ -146,17 +160,21 @@ static void save_settings(App *a) {
   g_free(s);
   json_node_free(n);
 }
-/* Keep normal window chrome on Cairo's existing path. Loading just a symbolic
- * SVG can otherwise start an image-decoder sandbox for the life of the app. */
+
+/* Keep normal window chrome on Cairo's existing path to avoid spawning SVG
+ * image-decoder processes just for window buttons. */
 typedef struct {
   App *app;
   int kind;
 } ChromeIcon;
-static gboolean chrome_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
+
+static void chrome_draw(GtkDrawingArea *area, cairo_t *cr, int width,
+                        int height, gpointer data) {
+  (void)width;
+  (void)height;
   ChromeIcon *icon = data;
-  GdkRGBA color;
-  gtk_style_context_get_color(gtk_widget_get_style_context(w),
-                              gtk_widget_get_state_flags(w), &color);
+  GdkRGBA color = {0};
+  gtk_widget_get_color(GTK_WIDGET(area), &color);
   gdk_cairo_set_source_rgba(cr, &color);
   cairo_set_line_width(cr, 1.7);
   cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -177,21 +195,23 @@ static gboolean chrome_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
     if (gtk_window_is_maximized(GTK_WINDOW(icon->app->window))) {
       cairo_rectangle(cr, 6, 3, 7, 7);
       cairo_rectangle(cr, 3, 6, 7, 7);
-    } else
+    } else {
       cairo_rectangle(cr, 4, 4, 8, 8);
+    }
   }
   cairo_stroke(cr);
-  return FALSE;
 }
+
 static GtkWidget *chrome_icon(App *a, int kind) {
   GtkWidget *w = gtk_drawing_area_new();
   ChromeIcon *icon = g_new(ChromeIcon, 1);
   *icon = (ChromeIcon){a, kind};
   gtk_widget_set_size_request(w, 16, 16);
   g_object_set_data_full(G_OBJECT(w), "chrome-icon", icon, g_free);
-  g_signal_connect(w, "draw", G_CALLBACK(chrome_draw), icon);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(w), chrome_draw, icon, NULL);
   return w;
 }
+
 static void chrome_clicked(GtkButton *button, gpointer data) {
   App *a = data;
   int kind =
@@ -199,12 +219,13 @@ static void chrome_clicked(GtkButton *button, gpointer data) {
   if (kind == 2)
     gtk_window_close(GTK_WINDOW(a->window));
   else if (kind == 3)
-    gtk_window_iconify(GTK_WINDOW(a->window));
+    gtk_window_minimize(GTK_WINDOW(a->window));
   else if (gtk_window_is_maximized(GTK_WINDOW(a->window)))
     gtk_window_unmaximize(GTK_WINDOW(a->window));
   else
     gtk_window_maximize(GTK_WINDOW(a->window));
 }
+
 static void chrome_controls(App *a) {
   char *layout = NULL;
   g_object_get(gtk_settings_get_default(), "gtk-decoration-layout", &layout,
@@ -212,7 +233,7 @@ static void chrome_controls(App *a) {
   char **sides = g_strsplit(layout ? layout : ":close", ":", 2);
   for (int side = 0; sides[side]; side++) {
     char **tokens = g_strsplit(sides[side], ",", -1);
-    int count = g_strv_length(tokens);
+    int count = (int)g_strv_length(tokens);
     for (int i = 0; i < count; i++) {
       const char *name = tokens[side ? count - 1 - i : i];
       int kind = !strcmp(name, "close")      ? 2
@@ -222,15 +243,15 @@ static void chrome_controls(App *a) {
       if (!kind)
         continue;
       GtkWidget *b = gtk_button_new();
-      gtk_button_set_image(GTK_BUTTON(b), chrome_icon(a, kind));
-      gtk_style_context_add_class(gtk_widget_get_style_context(b),
-                                  "titlebutton");
-      gtk_style_context_add_class(gtk_widget_get_style_context(b), name);
+      gtk_button_set_child(GTK_BUTTON(b), chrome_icon(a, kind));
+      gtk_widget_add_css_class(b, "titlebutton");
+      gtk_widget_add_css_class(b, name);
       const char *tip = kind == 2   ? "Close"
                         : kind == 3 ? "Minimize"
                                     : "Maximize or restore";
       gtk_widget_set_tooltip_text(b, tip);
-      atk_object_set_name(gtk_widget_get_accessible(b), tip);
+      gtk_accessible_update_property(GTK_ACCESSIBLE(b),
+                                     GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
       g_object_set_data(G_OBJECT(b), "chrome-kind", GINT_TO_POINTER(kind));
       g_signal_connect(b, "clicked", G_CALLBACK(chrome_clicked), a);
       if (side)
@@ -243,71 +264,26 @@ static void chrome_controls(App *a) {
   g_strfreev(sides);
   g_free(layout);
 }
-static void icon_round(cairo_t *cr, double x, double y, double w, double h,
-                       double r) {
-  cairo_new_sub_path(cr);
-  cairo_arc(cr, x + w - r, y + r, r, -G_PI / 2, 0);
-  cairo_arc(cr, x + w - r, y + h - r, r, 0, G_PI / 2);
-  cairo_arc(cr, x + r, y + h - r, r, G_PI / 2, G_PI);
-  cairo_arc(cr, x + r, y + r, r, G_PI, 3 * G_PI / 2);
-  cairo_close_path(cr);
-}
-static void icon_color(cairo_t *cr, const char *value) {
-  GdkRGBA color;
-  gdk_rgba_parse(&color, value);
-  gdk_cairo_set_source_rgba(cr, &color);
-}
-static void app_icon(App *a) {
-  /* Same paths/colors as icon.svg, rendered into pixels without a decoder. */
-  cairo_surface_t *image =
-      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 128, 128);
-  cairo_t *cr = cairo_create(image);
-  icon_round(cr, 0, 0, 128, 128, 26);
-  icon_color(cr, "#191e26");
-  cairo_fill(cr);
-  cairo_arc(cr, 42, 48, 22, 0, 2 * G_PI);
-  icon_color(cr, "#243950");
-  cairo_fill_preserve(cr);
-  icon_color(cr, "#83baff");
-  cairo_set_line_width(cr, 5);
-  cairo_stroke(cr);
-  icon_round(cr, 70, 67, 37, 37, 7);
-  icon_color(cr, "#233d35");
-  cairo_fill_preserve(cr);
-  icon_color(cr, "#79e3bd");
-  cairo_stroke(cr);
-  cairo_move_to(cr, 58, 63);
-  cairo_line_to(cr, 74, 78);
-  cairo_move_to(cr, 65, 78);
-  cairo_line_to(cr, 74, 78);
-  cairo_line_to(cr, 74, 69);
-  cairo_set_line_width(cr, 4);
-  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-  icon_color(cr, "#b5a4ff");
-  cairo_stroke(cr);
-  cairo_destroy(cr);
-  GdkPixbuf *pixels = gdk_pixbuf_get_from_surface(image, 0, 0, 128, 128);
-  gtk_window_set_icon(GTK_WINDOW(a->window), pixels);
-  g_object_unref(pixels);
-  cairo_surface_destroy(image);
-}
+
 static void toolbar_sync(App *a) {
   ui_shell_sync_dock(a);
   if (!a->toolbar_toggle)
     return;
-  GtkWidget *image = chrome_icon(a, a->toolbar_hidden ? 0 : 1);
-  gtk_button_set_image(GTK_BUTTON(a->toolbar_toggle), image);
+  gtk_button_set_child(GTK_BUTTON(a->toolbar_toggle),
+                       chrome_icon(a, a->toolbar_hidden ? 0 : 1));
   gtk_widget_set_tooltip_text(a->toolbar_toggle,
                               a->toolbar_hidden ? "Show toolbar (Ctrl+\\)"
                                                 : "Hide toolbar (Ctrl+\\)");
-  atk_object_set_name(gtk_widget_get_accessible(a->toolbar_toggle),
-                      a->toolbar_hidden ? "Show toolbar" : "Hide toolbar");
+  gtk_accessible_update_property(
+      GTK_ACCESSIBLE(a->toolbar_toggle), GTK_ACCESSIBLE_PROPERTY_LABEL,
+      a->toolbar_hidden ? "Show toolbar" : "Hide toolbar", -1);
 }
+
 static void toggle_toolbar(App *a) {
   ui_shell_toggle_dock(a);
   toolbar_sync(a);
 }
+
 static gboolean cleanup_idle(gpointer data) {
   App *a = data;
   if (g_get_monotonic_time() - a->last_activity < 500000 || a->view_timer ||
@@ -320,16 +296,12 @@ static gboolean cleanup_idle(gpointer data) {
   a->cleanup_timer = 0;
   return G_SOURCE_REMOVE;
 }
+
 void app_schedule_cleanup(App *a) {
-  a->last_activity = g_get_monotonic_time();
   if (!a->cleanup_timer)
-    a->cleanup_timer =
-        g_timeout_add_full(G_PRIORITY_LOW, 500, cleanup_idle, a, NULL);
+    a->cleanup_timer = g_timeout_add(700, cleanup_idle, a);
 }
-/* Thin input adapters; scheduling and camera math live in navigation.c. */
-static void view_changed(App *a) { app_navigation_changed(a); }
-static void finish_pan(App *a) { app_navigation_finish_pan(a); }
-static gboolean approximate_view(App *a) { return app_navigation_approximate(a); }
+
 struct SaveJob {
   GThread *thread;
   char *path, *document;
@@ -340,13 +312,16 @@ struct SaveJob {
   GError *error;
   guint timer;
 };
+
 static gboolean autosave(gpointer data);
+
 static gpointer save_worker(gpointer data) {
   SaveJob *job = data;
   job->ok = doc_write_segments(job->path, job->data, &job->error);
   g_atomic_int_set(&job->done, 1);
   return NULL;
 }
+
 static void finish_save(App *a, gboolean flushing) {
   SaveJob *job = a->saving;
   g_thread_join(job->thread);
@@ -375,6 +350,7 @@ static void finish_save(App *a, gboolean flushing) {
   a->save_pending = FALSE;
   app_refresh(a);
 }
+
 static gboolean save_ready(gpointer data) {
   App *a = data;
   if (!g_atomic_int_get(&a->saving->done))
@@ -383,6 +359,7 @@ static gboolean save_ready(gpointer data) {
   finish_save(a, FALSE);
   return G_SOURCE_REMOVE;
 }
+
 gboolean app_save(App *a) {
   if (a->save_timer) {
     g_source_remove(a->save_timer);
@@ -407,6 +384,7 @@ gboolean app_save(App *a) {
   app_refresh(a);
   return ok;
 }
+
 static gboolean autosave(gpointer data) {
   App *a = data;
   a->save_timer = 0;
@@ -436,19 +414,24 @@ static gboolean autosave(gpointer data) {
   job->timer = g_timeout_add(20, save_ready, a);
   return G_SOURCE_REMOVE;
 }
+
 void app_changed(App *a, const char *actor) {
   a->last_activity = g_get_monotonic_time();
   g_free(a->last_actor);
   a->last_actor = g_strdup(actor);
+  a->save_failed = FALSE;
   if (a->save_timer)
     g_source_remove(a->save_timer);
   a->save_timer = g_timeout_add(500, autosave, a);
-  bridge_changed(a->bridge, "changed", actor);
+  if (a->bridge) {
+    const char *ev = a->doc->last_reverse ? "undo" : "commit";
+    bridge_changed(a->bridge, ev, actor);
+  }
   app_refresh(a);
+  app_schedule_cleanup(a);
 }
+
 gboolean app_apply(App *a, JsonArray *cmds, const char *actor, GError **error) {
-  if (a->playing)
-    return fail(error, "BUSY: exit prototype preview before editing");
   guint64 rev = a->doc->rev;
   if (!doc_apply(a->doc, cmds, actor, error))
     return FALSE;
@@ -456,13 +439,9 @@ gboolean app_apply(App *a, JsonArray *cmds, const char *actor, GError **error) {
     app_changed(a, actor);
   return TRUE;
 }
-static void commit(App *a, JsonArray *cmds) {
-  GError *e = NULL;
-  if (!app_apply(a, cmds, "human", &e))
-    report_error(a, e);
-  json_array_unref(cmds);
-}
+
 static gboolean presence_expired(gpointer data);
+
 static HtmlPage *selected_html(App *a) {
   HtmlPage *page = NULL;
   GHashTableIter it;
@@ -479,6 +458,7 @@ static HtmlPage *selected_html(App *a) {
   }
   return page;
 }
+
 void app_refresh(App *a) {
   if (a->agent_actor && !a->presence_timer &&
       g_get_monotonic_time() - a->last_presence < 3000000)
@@ -486,7 +466,7 @@ void app_refresh(App *a) {
   if (!a->window)
     return;
   char *s = g_strdup_printf(
-      "%s%s  ·  %u objects  ·  %s%s%s", a->tool,
+      "%s%s  ·  %u objects  ·  %s%s%s", a->tool ? a->tool : "select",
       a->save_failed  ? "  ·  SAVE FAILED"
       : a->doc->dirty ? "  ·  Saving…"
                       : "  ·  Saved",
@@ -498,13 +478,13 @@ void app_refresh(App *a) {
     HtmlPage *page = selected_html(a);
     gtk_widget_set_visible(a->html_status, page != NULL);
     if (page)
-      gtk_button_set_label(GTK_BUTTON(a->html_status),
-                           page->paused ? "HTML paused" : "HTML page");
+      gtk_menu_button_set_label(GTK_MENU_BUTTON(a->html_status),
+                                page->paused ? "HTML paused" : "HTML page");
   }
   app_navigation_refresh(a);
   s = g_strdup_printf("SideSketch  /  %s%s", a->doc->name,
                       a->doc->dirty ? " •" : "");
-  gtk_header_bar_set_title(GTK_HEADER_BAR(a->title_label), s);
+  gtk_window_set_title(GTK_WINDOW(a->window), s);
   g_free(s);
   GHashTableIter it;
   gpointer id;
@@ -521,34 +501,53 @@ void app_refresh(App *a) {
     GtkWidget *l = g_object_get_data(G_OBJECT(a->popover), "theme-light");
     gboolean light = ui_theme_is_light(a);
     if (d) {
-      GtkStyleContext *ctx = gtk_widget_get_style_context(d);
       if (light)
-        gtk_style_context_remove_class(ctx, "active");
+        gtk_widget_remove_css_class(d, "active");
       else
-        gtk_style_context_add_class(ctx, "active");
+        gtk_widget_add_css_class(d, "active");
     }
     if (l) {
-      GtkStyleContext *ctx = gtk_widget_get_style_context(l);
       if (light)
-        gtk_style_context_add_class(ctx, "active");
+        gtk_widget_add_css_class(l, "active");
       else
-        gtk_style_context_remove_class(ctx, "active");
+        gtk_widget_remove_css_class(l, "active");
     }
   }
   gtk_widget_queue_draw(a->area);
 }
+
 static void zoom_at(App *a, double z, double sx, double sy) {
   app_navigation_zoom_at(a, z, sx, sy);
 }
-static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
+
+static void capture_actual_renderer(App *a, GtkWidget *w) {
+  GtkNative *native = gtk_widget_get_native(w);
+  GskRenderer *renderer = native ? gtk_native_get_renderer(native) : NULL;
+  if (!renderer)
+    return;
+  const char *name = G_OBJECT_TYPE_NAME(renderer);
+  if (name && g_strcmp0(a->actual_renderer, name)) {
+    g_free(a->actual_renderer);
+    a->actual_renderer = g_strdup(name);
+  }
+}
+
+static void draw_scene(GtkDrawingArea *area, cairo_t *c, int width, int height,
+                       gpointer data) {
   App *a = data;
-  a->width = gtk_widget_get_allocated_width(w);
-  a->height = gtk_widget_get_allocated_height(w);
+  a->width = width;
+  a->height = height;
+  capture_actual_renderer(a, GTK_WIDGET(area));
   if (!a->scene)
     a->scene = scene_cache_new();
+  int scale = gtk_widget_get_scale_factor(GTK_WIDGET(area));
+  double target_scale =
+      g_getenv("SIDESKETCH_GTK4_IGNORE_SCALE") ? 0.0 : (double)scale;
+  scene_cache_set_target_scale(a->scene, target_scale);
   scene_cache_set_interactive(a->scene, TRUE);
   if (prototype_draw(a, c))
-    return TRUE;
+    return;
+
   Doc view = *a->doc;
   gboolean translate_drag = a->drag_kind == 1;
   if (a->drag_shapes) {
@@ -580,6 +579,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     view.indexed_count = view.shapes->len;
     g_hash_table_unref(overrides);
   }
+
   GHashTable *hidden = NULL;
   GPtrArray *dependent = g_ptr_array_new();
   if (a->drag_shapes || (a->drag_kind == 4 && a->dragging)) {
@@ -602,11 +602,13 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
         }
       }
   }
+
   gboolean light = ui_theme_is_light(a);
   scene_cache_set_light(a->scene, light);
   scene_cache_paint(a->scene, c, a->doc, hidden, a->zoom, a->pan_x, a->pan_y,
-                    a->width, a->height, approximate_view(a), a->grid);
+                    a->width, a->height, app_navigation_approximate(a), a->grid);
   app_navigation_schedule(a);
+
   cairo_save(c);
   cairo_translate(c, a->pan_x, a->pan_y);
   cairo_scale(c, a->zoom, a->zoom);
@@ -632,6 +634,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
   }
   if (a->preview)
     scene_cache_draw_shape(a->scene, c, &view, a->preview);
+
   GHashTableIter it;
   gpointer id;
   g_hash_table_iter_init(&it, a->selection);
@@ -670,6 +673,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
       }
     }
   }
+
   if (a->agent_actor && g_get_monotonic_time() - a->last_presence < 3000000) {
     Shape *highlight = a->highlight ? doc_find(a->doc, a->highlight) : NULL;
     if (highlight) {
@@ -707,6 +711,7 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     g_object_unref(l);
   }
   cairo_restore(c);
+
   frame_ui_draw(a, c);
   prototype_overlay(a, c);
   if (!a->doc->shapes->len && !a->dragging) {
@@ -734,22 +739,8 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     g_hash_table_unref(view.by_id);
     g_ptr_array_unref(view.shapes);
   }
-  return FALSE;
 }
-static double snap(App *a, double x) {
-  return a->snap ? round(x / 24) * 24 : x;
-}
-static gboolean preview_tick(gpointer data) {
-  App *a = data;
-  a->preview_timer = 0;
-  bridge_preview(a->bridge);
-  return G_SOURCE_REMOVE;
-}
-static void preview_schedule(App *a) {
-  if (!a->preview_timer)
-    a->preview_timer = g_timeout_add(50, preview_tick, a);
-  gtk_widget_queue_draw(a->area);
-}
+
 static void end_gesture(App *a) {
   prototype_cancel_link(a);
   scene_cache_end_drag(a->scene);
@@ -764,1293 +755,6 @@ static void end_gesture(App *a) {
     g_ptr_array_unref(a->drag_shapes);
     a->drag_shapes = NULL;
   }
-  g_hash_table_remove_all(a->locked);
-  if (a->preview_timer) {
-    g_source_remove(a->preview_timer);
-    a->preview_timer = 0;
-  }
-  bridge_preview(a->bridge);
-  app_refresh(a);
-}
-static void text_edit(App *a, Shape *target, double x, double y) {
-  gboolean existing = target != NULL;
-  Shape *s = target ? shape_clone(target) : shape_new("text", x, y, 240, 64);
-  if (!existing) {
-    shape_string_set(&s->stroke, a->stroke);
-  }
-  g_hash_table_add(a->locked, g_strdup(s->id));
-  GtkWidget *d = gtk_dialog_new_with_buttons(
-      existing ? "Edit text" : "Add text", GTK_WINDOW(a->window),
-      GTK_DIALOG_MODAL, "Cancel", GTK_RESPONSE_CANCEL, "Done", GTK_RESPONSE_OK,
-      NULL);
-  gtk_window_set_default_size(GTK_WINDOW(d), 420, 240);
-  GtkWidget *view = gtk_text_view_new();
-  gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
-  gtk_text_buffer_set_text(buffer, s->label, -1);
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-  gtk_container_add(GTK_CONTAINER(scroll), view);
-  gtk_widget_set_margin_start(scroll, 16);
-  gtk_widget_set_margin_end(scroll, 16);
-  gtk_widget_set_margin_top(scroll, 16);
-  box_add(gtk_dialog_get_content_area(GTK_DIALOG(d)), scroll, TRUE);
-  gtk_widget_show_all(d);
-  gtk_widget_grab_focus(view);
-  int result = gtk_dialog_run(GTK_DIALOG(d));
-  if (result == GTK_RESPONSE_OK) {
-    GtkTextIter start, end;
-    gtk_text_buffer_get_bounds(buffer, &start, &end);
-    shape_string_take(&s->label,
-                      gtk_text_buffer_get_text(buffer, &start, &end, FALSE));
-    if (!strcmp(s->type, "text"))
-      shape_text_autosize(s);
-    if (*s->label || existing) {
-      JsonArray *cmds = commands_new();
-      if (!existing) {
-        Shape *frame = frame_at(a->doc, s->x + s->w / 2, s->y + s->h / 2);
-        shape_string_set(&s->screen, frame ? frame->id : "");
-      }
-      commands_add(cmds, existing ? command_update(s) : command_create(s));
-      commit(a, cmds);
-      g_hash_table_remove_all(a->selection);
-      selection_add(a, s->id);
-    }
-  }
-  gtk_widget_destroy(d);
-  g_hash_table_remove_all(a->locked);
-  shape_free(s);
-  app_refresh(a);
-}
-static gboolean button_press(GtkWidget *w, GdkEventButton *e, gpointer data) {
-  App *a = data;
-  a->last_activity = g_get_monotonic_time();
-  gtk_widget_grab_focus(w);
-  if (prototype_press(a, e))
-    return TRUE;
-  if (e->button == 2 || (e->button == 1 && a->space)) {
-    a->panning = TRUE;
-    a->start_x = e->x;
-    a->start_y = e->y;
-    a->drag_pan_x = a->pan_x;
-    a->drag_pan_y = a->pan_y;
-    return TRUE;
-  }
-  if (e->button != 1)
-    return FALSE;
-  double x = snap(a, (e->x - a->pan_x) / a->zoom),
-         y = snap(a, (e->y - a->pan_y) / a->zoom);
-  Shape *s = hit(a, (e->x - a->pan_x) / a->zoom,
-                    (e->y - a->pan_y) / a->zoom);
-  if (e->type == GDK_2BUTTON_PRESS && s && !strcmp(a->tool, "select")) {
-    end_gesture(a);
-    text_edit(a, s, x, y);
-    return TRUE;
-  }
-  if (!strcmp(a->tool, "text")) {
-    text_edit(a,
-              s && strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
-                      strcmp(s->type, "pen")
-                  ? s
-                  : NULL,
-              x, y);
-    return TRUE;
-  }
-  a->start_x = x;
-  a->start_y = y;
-  a->dragging = TRUE;
-  if (!strcmp(a->tool, "select")) {
-    a->resize_handle = -1;
-    Shape *single = selected_one(a);
-    if (single && strcmp(single->type, "line") &&
-        strcmp(single->type, "arrow") && strcmp(single->type, "pen"))
-      for (int k = 0; k < 4; k++)
-        if (hypot(x - (single->x + ((k & 1) ? single->w : 0)),
-                  y - (single->y + ((k & 2) ? single->h : 0))) < 9 / a->zoom)
-          a->resize_handle = k;
-    if (a->resize_handle >= 0) {
-      a->drag_kind = 3;
-    } else if (s) {
-      if (!(e->state & GDK_SHIFT_MASK) &&
-          !g_hash_table_contains(a->selection, s->id))
-        g_hash_table_remove_all(a->selection);
-      select_group(a, s);
-      a->drag_kind = 1;
-    } else {
-      if (!(e->state & GDK_SHIFT_MASK))
-        g_hash_table_remove_all(a->selection);
-      a->drag_kind = 2;
-      a->preview = shape_new("rectangle", x, y, 1, 1);
-      a->preview->dashed = TRUE;
-    }
-    if (a->drag_kind == 1 || a->drag_kind == 3) {
-      a->drag_shapes =
-          g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
-      GHashTableIter it;
-      gpointer id;
-      g_hash_table_iter_init(&it, a->selection);
-      while (g_hash_table_iter_next(&it, &id, NULL)) {
-        Shape *k = doc_find(a->doc, id);
-        if (k) {
-          g_ptr_array_add(a->drag_shapes, shape_clone(k));
-          g_hash_table_add(a->locked, g_strdup(id));
-        }
-      }
-      frame_drag_expand(a);
-    }
-  } else if (!strcmp(a->tool, "erase")) {
-    a->drag_kind = 4;
-    g_hash_table_remove_all(a->selection);
-    if (s) {
-      selection_add(a, s->id);
-      g_hash_table_add(a->locked, g_strdup(s->id));
-    }
-  } else {
-    g_hash_table_remove_all(a->selection);
-    a->drag_kind = 0;
-    a->preview = shape_new(a->tool, x, y, 1, 1);
-    shape_string_set(&a->preview->stroke, a->stroke);
-    shape_string_set(&a->preview->fill, a->fill);
-    a->preview->width = a->line_width;
-    a->preview->dashed = a->dashed;
-    if (!strcmp(a->tool, "line") || !strcmp(a->tool, "arrow")) {
-      if (s && strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
-          strcmp(s->type, "pen")) {
-        shape_string_set(&a->preview->from, s->id);
-        g_hash_table_add(a->locked, g_strdup(s->id));
-      }
-    }
-    if (!strcmp(a->tool, "pen")) {
-      Point p = {x, y};
-      g_array_append_val(a->preview->points, p);
-    }
-  }
-  app_refresh(a);
-  preview_schedule(a);
-  return TRUE;
-}
-static gboolean motion(GtkWidget *w, GdkEventMotion *e, gpointer data) {
-  App *a = data;
-  if (prototype_motion(a, e))
-    return TRUE;
-  a->last_activity = g_get_monotonic_time();
-  a->mouse_x = e->x;
-  a->mouse_y = e->y;
-  if (a->panning) {
-    double px = a->drag_pan_x + e->x - a->start_x,
-           py = a->drag_pan_y + e->y - a->start_y;
-    if (px == a->pan_x && py == a->pan_y)
-      return TRUE;
-    a->pan_x = px;
-    a->pan_y = py;
-    view_changed(a);
-    gtk_widget_queue_draw(w);
-    return TRUE;
-  }
-  if (!a->dragging)
-    return FALSE;
-  double x = snap(a, (e->x - a->pan_x) / a->zoom),
-         y = snap(a, (e->y - a->pan_y) / a->zoom), dx = x - a->start_x,
-         dy = y - a->start_y;
-  if (a->drag_kind == 1 || a->drag_kind == 3) {
-    for (guint i = 0; i < a->drag_shapes->len; i++) {
-      Shape *s = g_ptr_array_index(a->drag_shapes, i),
-            *original = doc_find(a->doc, s->id);
-      if (!original)
-        continue;
-      if (a->drag_kind == 3) {
-        double left = original->x, top = original->y,
-               right = left + original->w, bottom = top + original->h;
-        if (a->resize_handle & 1)
-          right = MAX(left + 8, x);
-        else
-          left = MIN(right - 8, x);
-        if (a->resize_handle & 2)
-          bottom = MAX(top + 8, y);
-        else
-          top = MIN(bottom - 8, y);
-        s->x = left;
-        s->y = top;
-        s->w = right - left;
-        s->h = bottom - top;
-        if (e->state & GDK_SHIFT_MASK)
-          s->h = s->w;
-      } else {
-        s->x = original->x + dx;
-        s->y = original->y + dy;
-        g_array_set_size(s->points, 0);
-        for (guint k = 0; k < original->points->len; k++) {
-          Point p = g_array_index(original->points, Point, k);
-          p.x += dx;
-          p.y += dy;
-          g_array_append_val(s->points, p);
-        }
-      }
-    }
-  } else if (a->drag_kind == 4) {
-    Shape *s = hit(a, x, y);
-    if (s) {
-      selection_add(a, s->id);
-      g_hash_table_add(a->locked, g_strdup(s->id));
-    }
-  } else if (a->preview) {
-    Shape *s = a->preview;
-    if (!strcmp(s->type, "pen")) {
-      if (s->points->len < 10000) {
-        Point last = g_array_index(s->points, Point, s->points->len - 1);
-        if (hypot(last.x - x, last.y - y) > 1.5 / a->zoom) {
-          Point p = {x, y};
-          g_array_append_val(s->points, p);
-          s->x = MIN(s->x, x);
-          s->y = MIN(s->y, y);
-          s->w = MAX(s->w, x - s->x);
-          s->h = MAX(s->h, y - s->y);
-        }
-      }
-    } else if (!strcmp(s->type, "line") || !strcmp(s->type, "arrow")) {
-      if (e->state & GDK_SHIFT_MASK) {
-        if (fabs(dx) > fabs(dy))
-          y = a->start_y;
-        else
-          x = a->start_x;
-      }
-      s->w = x - s->x;
-      s->h = y - s->y;
-      Shape *end = hit(a, x, y);
-      shape_string_set(&s->to, end && strcmp(end->id, s->from) &&
-                                       strcmp(end->type, "line") &&
-                                       strcmp(end->type, "arrow") &&
-                                       strcmp(end->type, "pen")
-                                   ? end->id
-                                   : "");
-      if (*s->to)
-        g_hash_table_add(a->locked, g_strdup(s->to));
-    } else {
-      if (e->state & GDK_SHIFT_MASK) {
-        double size = MAX(fabs(dx), fabs(dy));
-        dx = copysign(size, dx);
-        dy = copysign(size, dy);
-      }
-      s->x = MIN(a->start_x, a->start_x + dx);
-      s->y = MIN(a->start_y, a->start_y + dy);
-      s->w = MAX(1, fabs(dx));
-      s->h = MAX(1, fabs(dy));
-    }
-  }
-  preview_schedule(a);
-  return TRUE;
-}
-static gboolean button_release(GtkWidget *w, GdkEventButton *e, gpointer data) {
-  App *a = data;
-  if (prototype_release(a, e))
-    return TRUE;
-  a->last_activity = g_get_monotonic_time();
-  if (a->panning) {
-    finish_pan(a);
-    return TRUE;
-  }
-  if (!a->dragging)
-    return FALSE;
-  JsonArray *cmds = commands_new();
-  if (a->drag_kind == 1 || a->drag_kind == 3) {
-    for (guint i = 0; i < a->drag_shapes->len; i++)
-      commands_add(cmds, command_update(g_ptr_array_index(a->drag_shapes, i)));
-    frame_drop(a, cmds);
-  } else if (a->drag_kind == 2) {
-    Shape *box = a->preview;
-    for (guint i = 0; i < a->doc->shapes->len; i++) {
-      Shape *s = g_ptr_array_index(a->doc->shapes, i);
-      if (s->x >= box->x && s->y >= box->y && s->x + s->w <= box->x + box->w &&
-          s->y + s->h <= box->y + box->h)
-        select_group(a, s);
-    }
-  } else if (a->drag_kind == 4) {
-    GHashTableIter it;
-    gpointer id;
-    g_hash_table_iter_init(&it, a->selection);
-    while (g_hash_table_iter_next(&it, &id, NULL)) {
-      JsonNode *n = json_object_node();
-      JsonObject *o = json_node_get_object(n);
-      json_object_set_string_member(o, "op", "delete");
-      json_object_set_string_member(o, "id", id);
-      commands_add(cmds, n);
-    }
-  } else if (a->preview) {
-    Shape *s = a->preview;
-    gboolean pen = !strcmp(s->type, "pen");
-    if ((pen && s->points->len > 1) || (!pen && hypot(s->w, s->h) > 4)) {
-      frame_drop(a, cmds);
-      commands_add(cmds, command_create(s));
-      selection_add(a, s->id);
-    }
-  }
-  if (json_array_get_length(cmds))
-    commit(a, cmds);
-  else
-    json_array_unref(cmds);
-  end_gesture(a);
-  return TRUE;
-}
-static gboolean scroll(GtkWidget *w, GdkEventScroll *e, gpointer data) {
-  App *a = data;
-  if (prototype_scroll(a, e))
-    return TRUE;
-  a->last_activity = g_get_monotonic_time();
-  double dx = 0, dy = 0;
-  if (e->direction == GDK_SCROLL_SMOOTH)
-    gdk_event_get_scroll_deltas((GdkEvent *)e, &dx, &dy);
-  else if (e->direction == GDK_SCROLL_UP)
-    dy = -1;
-  else if (e->direction == GDK_SCROLL_DOWN)
-    dy = 1;
-  else if (e->direction == GDK_SCROLL_LEFT)
-    dx = -1;
-  else
-    dx = 1;
-  if (e->state & GDK_CONTROL_MASK)
-    zoom_at(a, a->zoom * pow(1.15, -dy), e->x, e->y);
-  else if (!a->dragging) {
-    double px = a->pan_x, py = a->pan_y;
-    if (e->state & GDK_SHIFT_MASK) {
-      a->pan_x -= dy * 40;
-    } else {
-      a->pan_x -= dx * 40;
-      a->pan_y -= dy * 40;
-    }
-    if (px == a->pan_x && py == a->pan_y)
-      return TRUE;
-    view_changed(a);
-    gtk_widget_queue_draw(w);
-  }
-  return TRUE;
-}
-static void delete_selection(App *a) {
-  JsonArray *cmds = commands_new();
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
-    JsonNode *n = json_object_node();
-    JsonObject *o = json_node_get_object(n);
-    json_object_set_string_member(o, "op", "delete");
-    json_object_set_string_member(o, "id", id);
-    commands_add(cmds, n);
-  }
-  commit(a, cmds);
-  g_hash_table_remove_all(a->selection);
-  app_refresh(a);
-}
-typedef struct {
-  char *rich, *text;
-  GBytes *svg;
-} ShapeClipboard;
-#define SHAPE_MIME "application/x-sidesketch-objects;version=3"
-#define SVG_MIME "image/svg+xml"
-static void clipboard_get(GtkClipboard *cb, GtkSelectionData *data, guint info,
-                          gpointer user) {
-  ShapeClipboard *clip = user;
-  if (info == 0)
-    gtk_selection_data_set(data, gtk_selection_data_get_target(data), 8,
-                           (guchar *)clip->rich, strlen(clip->rich));
-  else if (clip->svg) {
-    gsize length;
-    const char *svg = g_bytes_get_data(clip->svg, &length);
-    if (info == 2)
-      gtk_selection_data_set(data, gtk_selection_data_get_target(data), 8,
-                             (const guchar *)svg, length);
-    else
-      gtk_selection_data_set_text(data, svg, length);
-  } else
-    gtk_selection_data_set_text(data, clip->text, -1);
-}
-static void clipboard_clear(GtkClipboard *cb, gpointer user) {
-  ShapeClipboard *clip = user;
-  g_free(clip->rich);
-  g_free(clip->text);
-  g_clear_pointer(&clip->svg, g_bytes_unref);
-  g_free(clip);
-}
-
-static void copy_svg_selection(App *a) {
-  if (a->dragging || g_hash_table_size(a->locked)) {
-    gtk_label_set_text(GTK_LABEL(a->status),
-                       "Finish the current edit before copying as SVG.");
-    return;
-  }
-  if (!g_hash_table_size(a->selection)) {
-    gtk_label_set_text(GTK_LABEL(a->status),
-                       "Select objects before copying as SVG.");
-    return;
-  }
-  Doc view = {.frame_context = a->doc, .shapes =
-                  g_ptr_array_new_with_free_func((GDestroyNotify)shape_free)};
-  JsonNode *header = json_object_node();
-  json_object_set_int_member(json_node_get_object(header), "sidesketch", 3);
-  json_object_set_string_member(json_node_get_object(header), "source_document", a->doc->id);
-  char *header_text = json_string(header, FALSE);
-  GString *native = g_string_new_len(header_text, strlen(header_text) - 1);
-  g_string_append(native, ",\"objects\":[");
-  g_free(header_text); json_node_free(header);
-  GHashTable *copied_ids = frame_selection(a);
-  GError *error = NULL;
-  for (guint i = 0; i < a->doc->shapes->len; i++) {
-    Shape *s = a->doc->shapes->pdata[i];
-    if (!g_hash_table_contains(copied_ids, s->id))
-      continue;
-    Shape *copy = shape_clone(s);
-    shape_detach_geometry(a->doc, copy);
-    JsonNode *node = shape_json(copy);
-    char *encoded = json_string(node, FALSE);
-    json_node_free(node);
-    gsize length = strlen(encoded);
-    if (native->len + length + (view.shapes->len ? 1 : 0) + 2 >
-        LD_MAX_CLIPBOARD) {
-      g_free(encoded);
-      shape_free(copy);
-      fail(&error, "Native data exceeds the 4 MiB clipboard limit; select "
-                   "fewer objects.");
-      break;
-    }
-    if (view.shapes->len)
-      g_string_append_c(native, ',');
-    g_string_append_len(native, encoded, length);
-    g_free(encoded);
-    /* The native payload keeps links for SS-to-SS remapping. SVG has no
-     * connector semantics and must not resolve against unselected originals. */
-    shape_string_set(&copy->from, "");
-    shape_string_set(&copy->to, "");
-    g_ptr_array_add(view.shapes, copy);
-  }
-  g_hash_table_unref(copied_ids);
-  g_string_append(native, "]}");
-  GBytes *svg = error ? NULL : export_svg_clipboard(&view, &error);
-  g_ptr_array_unref(view.shapes);
-  if (!svg) {
-    gtk_label_set_text(GTK_LABEL(a->status),
-                       error ? error->message
-                             : "Could not copy selection as SVG.");
-    g_clear_error(&error);
-    g_string_free(native, TRUE);
-    return;
-  }
-  ShapeClipboard *clip = g_new0(ShapeClipboard, 1);
-  clip->rich = g_string_free(native, FALSE);
-  clip->svg = svg;
-  GtkTargetEntry targets[] = {{SHAPE_MIME, 0, 0},
-                              {SVG_MIME, 0, 2},
-                              {"text/plain;charset=utf-8", 0, 2},
-                              {"text/plain", 0, 2},
-                              {"UTF8_STRING", 0, 1},
-                              {"TEXT", 0, 1},
-                              {"STRING", 0, 1}};
-  if (!gtk_clipboard_set_with_data(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                                   targets, G_N_ELEMENTS(targets),
-                                   clipboard_get, clipboard_clear, clip)) {
-    clipboard_clear(NULL, clip);
-    gtk_label_set_text(GTK_LABEL(a->status),
-                       "Could not acquire the clipboard.");
-    return;
-  }
-  gtk_label_set_text(
-      GTK_LABEL(a->status),
-      "Copied SVG for Figma Design · labels are vector outlines");
-}
-static void copy_selection(App *a, gboolean cut) {
-  if (!g_hash_table_size(a->selection))
-    return;
-  JsonNode *n = json_object_node();
-  JsonObject *o = json_node_get_object(n);
-  json_object_set_int_member(o, "sidesketch", 1);
-  json_object_set_string_member(o, "source_document", a->doc->id);
-  GHashTable *copied_ids = frame_selection(a);
-  JsonArray *objects = json_array_new();
-  for (guint i = 0; i < a->doc->shapes->len; i++) {
-    Shape *s = g_ptr_array_index(a->doc->shapes, i);
-    if (g_hash_table_contains(copied_ids, s->id)) {
-      Shape *copy = shape_clone(s);
-      shape_detach_geometry(a->doc, copy);
-      json_array_add_element(objects, shape_json(copy));
-      shape_free(copy);
-    }
-  }
-  g_hash_table_unref(copied_ids);
-  json_object_set_array_member(o, "objects", objects);
-  gboolean prototype = FALSE;
-  gboolean extended = FALSE;
-  for (guint i = 0; i < json_array_get_length(objects); i++) {
-    JsonObject *shape = json_array_get_object_element(objects, i);
-    prototype |= !strcmp(jstr(shape, "type", ""), "frame") ||
-                 json_object_has_member(shape, "screen") ||
-                 json_object_has_member(shape, "interaction");
-    if (json_object_has_member(shape, "corner_radius") ||
-        json_object_has_member(shape, "vector") ||
-        json_object_has_member(shape, "fill_gradient") ||
-        json_object_has_member(shape, "stroke_opacity"))
-      extended = TRUE;
-  }
-  if (extended || prototype) {
-    ShapeClipboard *clip = g_new0(ShapeClipboard, 1);
-    json_object_set_int_member(o, "sidesketch", prototype ? 3 : 2);
-    clip->rich = json_string(n, FALSE);
-    json_object_set_int_member(o, "sidesketch", prototype ? 3 : 1);
-    for (guint i = 0; i < json_array_get_length(objects); i++) {
-      JsonObject *shape = json_array_get_object_element(objects, i);
-      if (!prototype && json_object_has_member(shape, "vector"))
-        json_object_set_string_member(shape, "type", "rectangle");
-      const char *keys[] = {"corner_radius", "vector", "fill_gradient",
-                            "icon_color", "stroke_opacity"};
-      for (int k = 0; !prototype && k < 5; k++)
-        json_object_remove_member(shape, keys[k]);
-    }
-    clip->text = json_string(n, FALSE);
-    GtkTargetEntry targets[] = {{SHAPE_MIME, 0, 0},
-                                {"UTF8_STRING", 0, 1},
-                                {"TEXT", 0, 1},
-                                {"STRING", 0, 1}};
-    if (!gtk_clipboard_set_with_data(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                                     targets, G_N_ELEMENTS(targets),
-                                     clipboard_get, clipboard_clear, clip))
-      clipboard_clear(NULL, clip);
-  } else {
-    char *text = json_string(n, FALSE);
-    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text,
-                           -1);
-    g_free(text);
-  }
-  json_node_free(n);
-  if (cut)
-    delete_selection(a);
-}
-static void paste_text(App *a, const char *text) {
-  if (a->playing)
-    return;
-  if (!text || strlen(text) > 4 * 1024 * 1024)
-    return;
-  JsonNode *n = json_parse(text, NULL);
-  JsonArray *objects = NULL;
-  if (n && JSON_NODE_HOLDS_OBJECT(n) &&
-      (jnum(json_node_get_object(n), "sidesketch", 0) == 1 ||
-       jnum(json_node_get_object(n), "sidesketch", 0) == 2 ||
-       jnum(json_node_get_object(n), "sidesketch", 0) == 3 ||
-       jnum(json_node_get_object(n), "lazydraw", 0) == 1)) {
-    JsonNode *on = json_object_get_member(json_node_get_object(n), "objects");
-    if (on && JSON_NODE_HOLDS_ARRAY(on))
-      objects = json_node_get_array(on);
-  }
-  JsonArray *cmds = commands_new();
-  g_hash_table_remove_all(a->selection);
-  if (objects) {
-    GHashTable *ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
-                                            g_free),
-               *groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
-                                               g_free);
-    GPtrArray *copies =
-        g_ptr_array_new_with_free_func((GDestroyNotify)shape_free);
-    for (guint i = 0; i < json_array_get_length(objects); i++) {
-      JsonNode *on = json_array_get_element(objects, i);
-      if (!JSON_NODE_HOLDS_OBJECT(on))
-        continue;
-      Shape *s = shape_parse(json_node_get_object(on), NULL);
-      if (!s)
-        continue;
-      char *newid = g_uuid_string_random();
-      g_hash_table_insert(ids, g_strdup(s->id), g_strdup(newid));
-      shape_string_take(&s->id, newid);
-      s->x += 24;
-      s->y += 24;
-      for (guint k = 0; k < s->points->len; k++) {
-        Point *p = &g_array_index(s->points, Point, k);
-        p->x += 24;
-        p->y += 24;
-      }
-      g_ptr_array_add(copies, s);
-    }
-    for (guint i = 0; i < copies->len; i++) {
-      Shape *s = g_ptr_array_index(copies, i);
-      char *from = g_strdup(g_hash_table_lookup(ids, s->from)),
-           *to = g_strdup(g_hash_table_lookup(ids, s->to));
-      shape_string_take(&s->from, from ? from : g_strdup(""));
-      shape_string_take(&s->to, to ? to : g_strdup(""));
-      gboolean same_document = !strcmp(jstr(json_node_get_object(n), "source_document", ""), a->doc->id);
-      const char *screen = g_hash_table_lookup(ids, s->screen),
-                 *target = g_hash_table_lookup(ids, s->target);
-      if (screen) shape_string_set(&s->screen, screen);
-      else if (!same_document || !shape_is_frame(doc_find(a->doc, s->screen)))
-        shape_string_set(&s->screen, "");
-      if (target) shape_string_set(&s->target, target);
-      else if (!same_document || !shape_is_frame(doc_find(a->doc, s->target)))
-        shape_string_set(&s->target, "");
-      if (!*s->screen || (!strcmp(s->action, "navigate") && !*s->target)) {
-        shape_string_set(&s->action, ""); shape_string_set(&s->target, "");
-      }
-      s->prototype_start = FALSE;
-      if (*s->parent) {
-        char *p = g_hash_table_lookup(groups, s->parent);
-        if (!p) {
-          p = g_uuid_string_random();
-          g_hash_table_insert(groups, g_strdup(s->parent), p);
-        }
-        shape_string_set(&s->parent, p);
-      }
-      commands_add(cmds, command_create(s));
-      selection_add(a, s->id);
-    }
-    g_ptr_array_unref(copies);
-    g_hash_table_unref(ids);
-    g_hash_table_unref(groups);
-  } else {
-    Shape *s = shape_new("text", (a->width / 2. - a->pan_x) / a->zoom,
-                         (a->height / 2. - a->pan_y) / a->zoom, 300, 100);
-    const char *end = text + MIN(strlen(text), (gsize)16384);
-    while (end > text && !g_utf8_validate(text, end - text, NULL))
-      end--;
-    shape_string_take(&s->label, g_strndup(text, end - text));
-    shape_text_autosize(s);
-    commands_add(cmds, command_create(s));
-    selection_add(a, s->id);
-    shape_free(s);
-  }
-  if (n)
-    json_node_free(n);
-  commit(a, cmds);
-}
-static void pasted(GtkClipboard *clipboard, const gchar *text, gpointer data) {
-  paste_text(data, text);
-}
-static void pasted_objects(GtkClipboard *cb, GtkSelectionData *data,
-                           gpointer user) {
-  gint len = gtk_selection_data_get_length(data);
-  const guchar *bytes = gtk_selection_data_get_data(data);
-  if (len > 0 && len <= 4 * 1024 * 1024 &&
-      g_utf8_validate((const char *)bytes, len, NULL)) {
-    char *text = g_strndup((const char *)bytes, len);
-    paste_text(user, text);
-    g_free(text);
-  } else
-    gtk_clipboard_request_text(cb, pasted, user);
-}
-static void paste_selection(App *a) {
-  gtk_clipboard_request_contents(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                                 gdk_atom_intern_static_string(SHAPE_MIME),
-                                 pasted_objects, a);
-}
-static void group_selection(App *a, gboolean ungroup) {
-  const char *screen = NULL;
-  for (guint i = 0; i < a->doc->shapes->len; i++) {
-    Shape *s = a->doc->shapes->pdata[i];
-    if (!g_hash_table_contains(a->selection, s->id)) continue;
-    if (shape_is_frame(s) || (screen && strcmp(screen, s->screen))) {
-      gtk_label_set_text(GTK_LABEL(a->status), "Group objects within one screen.");
-      return;
-    }
-    screen = s->screen;
-  }
-  if (!g_hash_table_size(a->selection))
-    return;
-  char *group = ungroup ? g_strdup("") : g_uuid_string_random();
-  JsonArray *cmds = commands_new();
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
-    Shape *s = doc_find(a->doc, id);
-    if (s) {
-      Shape *k = shape_clone(s);
-      shape_string_set(&k->parent, group);
-      commands_add(cmds, command_update(k));
-      shape_free(k);
-    }
-  }
-  g_free(group);
-  commit(a, cmds);
-}
-static void action(App *a, const char *name);
-static gboolean key_press(GtkWidget *w, GdkEventKey *e, gpointer data) {
-  App *a = data;
-  if (prototype_key(a, e))
-    return TRUE;
-  if (a->playing)
-    return FALSE;
-  if (ui_start_is_visible(a)) {
-    guint mods = e->state & gtk_accelerator_get_default_mod_mask();
-    gboolean ctrl = (mods & GDK_CONTROL_MASK) != 0;
-    guint key = gdk_keyval_to_lower(e->keyval);
-    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(a->window));
-    if (ctrl && key == GDK_KEY_n) {
-      action(a, "new");
-      return TRUE;
-    }
-    if (ctrl && key == GDK_KEY_o) {
-      action(a, "open");
-      return TRUE;
-    }
-    if (ctrl && key == GDK_KEY_q) {
-      action(a, "quit");
-      return TRUE;
-    }
-    if (!focus || !(GTK_IS_ENTRY(focus) || GTK_IS_TEXT_VIEW(focus))) {
-      GtkWidget *search = ui_start_search_entry(a);
-      if (e->keyval == GDK_KEY_Escape && search &&
-          *gtk_entry_get_text(GTK_ENTRY(search))) {
-        gtk_entry_set_text(GTK_ENTRY(search), "");
-        return TRUE;
-      }
-    }
-    return FALSE;
-  }
-  a->last_activity = g_get_monotonic_time();
-  guint mods = e->state & gtk_accelerator_get_default_mod_mask();
-  gboolean ctrl = (mods & GDK_CONTROL_MASK) != 0,
-           shift = (mods & GDK_SHIFT_MASK) != 0;
-  guint key = gdk_keyval_to_lower(e->keyval);
-  GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(a->window));
-  if (ctrl && key == GDK_KEY_f) {
-    ui_shell_set_objects(a, TRUE, TRUE, TRUE);
-    return TRUE;
-  }
-  if (focus && (GTK_IS_ENTRY(focus) || GTK_IS_TEXT_VIEW(focus))) {
-    if (ui_inspector_owns_widget(a, focus)) {
-      if (ctrl && key == GDK_KEY_s) {
-        if (!ui_inspector_commit_focused(a))
-          return TRUE;
-        action(a, shift ? "saveas" : "save");
-        return TRUE;
-      }
-      if (key == GDK_KEY_Escape && !ctrl && !shift &&
-          !(mods & GDK_MOD1_MASK)) {
-        ui_inspector_revert_focused(a);
-        return TRUE;
-      }
-      return FALSE;
-    }
-    if (key == GDK_KEY_Escape && navigator_visible(a)) {
-      ui_shell_set_objects(a, FALSE, TRUE, FALSE);
-      return TRUE;
-    }
-    return FALSE;
-  }
-  if (e->keyval == GDK_KEY_F2 &&
-      !(mods & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK))) {
-    if (!a->dragging)
-      ui_shell_toggle_objects(a, TRUE, FALSE);
-    return TRUE;
-  }
-  if (e->keyval == GDK_KEY_F3 &&
-      !(mods & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK))) {
-    if (!a->dragging)
-      ui_shell_toggle_properties(a, TRUE);
-    return TRUE;
-  }
-  if (e->keyval == GDK_KEY_Tab && mods == 0 && !a->dragging &&
-      !a->prototype_editing && a->area &&
-      (focus == a->area ||
-       (ui_shell_interface_hidden(a) &&
-        focus == ui_shell_restore_button(a)))) {
-    if (!a->popover || !gtk_widget_get_visible(a->popover)) {
-      ui_shell_set_interface_hidden(a, !ui_shell_interface_hidden(a));
-      gtk_widget_grab_focus(a->area);
-      return TRUE;
-    }
-  }
-  if (ctrl && key == GDK_KEY_backslash && focus &&
-      (focus == a->area || focus == a->toolbar_toggle ||
-       gtk_widget_is_ancestor(focus, a->toolbar))) {
-    toggle_toolbar(a);
-    return TRUE;
-  }
-  if (key == GDK_KEY_space) {
-    a->space = TRUE;
-    return TRUE;
-  }
-  if (key == GDK_KEY_Escape) {
-    if (a->dragging)
-      end_gesture(a);
-    else if (ui_shell_interface_hidden(a))
-      ui_shell_set_interface_hidden(a, FALSE);
-    else {
-      g_hash_table_remove_all(a->selection);
-      app_refresh(a);
-    }
-    return TRUE;
-  }
-  if (a->dragging) {
-    if (ctrl && shift && key == GDK_KEY_c) {
-      copy_svg_selection(a);
-      return TRUE;
-    }
-    if (key == GDK_KEY_f && a->preview) {
-      a->preview->elbow = !a->preview->elbow;
-      preview_schedule(a);
-      return TRUE;
-    }
-    return FALSE;
-  }
-  if (ctrl) {
-    switch (key) {
-    case GDK_KEY_z:
-      action(a, shift ? "redo" : "undo");
-      return TRUE;
-    case GDK_KEY_y:
-      action(a, "redo");
-      return TRUE;
-    case GDK_KEY_s:
-      action(a, shift ? "saveas" : "save");
-      return TRUE;
-    case GDK_KEY_o:
-      action(a, "open");
-      return TRUE;
-    case GDK_KEY_n:
-      action(a, "new");
-      return TRUE;
-    case GDK_KEY_e:
-      action(a, "export");
-      return TRUE;
-    case GDK_KEY_c:
-      if (shift)
-        copy_svg_selection(a);
-      else
-        copy_selection(a, FALSE);
-      return TRUE;
-    case GDK_KEY_x:
-      copy_selection(a, TRUE);
-      return TRUE;
-    case GDK_KEY_v:
-      paste_selection(a);
-      return TRUE;
-    case GDK_KEY_a:
-      g_hash_table_remove_all(a->selection);
-      for (guint i = 0; i < a->doc->shapes->len; i++)
-        selection_add(a, ((Shape *)g_ptr_array_index(a->doc->shapes, i))->id);
-      app_refresh(a);
-      return TRUE;
-    case GDK_KEY_d:
-      copy_selection(a, FALSE);
-      paste_selection(a);
-      return TRUE;
-    case GDK_KEY_g:
-      group_selection(a, shift);
-      return TRUE;
-    case GDK_KEY_q:
-      gtk_window_close(GTK_WINDOW(a->window));
-      return TRUE;
-    default:
-      break;
-    }
-  }
-  if (key == GDK_KEY_Delete || key == GDK_KEY_BackSpace) {
-    delete_selection(a);
-    return TRUE;
-  }
-  if (key == GDK_KEY_plus || key == GDK_KEY_equal) {
-    zoom_at(a, a->zoom * 1.2, a->width / 2., a->height / 2.);
-    return TRUE;
-  }
-  if (key == GDK_KEY_minus) {
-    zoom_at(a, a->zoom / 1.2, a->width / 2., a->height / 2.);
-    return TRUE;
-  }
-  if (key == GDK_KEY_0) {
-    zoom_at(a, 1, a->width / 2., a->height / 2.);
-    return TRUE;
-  }
-  if (key == GDK_KEY_1) {
-    app_fit(a);
-    return TRUE;
-  }
-  if (key == GDK_KEY_Left || key == GDK_KEY_Right || key == GDK_KEY_Up ||
-      key == GDK_KEY_Down) {
-    double dx = (key == GDK_KEY_Right  ? 1
-                 : key == GDK_KEY_Left ? -1
-                                       : 0) *
-                (shift ? 10 : 1),
-           dy = (key == GDK_KEY_Down ? 1
-                 : key == GDK_KEY_Up ? -1
-                                     : 0) *
-                (shift ? 10 : 1);
-    JsonArray *cmds = commands_new();
-    GHashTableIter it;
-    gpointer id;
-    g_hash_table_iter_init(&it, a->selection);
-    while (g_hash_table_iter_next(&it, &id, NULL)) {
-      JsonNode *n = json_object_node();
-      JsonObject *o = json_node_get_object(n);
-      json_object_set_string_member(o, "op", "move");
-      json_object_set_string_member(o, "id", id);
-      json_object_set_double_member(o, "dx", dx);
-      json_object_set_double_member(o, "dy", dy);
-      commands_add(cmds, n);
-    }
-    commit(a, cmds);
-    return TRUE;
-  }
-  const char *tool = key == GDK_KEY_v   ? "select"
-                     : key == GDK_KEY_r ? "rectangle"
-                     : key == GDK_KEY_c ? "ellipse"
-                     : key == GDK_KEY_a ? "arrow"
-                     : key == GDK_KEY_l ? "line"
-                     : key == GDK_KEY_p ? "pen"
-                     : key == GDK_KEY_t ? "text"
-                     : key == GDK_KEY_e ? "erase"
-                                        : NULL;
-  if (tool) {
-    set_tool(a, tool);
-    return TRUE;
-  }
-  if (key == GDK_KEY_question) {
-    action(a, "help");
-    return TRUE;
-  }
-  if (key == GDK_KEY_Return) {
-    Shape *s = selected_one(a);
-    if (s)
-      text_edit(a, s, s->x, s->y);
-    return TRUE;
-  }
-  return FALSE;
-}
-static gboolean key_release(GtkWidget *w, GdkEventKey *e, gpointer data) {
-  App *a = data;
-  if (e->keyval == GDK_KEY_space) {
-    a->space = FALSE;
-    finish_pan(a);
-  }
-  return FALSE;
-}
-static gboolean focus_out(GtkWidget *w, GdkEventFocus *event, gpointer data) {
-  App *a = data;
-  a->space = FALSE;
-  finish_pan(a);
-  if (a->dragging)
-    end_gesture(a);
-  return FALSE;
-}
-
-/* Native export controls; the preview always reads the current committed
- * document. */
-typedef struct {
-  App *app;
-  GtkWidget *format, *scale, *columns, *unicode, *fence, *wrapper, *background,
-      *preview, *text, *text_options, *image_options;
-  char *cached;
-  GtkWidget *scope, *theme, *title, *legend, *frame;
-} Export;
-static Doc export_view(Export *e) {
-  if (gtk_combo_box_get_active(GTK_COMBO_BOX(e->scope)) == 1)
-    return doc_export_view(e->app->doc, NULL, e->app->selection);
-  Doc view = *e->app->doc;
-  view.shapes = g_ptr_array_ref(e->app->doc->shapes);
-  return view;
-}
-static ExportOptions export_options(Export *e) {
-  ExportOptions options = {
-      .format = gtk_combo_box_get_active_id(GTK_COMBO_BOX(e->format)),
-      .background =
-          gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(e->background))
-              ? "canvas"
-              : "transparent",
-      .theme = gtk_combo_box_get_active_id(GTK_COMBO_BOX(e->theme)),
-      .title = gtk_entry_get_text(GTK_ENTRY(e->title)),
-      .legend = gtk_entry_get_text(GTK_ENTRY(e->legend)),
-      .frame = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(e->frame)),
-      .scale = gtk_combo_box_get_active(GTK_COMBO_BOX(e->scale)) + 1};
-  if (gtk_combo_box_get_active(GTK_COMBO_BOX(e->scope)) == 2) {
-    options.region = TRUE;
-    options.x = -e->app->pan_x / e->app->zoom;
-    options.y = -e->app->pan_y / e->app->zoom;
-    options.w = e->app->width / e->app->zoom;
-    options.h = e->app->height / e->app->zoom;
-  }
-  return options;
-}
-static gboolean export_preview_draw(GtkWidget *w, cairo_t *c, gpointer data) {
-  Export *e = data;
-  Doc view = export_view(e);
-  ExportOptions options = export_options(e);
-  export_draw_preview(c, &view, &options, gtk_widget_get_allocated_width(w),
-                      gtk_widget_get_allocated_height(w));
-  g_ptr_array_unref(view.shapes);
-  return FALSE;
-}
-static void export_refresh(GtkWidget *w, gpointer data) {
-  Export *e = data;
-  int format = gtk_combo_box_get_active(GTK_COMBO_BOX(e->format));
-  gtk_widget_set_visible(e->text_options, format == 2);
-  gtk_widget_set_visible(e->image_options, format != 2);
-  gtk_widget_set_visible(e->scale, format == 1);
-  gtk_widget_set_visible(e->theme, format != 2);
-  gtk_widget_set_visible(e->title, format != 2);
-  gtk_widget_set_visible(e->legend, format != 2);
-  gtk_widget_set_visible(e->frame, format != 2);
-  gtk_widget_set_visible(e->preview, format != 2);
-  gtk_widget_set_visible(gtk_widget_get_parent(e->text), format == 2);
-  g_free(e->cached);
-  e->cached = NULL;
-  GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(e->text));
-  if (format == 2) {
-    GError *error = NULL;
-    Doc view = export_view(e);
-    ExportOptions options = export_options(e);
-    e->cached = export_text_region(
-        &view, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(e->columns)),
-        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(e->unicode)),
-        gtk_combo_box_get_active_id(GTK_COMBO_BOX(e->wrapper)),
-        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(e->fence)), &options,
-        &error);
-    g_ptr_array_unref(view.shapes);
-    gtk_text_buffer_set_text(buffer,
-                             e->cached ? e->cached
-                             : error   ? error->message
-                                       : "",
-                             -1);
-    g_clear_error(&error);
-  } else if (gtk_text_buffer_get_char_count(buffer))
-    gtk_text_buffer_set_text(buffer, "", 0);
-  gtk_widget_queue_draw(e->preview);
-}
-static char *drawing_save_folder(Doc *doc, GError **error) {
-  char *current = doc->path ? g_path_get_dirname(doc->path) : NULL;
-  char *internal =
-      g_build_filename(g_get_user_data_dir(), LD_STORAGE_ID, "drawings", NULL);
-  gboolean managed = !current || !g_strcmp0(current, internal);
-  g_free(internal);
-  if (!managed)
-    return current;
-  g_free(current);
-  const char *documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
-  char *fallback =
-      documents ? NULL : g_build_filename(g_get_home_dir(), "Documents", NULL);
-  char *folder =
-      g_build_filename(documents ? documents : fallback, "SideSketch", NULL);
-  g_free(fallback);
-  if (g_mkdir_with_parents(folder, 0700) < 0) {
-    fail(error, "Cannot create SideSketch drawings folder: %s",
-         g_strerror(errno));
-    g_free(folder);
-    return NULL;
-  }
-  return folder;
-}
-static char *choose_path(App *a, const char *title, GtkFileChooserAction mode,
-                         const char *name, const char *folder) {
-  GtkWidget *d = gtk_file_chooser_dialog_new(
-      title, GTK_WINDOW(a->window), mode, "Cancel", GTK_RESPONSE_CANCEL,
-      mode == GTK_FILE_CHOOSER_ACTION_SAVE ? "Save" : "Open",
-      GTK_RESPONSE_ACCEPT, NULL);
-  if (folder)
-    gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(d), folder);
-  if (mode == GTK_FILE_CHOOSER_ACTION_SAVE) {
-    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(d), TRUE);
-    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(d),
-                                      name ? name : "drawing.ldv.json");
-  }
-  char *out = NULL;
-  if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT)
-    out = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
-  gtk_widget_destroy(d);
-  return out;
-}
-static void export_dialog(App *a) {
-  Export e = {.app = a};
-  GtkWidget *d = gtk_dialog_new_with_buttons(
-      "Export drawing", GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Cancel",
-      GTK_RESPONSE_CANCEL, "Copy text", 10, "Export…", GTK_RESPONSE_ACCEPT,
-      NULL);
-  GdkMonitor *monitor = gdk_display_get_monitor_at_window(
-      gtk_widget_get_display(a->window), gtk_widget_get_window(a->window));
-  GdkRectangle work = {0, 0, 800, 600};
-  if (monitor)
-    gdk_monitor_get_workarea(monitor, &work);
-  /* Leave room for compositor decorations. The body can shrink and scroll;
-   * the action area is outside it and always remains reachable. */
-  GdkGeometry limits = {.max_width = MAX(1, work.width - 32),
-                        .max_height = MAX(1, work.height - 64)};
-  gtk_window_set_geometry_hints(GTK_WINDOW(d), NULL, &limits,
-                                GDK_HINT_MAX_SIZE);
-  gtk_window_set_default_size(GTK_WINDOW(d), MIN(560, limits.max_width),
-                              MIN(420, limits.max_height));
-  GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(d));
-  GtkWidget *body = gtk_scrolled_window_new(NULL, NULL);
-  gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(body),
-                                 GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-  box_add(content, body, TRUE);
-  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-  gtk_container_add(GTK_CONTAINER(body), box);
-  gtk_box_set_spacing(GTK_BOX(box), 12);
-  gtk_widget_set_margin_start(box, 20);
-  gtk_widget_set_margin_end(box, 20);
-  gtk_widget_set_margin_top(box, 16);
-  e.format = gtk_combo_box_text_new();
-  gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(e.format), "svg",
-                            "SVG — sharp at any size");
-  gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(e.format), "png",
-                            "PNG — easy to share");
-  gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(e.format), "text",
-                            "Text — ASCII / Unicode / Markdown");
-  gtk_combo_box_set_active(GTK_COMBO_BOX(e.format), 0);
-  box_add(box, e.format, FALSE);
-  e.scope = gtk_combo_box_text_new();
-  const char *scope_names[] = {"Whole drawing", "Selection",
-                               "Current viewport"};
-  for (int i = 0; i < 3; i++)
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(e.scope), scope_names[i]);
-  gtk_combo_box_set_active(GTK_COMBO_BOX(e.scope), 0);
-  box_add(box, e.scope, FALSE);
-  e.preview = gtk_drawing_area_new();
-  /* A stable preview height avoids generating new raster font sizes whenever
-   * Advanced expands or the format changes. Small dialogs scroll the body. */
-  gtk_widget_set_size_request(e.preview, 1, 160);
-  box_add(box, e.preview, FALSE);
-  g_signal_connect(e.preview, "draw", G_CALLBACK(export_preview_draw), &e);
-  e.text = gtk_text_view_new();
-  gtk_text_view_set_monospace(GTK_TEXT_VIEW(e.text), TRUE);
-  gtk_text_view_set_editable(GTK_TEXT_VIEW(e.text), FALSE);
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-  gtk_widget_set_size_request(scroll, 1, 120);
-  gtk_container_add(GTK_CONTAINER(scroll), e.text);
-  box_add(box, scroll, TRUE);
-  GtkWidget *advanced = gtk_expander_new("Advanced");
-  GtkWidget *options = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-  gtk_widget_set_margin_top(options, 8);
-  gtk_container_add(GTK_CONTAINER(advanced), options);
-  box_add(box, advanced, FALSE);
-  e.theme = gtk_combo_box_text_new();
-  gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(e.theme), "dark", "Dark canvas");
-  gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(e.theme), "light",
-                            "Light canvas");
-  gtk_combo_box_set_active(GTK_COMBO_BOX(e.theme), 0);
-  box_add(options, e.theme, FALSE);
-  e.title = gtk_entry_new();
-  gtk_entry_set_placeholder_text(GTK_ENTRY(e.title), "Optional export title");
-  e.legend = gtk_entry_new();
-  gtk_entry_set_placeholder_text(GTK_ENTRY(e.legend), "Optional legend");
-  gtk_entry_set_max_length(GTK_ENTRY(e.title), 256);
-  gtk_entry_set_max_length(GTK_ENTRY(e.legend), 512);
-  box_add(options, e.title, FALSE);
-  box_add(options, e.legend, FALSE);
-  e.frame = gtk_check_button_new_with_label("Add frame");
-  box_add(options, e.frame, FALSE);
-  e.image_options = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-  e.background = gtk_check_button_new_with_label("Canvas background");
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(e.background), TRUE);
-  e.scale = gtk_combo_box_text_new();
-  gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(e.scale), "1× resolution");
-  gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(e.scale), "2× resolution");
-  gtk_combo_box_set_active(GTK_COMBO_BOX(e.scale), 0);
-  box_add(e.image_options, e.background, FALSE);
-  box_add(e.image_options, e.scale, FALSE);
-  box_add(options, e.image_options, FALSE);
-  e.text_options = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-  e.columns = gtk_spin_button_new_with_range(40, 240, 10);
-  gtk_spin_button_set_value(GTK_SPIN_BUTTON(e.columns), 100);
-  e.unicode = gtk_check_button_new_with_label("Unicode lines");
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(e.unicode), TRUE);
-  e.fence = gtk_check_button_new_with_label("Markdown fence");
-  box_add(row, label_new("Columns", NULL), FALSE);
-  box_add(row, e.columns, FALSE);
-  box_add(row, e.unicode, FALSE);
-  box_add(row, e.fence, FALSE);
-  box_add(e.text_options, row, FALSE);
-  e.wrapper = gtk_combo_box_text_new();
-  const char *ids[] = {"none",          "star",        "star-filled",
-                       "triple-quotes", "hash",        "slash",
-                       "three-slashes", "dash",        "apostrophe",
-                       "backticks",     "four-spaces", "semicolon"};
-  const char *names[] = {"No comment wrapper",
-                         "/* … */",
-                         "/* * … */",
-                         "Triple quotes",
-                         "# hash",
-                         "// slash",
-                         "/// triple slash",
-                         "-- dash",
-                         "' apostrophe",
-                         "``` backticks",
-                         "Four-space indent",
-                         "; semicolon"};
-  for (int i = 0; i < 12; i++)
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(e.wrapper), ids[i], names[i]);
-  gtk_combo_box_set_active(GTK_COMBO_BOX(e.wrapper), 0);
-  box_add(e.text_options, e.wrapper, FALSE);
-  box_add(e.text_options,
-          label_new("Curves become character approximations; colors and fills "
-                    "are omitted.",
-                    "muted"),
-          FALSE);
-  box_add(options, e.text_options, FALSE);
-  box_add(box, label_new("Your original drawing stays editable.", "muted"),
-          FALSE);
-  g_signal_connect(e.title, "changed", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.legend, "changed", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.frame, "toggled", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.scope, "changed", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.theme, "changed", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.background, "toggled", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.format, "changed", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.columns, "value-changed", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.unicode, "toggled", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.fence, "toggled", G_CALLBACK(export_refresh), &e);
-  g_signal_connect(e.wrapper, "changed", G_CALLBACK(export_refresh), &e);
-  gtk_widget_show_all(content);
-  export_refresh(NULL, &e);
-  gtk_widget_show(d);
-  for (;;) {
-    int result = gtk_dialog_run(GTK_DIALOG(d));
-    if (result == 10) {
-      gtk_combo_box_set_active(GTK_COMBO_BOX(e.format), 2);
-      export_refresh(NULL, &e);
-      if (e.cached)
-        gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                               e.cached, -1);
-      continue;
-    }
-    if (result != GTK_RESPONSE_ACCEPT)
-      break;
-    const char *format = gtk_combo_box_get_active_id(GTK_COMBO_BOX(e.format));
-    char *filename = g_strdup_printf("%s.%s", a->doc->name,
-                                     !strcmp(format, "text") ? "txt" : format),
-         *path = choose_path(a, "Export drawing", GTK_FILE_CHOOSER_ACTION_SAVE,
-                             filename, NULL);
-    g_free(filename);
-    if (!path)
-      continue;
-    GError *error = NULL;
-    gboolean ok;
-    Doc view = export_view(&e);
-    ExportOptions options = export_options(&e);
-    if (gtk_combo_box_get_active(GTK_COMBO_BOX(e.scope)) == 1 &&
-        !view.shapes->len) {
-      g_ptr_array_unref(view.shapes);
-      g_free(path);
-      error_dialog(a, "Select objects before exporting a selection.");
-      continue;
-    }
-    if (!strcmp(format, "text")) {
-      export_refresh(NULL, &e);
-      ok = e.cached && file_write_contents(path, a->doc->path, e.cached,
-                                           strlen(e.cached), &error);
-      if (!ok && !error)
-        fail(&error, "Text export could not be generated");
-    } else {
-      ok = export_image_options(&view, path, &options, &error);
-    }
-    g_ptr_array_unref(view.shapes);
-    if (ok && !strcmp(format, "png")) {
-      guint32 width, height;
-      if (export_png_size(path, &width, &height)) {
-        char *message =
-            g_strdup_printf("Exported PNG · %u × %u pixels", width, height);
-        gtk_label_set_text(GTK_LABEL(a->status), message);
-        g_free(message);
-      }
-    }
-    g_free(path);
-    if (ok)
-      break;
-    report_error(a, error);
-  }
-  g_free(e.cached);
-  gtk_widget_destroy(d);
-  app_schedule_cleanup(a);
 }
 
 static char *data_path(void) {
@@ -2065,6 +769,7 @@ static char *data_path(void) {
   g_free(dir);
   return path;
 }
+
 static gboolean switch_doc(App *a, Doc *next) {
   if (a->playing) {
     doc_free(next);
@@ -2072,11 +777,12 @@ static gboolean switch_doc(App *a, Doc *next) {
   }
   if (!app_save(a)) {
     doc_free(next);
-    error_dialog(a, "The current drawing could not be saved. Fix its location "
-                    "before switching.");
+    report_status_error(a,
+                        "The current drawing could not be saved before switching.");
     return FALSE;
   }
-  ui_inspector_cancel_pending(a, "Pending property edit cancelled (document changed)");
+  ui_inspector_cancel_pending(
+      a, "Pending property edit cancelled (document changed)");
   end_gesture(a);
   app_navigation_stop(a);
   scene_cache_free(a->scene);
@@ -2094,59 +800,11 @@ static gboolean switch_doc(App *a, Doc *next) {
   app_fit(a);
   return TRUE;
 }
-static char *ask_name(App *a, const char *title, const char *initial) {
-  GtkWidget *d = gtk_dialog_new_with_buttons(
-      title, GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Cancel",
-      GTK_RESPONSE_CANCEL, "Done", GTK_RESPONSE_OK, NULL);
-  GtkWidget *entry = gtk_entry_new();
-  gtk_entry_set_max_length(GTK_ENTRY(entry), 128);
-  gtk_entry_set_text(GTK_ENTRY(entry), initial);
-  gtk_widget_set_margin_start(entry, 16);
-  gtk_widget_set_margin_end(entry, 16);
-  gtk_widget_set_margin_top(entry, 16);
-  gtk_widget_set_margin_bottom(entry, 16);
-  box_add(gtk_dialog_get_content_area(GTK_DIALOG(d)), entry, FALSE);
-  gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
-  gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_OK);
-  gtk_widget_show_all(d);
-  char *name = NULL;
-  if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_OK) {
-    name = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
-    g_strstrip(name);
-    if (!*name) {
-      g_free(name);
-      name = NULL;
-    }
-  }
-  gtk_widget_destroy(d);
-  return name;
-}
+
 static void open_doc(App *a, const char *path) {
   Doc *d = doc_new("Untitled");
   GError *error = NULL;
   if (!doc_load(d, path, &error)) {
-    char *bak = g_strconcat(path, ".bak", NULL);
-    if (g_file_test(bak, G_FILE_TEST_IS_REGULAR) &&
-        confirm(a, "This drawing could not be opened. Recover its previous "
-                   "saved version?")) {
-      g_clear_error(&error);
-      gboolean saved;
-      doc_free(d);
-      d = doc_recover(path, &saved, &error);
-      if (d) {
-        ui_start_unremove_recent(a, path);
-        if (switch_doc(a, d)) {
-          a->save_failed = !saved;
-          app_refresh(a);
-          if (error)
-            report_error(a, error);
-        } else
-          g_clear_error(&error);
-        g_free(bak);
-        return;
-      }
-    }
-    g_free(bak);
     doc_free(d);
     report_error(a, error);
     return;
@@ -2154,6 +812,7 @@ static void open_doc(App *a, const char *path) {
   ui_start_unremove_recent(a, path);
   switch_doc(a, d);
 }
+
 static gboolean switch_new_drawing(App *a, const char *frame_label, double w,
                                    double h) {
   Doc *d = doc_new("Untitled");
@@ -2185,11 +844,13 @@ static gboolean switch_new_drawing(App *a, const char *frame_label, double w,
   }
   return switch_doc(a, d);
 }
+
 static void hook_open_path(App *a, const char *path) {
   if (!a || !path || !*path)
     return;
   open_doc(a, path);
 }
+
 static void hook_toggle_theme(App *a) {
   if (!a)
     return;
@@ -2197,10 +858,12 @@ static void hook_toggle_theme(App *a) {
   save_settings(a);
   app_refresh(a);
 }
+
 static void hook_fit_drawing(App *a) {
   if (a)
     app_fit(a);
 }
+
 static void hook_cancel_inline_edit(App *a) {
   if (!a)
     return;
@@ -2208,12 +871,13 @@ static void hook_cancel_inline_edit(App *a) {
   if (a->dragging)
     end_gesture(a);
 }
+
 void app_reveal_editor(App *a, gboolean fit_or_explicit) {
   if (!a || !ui_start_is_visible(a))
     return;
   if (a->width <= 1 || a->height <= 1) {
-    int ww = a->window ? gtk_widget_get_allocated_width(a->window) : 1280;
-    int wh = a->window ? gtk_widget_get_allocated_height(a->window) : 800;
+    int ww = a->window ? gtk_widget_get_width(a->window) : 1280;
+    int wh = a->window ? gtk_widget_get_height(a->window) : 800;
     if (ww <= 1)
       ww = 1280;
     if (wh <= 1)
@@ -2223,327 +887,12 @@ void app_reveal_editor(App *a, gboolean fit_or_explicit) {
   }
   ui_start_show_editor(a, fit_or_explicit);
 }
-static GtkWidget *text_option(GtkWidget *grid, int row, const char *label,
-                              const char *value) {
-  GtkWidget *entry = gtk_entry_new();
-  gtk_entry_set_text(GTK_ENTRY(entry), value);
-  gtk_grid_attach(GTK_GRID(grid), label_new(label, NULL), 0, row, 1, 1);
-  gtk_grid_attach(GTK_GRID(grid), entry, 1, row, 1, 1);
-  return entry;
-}
-static GtkWidget *number_option(GtkWidget *grid, int row, const char *label,
-                                double value, double min, double max,
-                                double step) {
-  GtkWidget *spin = gtk_spin_button_new_with_range(min, max, step);
-  gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), value);
-  gtk_grid_attach(GTK_GRID(grid), label_new(label, NULL), 0, row, 1, 1);
-  gtk_grid_attach(GTK_GRID(grid), spin, 1, row, 1, 1);
-  return spin;
-}
-static GtkWidget *choice_option(GtkWidget *grid, int row, const char *label,
-                                const char *value, const char *choices) {
-  GtkWidget *combo = gtk_combo_box_text_new();
-  char **values = g_strsplit(choices, " ", -1);
-  for (int i = 0; values[i]; i++)
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), values[i], values[i]);
-  g_strfreev(values);
-  gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), value);
-  gtk_grid_attach(GTK_GRID(grid), label_new(label, NULL), 0, row, 1, 1);
-  gtk_grid_attach(GTK_GRID(grid), combo, 1, row, 1, 1);
-  return combo;
-}
-static void typography_dialog(App *a) {
-  if (!g_hash_table_size(a->selection) || a->dragging)
-    return;
-  Shape *s = NULL;
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
-    if (!s)
-      s = doc_find(a->doc, id);
-    g_hash_table_add(a->locked, g_strdup(id));
-  }
-  if (!s) {
-    g_hash_table_remove_all(a->locked);
-    return;
-  }
-  GtkWidget *d = gtk_dialog_new_with_buttons(
-      "Text and fill", GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Cancel",
-      GTK_RESPONSE_CANCEL, "Apply", GTK_RESPONSE_OK, NULL);
-  GtkWidget *grid = gtk_grid_new();
-  gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
-  gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
-  gtk_container_set_border_width(GTK_CONTAINER(grid), 16);
-  GtkWidget *font = text_option(grid, 0, "Font family", s->font),
-            *size = number_option(grid, 1, "Font size (points)", s->font_size,
-                                  10, 200, 1),
-            *weight = choice_option(grid, 2, "Weight",
-                                    s->bold ? "bold" : "normal", "normal bold"),
-            *color = text_option(grid, 3, "Label color / auto", s->text_color),
-            *align = choice_option(grid, 4, "Alignment", s->align,
-                                   "left center right"),
-            *valign = choice_option(grid, 5, "Vertical alignment", s->valign,
-                                    "top center bottom"),
-            *padding = number_option(grid, 6, "Padding", s->padding, 0, 100, 1),
-            *fit =
-                choice_option(grid, 7, "Text fitting", s->fit, "shrink wrap"),
-            *height = number_option(grid, 8, "Line height", s->line_height, .5,
-                                    4, .1),
-            *fill = text_option(grid, 9, "Fill color / none", s->fill),
-            *opacity = number_option(grid, 10, "Fill opacity", s->fill_opacity,
-                                     0, 1, .05);
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-  gtk_container_add(GTK_CONTAINER(scroll), grid);
-  gtk_widget_set_size_request(scroll, 390, 400);
-  box_add(gtk_dialog_get_content_area(GTK_DIALOG(d)), scroll, TRUE);
-  gtk_widget_show_all(d);
-  if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_OK) {
-    JsonNode *changes = json_object_node();
-    JsonObject *co = json_node_get_object(changes);
-    json_object_set_string_member(co, "font",
-                                  gtk_entry_get_text(GTK_ENTRY(font)));
-    json_object_set_string_member(co, "text_color",
-                                  gtk_entry_get_text(GTK_ENTRY(color)));
-    if (strcmp(gtk_entry_get_text(GTK_ENTRY(fill)), s->fill))
-      json_object_set_string_member(co, "fill",
-                                    gtk_entry_get_text(GTK_ENTRY(fill)));
-    json_object_set_boolean_member(
-        co, "bold",
-        !strcmp(gtk_combo_box_get_active_id(GTK_COMBO_BOX(weight)), "bold"));
-    const char *keys[] = {"align", "valign", "fit"};
-    GtkWidget *choices[] = {align, valign, fit};
-    for (int i = 0; i < 3; i++)
-      json_object_set_string_member(
-          co, keys[i], gtk_combo_box_get_active_id(GTK_COMBO_BOX(choices[i])));
-    const char *nk[] = {"font_size", "padding", "line_height", "fill_opacity"};
-    GtkWidget *numbers[] = {size, padding, height, opacity};
-    for (int i = 0; i < 4; i++)
-      json_object_set_double_member(
-          co, nk[i], gtk_spin_button_get_value(GTK_SPIN_BUTTON(numbers[i])));
-    JsonArray *commands = commands_new();
-    g_hash_table_iter_init(&it, a->selection);
-    while (g_hash_table_iter_next(&it, &id, NULL)) {
-      JsonNode *n = json_object_node();
-      JsonObject *o = json_node_get_object(n);
-      json_object_set_string_member(o, "op", "update");
-      json_object_set_string_member(o, "id", id);
-      json_object_set_member(o, "changes", json_node_copy(changes));
-      commands_add(commands, n);
-    }
-    commit(a, commands);
-    json_node_free(changes);
-  }
-  gtk_widget_destroy(d);
-  g_hash_table_remove_all(a->locked);
-  app_refresh(a);
-}
-static void original_icon(GtkButton *button, gpointer entry) {
-  gtk_entry_set_text(GTK_ENTRY(entry), "original");
-}
-static gboolean gradient_eligible(Shape *s) {
-  return strcmp(s->type, "vector") && strcmp(s->type, "text") &&
-         strcmp(s->type, "line") && strcmp(s->type, "arrow") &&
-         strcmp(s->type, "pen");
-}
-static void visual_dialog(App *a) {
-  if (!g_hash_table_size(a->selection) || a->dragging)
-    return;
-  Shape *s = NULL;
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
-    if (!s)
-      s = doc_find(a->doc, id);
-    g_hash_table_add(a->locked, g_strdup(id));
-  }
-  if (!s) {
-    g_hash_table_remove_all(a->locked);
-    return;
-  }
-  JsonNode *initial = shape_json(s);
-  JsonObject *io = json_node_get_object(initial);
-  GtkWidget *dialog = gtk_dialog_new_with_buttons(
-      "Shape and paint", GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Cancel",
-      GTK_RESPONSE_CANCEL, "Apply", GTK_RESPONSE_OK, NULL);
-  GtkWidget *grid = gtk_grid_new();
-  gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
-  gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
-  gtk_container_set_border_width(GTK_CONTAINER(grid), 16);
-  GtkWidget *radius = number_option(
-      grid, 0, "Corner radius (rectangles)",
-      visual_radius(s->visual, !strcmp(s->type, "rounded") ? 16 : 0), 0, 10000,
-      1);
-  GtkWidget *alpha =
-      number_option(grid, 1, "Fill opacity", s->fill_opacity, 0, 1, .05);
-  GtkWidget *outline = number_option(
-      grid, 2, "Outline opacity", visual_stroke_opacity(s->visual), 0, 1, .05);
-  GtkWidget *icon = text_option(grid, 3, "Icon color / original",
-                                jstr(io, "icon_color", "original"));
-  GtkWidget *reset = gtk_button_new_with_label("Original icon colors");
-  gtk_grid_attach(GTK_GRID(grid), reset, 1, 4, 1, 1);
-  g_signal_connect(reset, "clicked", G_CALLBACK(original_icon), icon);
-  GtkWidget *enabled =
-      gtk_check_button_new_with_label("Linear gradient (filled shapes)");
-  gtk_grid_attach(GTK_GRID(grid), enabled, 0, 5, 2, 1);
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(enabled),
-                               visual_has_gradient(s->visual));
-  JsonObject *gradient =
-      json_object_has_member(io, "fill_gradient")
-          ? json_object_get_object_member(io, "fill_gradient")
-          : NULL;
-  JsonArray *stops =
-      gradient ? json_object_get_array_member(gradient, "stops") : NULL;
-  GtkWidget *angle = number_option(
-      grid, 6, "Gradient angle (degrees)",
-      gradient ? jnum(gradient, "angle", 180) : 180, -360000, 360000, 1);
-  GtkWidget *count =
-      number_option(grid, 7, "Number of stops",
-                    stops ? json_array_get_length(stops) : 2, 2, 8, 1);
-  GtkWidget *colors[8], *positions[8];
-  for (int k = 0; k < 8; k++) {
-    JsonObject *stop = stops && k < (int)json_array_get_length(stops)
-                           ? json_array_get_object_element(stops, k)
-                           : NULL;
-    char *label = g_strdup_printf("Stop %d · color / alpha", k + 1);
-    colors[k] = text_option(grid, 8 + 2 * k, label,
-                            stop ? jstr(stop, "color", "#ffffff")
-                            : k  ? "#000000"
-                                 : "#ffffff");
-    g_free(label);
-    positions[k] = number_option(grid, 9 + 2 * k, "Position (%)",
-                                 stop ? 100 * jnum(stop, "offset", 0)
-                                 : k  ? 100
-                                      : 0,
-                                 0, 100, 1);
-  }
-  gtk_widget_set_name(radius, "visual-radius");
-  gtk_widget_set_name(enabled, "visual-gradient");
-  gtk_widget_set_name(icon, "visual-icon-color");
-  gtk_widget_set_name(count, "visual-stop-count");
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-  gtk_container_add(GTK_CONTAINER(scroll), grid);
-  gtk_widget_set_size_request(scroll, 440, 460);
-  box_add(gtk_dialog_get_content_area(GTK_DIALOG(dialog)), scroll, TRUE);
-  gtk_widget_show_all(dialog);
-  while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
-    gboolean use = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(enabled)),
-             valid = TRUE;
-    JsonNode *gn = json_object_node();
-    JsonObject *go = json_node_get_object(gn);
-    JsonArray *sa = json_array_new();
-    json_object_set_double_member(
-        go, "angle", gtk_spin_button_get_value(GTK_SPIN_BUTTON(angle)));
-    json_object_set_array_member(go, "stops", sa);
-    double previous = -1;
-    int total = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(count));
-    for (int k = 0; k < total; k++) {
-      const char *text = gtk_entry_get_text(GTK_ENTRY(colors[k]));
-      VisualColor color;
-      double offset =
-          gtk_spin_button_get_value(GTK_SPIN_BUTTON(positions[k])) / 100;
-      if (!visual_color_parse(text, &color) || offset < previous)
-        valid = FALSE;
-      previous = offset;
-      JsonObject *stop = json_object_new();
-      json_object_set_string_member(stop, "color", text);
-      json_object_set_double_member(stop, "offset", offset);
-      json_array_add_object_element(sa, stop);
-    }
-    const char *color = gtk_entry_get_text(GTK_ENTRY(icon));
-    VisualColor parsed;
-    if (strcmp(color, "original") && !visual_color_parse(color, &parsed))
-      valid = FALSE;
-    if (!valid && (use || strcmp(color, "original"))) {
-      json_node_free(gn);
-      error_dialog(a, "Use valid colors and increasing gradient positions.");
-      continue;
-    }
-    JsonArray *cmds = commands_new();
-    g_hash_table_iter_init(&it, a->selection);
-    while (g_hash_table_iter_next(&it, &id, NULL)) {
-      Shape *shape = doc_find(a->doc, id);
-      if (!shape)
-        continue;
-      JsonNode *n = json_object_node();
-      JsonObject *o = json_node_get_object(n), *changes = json_object_new();
-      json_object_set_string_member(o, "op", "update");
-      json_object_set_string_member(o, "id", id);
-      json_object_set_object_member(o, "changes", changes);
-      json_object_set_double_member(
-          changes, "fill_opacity",
-          gtk_spin_button_get_value(GTK_SPIN_BUTTON(alpha)));
-      json_object_set_double_member(
-          changes, "stroke_opacity",
-          gtk_spin_button_get_value(GTK_SPIN_BUTTON(outline)));
-      if (!strcmp(shape->type, "rectangle") || !strcmp(shape->type, "rounded"))
-        json_object_set_double_member(
-            changes, "corner_radius",
-            gtk_spin_button_get_value(GTK_SPIN_BUTTON(radius)));
-      if (!strcmp(shape->type, "vector"))
-        json_object_set_string_member(changes, "icon_color", color);
-      if (gradient_eligible(shape)) {
-        if (use)
-          json_object_set_member(changes, "fill_gradient", json_node_copy(gn));
-        else
-          json_object_set_null_member(changes, "fill_gradient");
-      }
-      commands_add(cmds, n);
-    }
-    json_node_free(gn);
-    commit(a, cmds);
-    break;
-  }
-  json_node_free(initial);
-  gtk_widget_destroy(dialog);
-  g_hash_table_remove_all(a->locked);
-  app_refresh(a);
-}
-static void history_dialog(App *a) {
-  GtkWidget *d = gtk_dialog_new_with_buttons(
-      "Shared history", GTK_WINDOW(a->window), GTK_DIALOG_MODAL, "Close",
-      GTK_RESPONSE_CLOSE, NULL);
-  GtkWidget *view = gtk_text_view_new();
-  gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE);
-  GString *text = g_string_new(
-      "Original transaction authors; undo/redo remains chronological.\n\n");
-  GQueue *queues[] = {&a->doc->undo, &a->doc->redo};
-  for (int k = 0; k < 2; k++)
-    for (GList *l = queues[k]->tail; l; l = l->prev) {
-      History *h = l->data;
-      GDateTime *time = g_date_time_new_from_unix_local(h->timestamp / 1000000);
-      char *stamp = g_date_time_format(time, "%H:%M:%S");
-      g_date_time_unref(time);
-      g_string_append_printf(text,
-                             "%s  %s  %s  revisions %" G_GUINT64_FORMAT
-                             "–%" G_GUINT64_FORMAT "  (%zu bytes)\n",
-                             stamp, k ? "redo" : "undo", h->actor,
-                             h->revision_before, h->revision_after, h->bytes);
-      if (h->html_before || h->html_after)
-        g_string_append(text, "    HTML source / page state changed\n");
-      g_free(stamp);
-    }
-  gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)),
-                           text->str, -1);
-  g_string_free(text, TRUE);
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-  gtk_container_add(GTK_CONTAINER(scroll), view);
-  gtk_widget_set_size_request(scroll, 550, 350);
-  box_add(gtk_dialog_get_content_area(GTK_DIALOG(d)), scroll, TRUE);
-  gtk_widget_show_all(d);
-  gtk_dialog_run(GTK_DIALOG(d));
-  gtk_widget_destroy(d);
-}
+
 static void action(App *a, const char *name) {
   if (a->playing && strcmp(name, "save"))
     return;
-  if (!strcmp(name, "copy-svg")) {
-    copy_svg_selection(a);
-    return;
-  }
   if (a->popover)
-    gtk_widget_hide(a->popover);
+    gtk_popover_popdown(GTK_POPOVER(a->popover));
   if (!strcmp(name, "html-select") || !strcmp(name, "html-detach")) {
     HtmlPage *page = selected_html(a);
     if (!page || a->dragging || g_hash_table_size(a->locked))
@@ -2582,18 +931,6 @@ static void action(App *a, const char *name) {
       gtk_widget_grab_focus(a->area);
     return;
   }
-  if (!strcmp(name, "visual")) {
-    visual_dialog(a);
-    return;
-  }
-  if (!strcmp(name, "typography")) {
-    typography_dialog(a);
-    return;
-  }
-  if (!strcmp(name, "history")) {
-    history_dialog(a);
-    return;
-  }
   if (!strcmp(name, "home")) {
     ui_start_show(a, FALSE);
     return;
@@ -2606,111 +943,39 @@ static void action(App *a, const char *name) {
       app_changed(a, "human");
     else
       g_clear_error(&e);
-  } else if (!strcmp(name, "save")) {
+    return;
+  }
+  if (!strcmp(name, "save")) {
     if (!app_save(a))
-      error_dialog(a, "The drawing could not be saved. Use Save as to choose "
-                      "another location.");
-  } else if (!strcmp(name, "new")) {
+      report_status_error(a, "The drawing could not be saved.");
+    return;
+  }
+  if (!strcmp(name, "new")) {
     switch_new_drawing(a, NULL, 0, 0);
-  } else if (!strcmp(name, "open")) {
-    char *p = choose_path(a, "Open drawing", GTK_FILE_CHOOSER_ACTION_OPEN, NULL,
-                          NULL);
-    if (p) {
-      open_doc(a, p);
-      g_free(p);
-    }
-  } else if (!strcmp(name, "saveas") || !strcmp(name, "duplicate")) {
-    GError *e = NULL;
-    char *folder = drawing_save_folder(a->doc, &e);
-    if (!folder) {
-      report_error(a, e);
-      return;
-    }
-    char *p =
-        choose_path(a, "Save editable drawing", GTK_FILE_CHOOSER_ACTION_SAVE,
-                    "drawing.ldv.json", folder);
-    g_free(folder);
-    if (!p)
-      return;
-    if (a->doc->path && !strcmp(p, a->doc->path)) {
-      app_save(a);
-      g_free(p);
-      return;
-    }
-    /* Finish the old-path writer before save-as releases its document lock.
-     * A failed old-path write must still allow recovery at the new location. */
-    if (a->saving) {
-      if (a->saving->timer)
-        g_source_remove(a->saving->timer);
-      finish_save(a, TRUE);
-    }
-    if (doc_save_as(a->doc, p, &e)) {
-      a->doc->generation = ++a->next_generation;
-      a->save_failed = FALSE;
-      if (a->save_timer) {
-        g_source_remove(a->save_timer);
-        a->save_timer = 0;
-      }
-      bridge_changed(a->bridge, "document_changed", "human");
-      if (a->doc->path) {
-        ui_start_unremove_recent(a, a->doc->path);
-        ui_start_record_recent(a, a->doc->path);
-      }
-      save_settings(a);
-      app_refresh(a);
-    } else
-      report_error(a, e);
-    g_free(p);
-  } else if (!strcmp(name, "rename")) {
-    char *s = ask_name(a, "Drawing name", a->doc->name);
-    if (s) {
-      g_free(a->doc->name);
-      a->doc->name = s;
-      a->doc->rev++;
-      a->doc->dirty = TRUE;
-      app_changed(a, "human");
-    }
-  } else if (!strcmp(name, "clear")) {
-    if (a->doc->shapes->len &&
-        confirm(a, "Clear this drawing? You can undo this action.")) {
-      g_hash_table_remove_all(a->selection);
-      for (guint i = 0; i < a->doc->shapes->len; i++)
-        selection_add(a, ((Shape *)g_ptr_array_index(a->doc->shapes, i))->id);
-      delete_selection(a);
-    }
-  } else if (!strcmp(name, "export"))
-    export_dialog(a);
-  else if (!strcmp(name, "fit"))
+    return;
+  }
+  if (!strcmp(name, "fit")) {
     app_fit(a);
-  else if (!strcmp(name, "reset"))
+    return;
+  }
+  if (!strcmp(name, "reset")) {
     zoom_at(a, 1, a->width / 2., a->height / 2.);
-  else if (!strcmp(name, "in"))
+    return;
+  }
+  if (!strcmp(name, "in")) {
     zoom_at(a, a->zoom * 1.2, a->width / 2., a->height / 2.);
-  else if (!strcmp(name, "out"))
+    return;
+  }
+  if (!strcmp(name, "out")) {
     zoom_at(a, a->zoom / 1.2, a->width / 2., a->height / 2.);
-  else if (!strcmp(name, "help")) {
-    GtkWidget *d = gtk_message_dialog_new(
-        GTK_WINDOW(a->window), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
-        GTK_BUTTONS_CLOSE,
-        "Tools: V select · R rectangle · C ellipse · A arrow\nL line · P pen · "
-        "T text · E erase (more tools in Shapes / More)\n\nShift: square/circle "
-        "or constrained line\nDouble-click a shape, or Enter: edit its label\n"
-        "Drag corner handles: resize\nCtrl+C / X / V: copy / cut / paste\n"
-        "Ctrl+Shift+C: copy SVG for Figma Design (outlined labels)\nCtrl+D: "
-        "duplicate · Ctrl+G / Shift+G: group / ungroup\nDelete: remove · "
-        "Arrows: nudge · Shift: 10 units\nCtrl+Z / Shift+Z: undo / redo "
-        "(shared history)\nSpace+drag / middle drag: pan · wheel: "
-        "pan\nCtrl+wheel or + / −: zoom · 0: reset · 1: fit\nCtrl+N / O / S / "
-        "E: new / open / save / export\nF2 / Ctrl+F: Objects & Screens · "
-        "F3: Properties\nCtrl+\\ or Ctrl+Shift+H (Tab): hide / restore "
-        "interface\nEsc: cancel gesture or deselect · Theme & Home in ☰ menu\n\n"
-        "Local agents can connect through the built-in "
-        "bridge.\nEach agent transaction is one shared undo step.");
-    gtk_dialog_run(GTK_DIALOG(d));
-    gtk_widget_destroy(d);
-  } else if (!strcmp(name, "quit"))
+    return;
+  }
+  if (!strcmp(name, "quit")) {
     gtk_window_close(GTK_WINDOW(a->window));
+    return;
+  }
 }
+
 static void clicked(GtkButton *button, gpointer data) {
   App *a = data;
   const char *tool = g_object_get_data(G_OBJECT(button), "tool"),
@@ -2719,10 +984,12 @@ static void clicked(GtkButton *button, gpointer data) {
     set_tool(a, tool);
     GtkWidget *pop = g_object_get_data(G_OBJECT(button), "popover");
     if (pop)
-      gtk_widget_hide(pop);
-  } else if (act)
+      gtk_popover_popdown(GTK_POPOVER(pop));
+  } else if (act) {
     action(a, act);
+  }
 }
+
 static GtkWidget *button(App *a, const char *label, const char *act,
                          const char *tip) {
   GtkWidget *b = label ? gtk_button_new_with_label(label) : gtk_button_new();
@@ -2732,63 +999,66 @@ static GtkWidget *button(App *a, const char *label, const char *act,
   g_signal_connect(b, "clicked", G_CALLBACK(clicked), a);
   return b;
 }
-static void grid_changed(GtkToggleButton *b, gpointer data) {
+
+static void grid_changed(GtkCheckButton *b, gpointer data) {
   App *a = data;
-  a->grid = gtk_toggle_button_get_active(b);
+  a->grid = gtk_check_button_get_active(b);
   save_settings(a);
   app_refresh(a);
 }
-static void snap_changed(GtkToggleButton *b, gpointer data) {
+
+static void snap_changed(GtkCheckButton *b, gpointer data) {
   App *a = data;
-  a->snap = gtk_toggle_button_get_active(b);
+  a->snap = gtk_check_button_get_active(b);
   save_settings(a);
 }
+
 static GtkWidget *settings_popover(App *a, GtkWidget *anchor) {
-  GtkWidget *p = gtk_popover_new(anchor),
+  (void)anchor;
+  GtkWidget *p = gtk_popover_new(),
             *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-  gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+  gtk_widget_set_margin_start(box, 16);
+  gtk_widget_set_margin_end(box, 16);
+  gtk_widget_set_margin_top(box, 16);
+  gtk_widget_set_margin_bottom(box, 16);
   box_add(box, label_new("Canvas", "heading"), FALSE);
   GtkWidget *b = gtk_check_button_new_with_label("Show dot grid");
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(b), a->grid);
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(b), a->grid);
   g_signal_connect(b, "toggled", G_CALLBACK(grid_changed), a);
   box_add(box, b, FALSE);
   b = gtk_check_button_new_with_label("Snap to grid (24 units)");
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(b), a->snap);
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(b), a->snap);
   g_signal_connect(b, "toggled", G_CALLBACK(snap_changed), a);
   box_add(box, b, FALSE);
   box_add(box, button(a, "Fit drawing", "fit", NULL), FALSE);
-  gtk_container_add(GTK_CONTAINER(p), box);
-  gtk_widget_show_all(box);
+  gtk_popover_set_child(GTK_POPOVER(p), box);
   return p;
 }
+
 static void recent_clicked(GtkButton *b, gpointer data) {
   App *a = data;
   if (a->popover)
-    gtk_widget_hide(a->popover);
+    gtk_popover_popdown(GTK_POPOVER(a->popover));
   open_doc(a, g_object_get_data(G_OBJECT(b), "path"));
 }
-static char *drawing_title(const char *path, const char *fallback) {
-  return ui_drawing_title_from_header(path, fallback);
-}
-static void show_start_pref_toggled(GtkToggleButton *b, gpointer data) {
+
+static void show_start_pref_toggled(GtkCheckButton *b, gpointer data) {
   App *a = data;
-  gboolean active = gtk_toggle_button_get_active(b);
+  gboolean active = gtk_check_button_get_active(b);
   if (active == ui_start_pref(a))
     return;
   ui_start_set_pref(a, active);
   save_settings(a);
 }
+
 static void menu_recent_refresh(GtkWidget *popover, gpointer data) {
   App *a = data;
   GtkWidget *start_chk = g_object_get_data(G_OBJECT(popover), "start-pref");
   if (start_chk)
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(start_chk),
-                                 ui_start_pref(a));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(start_chk),
+                                ui_start_pref(a));
   GtkWidget *box = g_object_get_data(G_OBJECT(popover), "recent-list");
-  GList *children = gtk_container_get_children(GTK_CONTAINER(box));
-  for (GList *l = children; l; l = l->next)
-    gtk_widget_destroy(l->data);
-  g_list_free(children);
+  box_clear(box);
   char *dir =
       g_build_filename(g_get_user_data_dir(), LD_STORAGE_ID, "drawings", NULL);
   GDir *gd = g_dir_open(dir, 0, NULL);
@@ -2797,10 +1067,10 @@ static void menu_recent_refresh(GtkWidget *popover, gpointer data) {
     box_add(box, label_new("Recent drawings", "muted"), FALSE);
     const char *name;
     int count = 0;
-    while ((name = g_dir_read_name(gd)) && count < 8)
+    while ((name = g_dir_read_name(gd)) && count < 8) {
       if (g_str_has_suffix(name, ".ldv.json")) {
         char *path = g_build_filename(dir, name, NULL);
-        char *title = drawing_title(path, name);
+        char *title = ui_drawing_title_from_header(path, name);
         GtkWidget *b = gtk_button_new_with_label(title);
         g_object_set_data_full(G_OBJECT(b), "path", path, g_free);
         g_signal_connect(b, "clicked", G_CALLBACK(recent_clicked), a);
@@ -2808,11 +1078,12 @@ static void menu_recent_refresh(GtkWidget *popover, gpointer data) {
         g_free(title);
         count++;
       }
+    }
     g_dir_close(gd);
   }
   g_free(dir);
-  gtk_widget_show_all(box);
 }
+
 static void appearance_clicked(GtkButton *b, gpointer data) {
   App *a = data;
   const char *theme = g_object_get_data(G_OBJECT(b), "theme-name");
@@ -2820,10 +1091,15 @@ static void appearance_clicked(GtkButton *b, gpointer data) {
   save_settings(a);
   app_refresh(a);
 }
+
 static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
-  GtkWidget *p = gtk_popover_new(anchor),
+  (void)anchor;
+  GtkWidget *p = gtk_popover_new(),
             *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-  gtk_container_set_border_width(GTK_CONTAINER(box), 12);
+  gtk_widget_set_margin_start(box, 12);
+  gtk_widget_set_margin_end(box, 12);
+  gtk_widget_set_margin_top(box, 12);
+  gtk_widget_set_margin_bottom(box, 12);
   const char *names[] = {"Your drawings (Home)",
                          "New drawing",
                          "Open…",
@@ -2840,18 +1116,33 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
              *acts[] = {"home",   "new",      "open",  "save",     "saveas",
                         "rename", "duplicate", "clear", "export",  "copy-svg",
                         "toggle-interface", "help", "quit"};
-  for (guint i = 0; i < G_N_ELEMENTS(names); i++)
-    box_add(box, button(a, names[i], acts[i], NULL), FALSE);
-  box_add(box, button(a, "Shared history…", "history", NULL), FALSE);
+  for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
+    GtkWidget *item = button(a, names[i], acts[i], NULL);
+    const char *act = acts[i];
+    if (strcmp(act, "home") && strcmp(act, "new") && strcmp(act, "save") &&
+        strcmp(act, "toggle-interface") && strcmp(act, "quit")) {
+      gtk_widget_set_sensitive(item, FALSE);
+      gtk_widget_set_tooltip_text(item, "Available in later G2–G4 checkpoints");
+    }
+    box_add(box, item, FALSE);
+  }
+  GtkWidget *hist = button(a, "Shared history…", "history",
+                           "Available in later G4 checkpoint");
+  gtk_widget_set_sensitive(hist, FALSE);
+  box_add(box, hist, FALSE);
   box_add(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
   box_add(box, label_new("Appearance", "muted"), FALSE);
   GtkWidget *trow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
   gtk_box_set_homogeneous(GTK_BOX(trow), TRUE);
-  gtk_style_context_add_class(gtk_widget_get_style_context(trow), "quiet-seg");
+  gtk_widget_add_css_class(trow, "quiet-seg");
   GtkWidget *dark_btn = gtk_button_new_with_label("Dark");
   GtkWidget *light_btn = gtk_button_new_with_label("Light");
-  atk_object_set_name(gtk_widget_get_accessible(dark_btn), "Dark theme");
-  atk_object_set_name(gtk_widget_get_accessible(light_btn), "Light theme");
+  gtk_accessible_update_property(GTK_ACCESSIBLE(dark_btn),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, "Dark theme",
+                                 -1);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(light_btn),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, "Light theme",
+                                 -1);
   g_object_set_data(G_OBJECT(dark_btn), "theme-name", "dark");
   g_object_set_data(G_OBJECT(light_btn), "theme-name", "light");
   g_signal_connect(dark_btn, "clicked", G_CALLBACK(appearance_clicked), a);
@@ -2859,9 +1150,11 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   box_add(trow, dark_btn, TRUE);
   box_add(trow, light_btn, TRUE);
   box_add(box, trow, FALSE);
-  GtkWidget *start_chk = gtk_check_button_new_with_label("Show Home on startup");
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(start_chk), ui_start_pref(a));
-  g_signal_connect(start_chk, "toggled", G_CALLBACK(show_start_pref_toggled), a);
+  GtkWidget *start_chk =
+      gtk_check_button_new_with_label("Show Home on startup");
+  gtk_check_button_set_active(GTK_CHECK_BUTTON(start_chk), ui_start_pref(a));
+  g_signal_connect(start_chk, "toggled", G_CALLBACK(show_start_pref_toggled),
+                   a);
   box_add(box, start_chk, FALSE);
   g_object_set_data(G_OBJECT(p), "start-pref", start_chk);
   g_object_set_data(G_OBJECT(p), "theme-dark", dark_btn);
@@ -2869,42 +1162,44 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   GtkWidget *recent = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   box_add(box, recent, FALSE);
   g_object_set_data(G_OBJECT(p), "recent-list", recent);
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+  GtkWidget *scroll = gtk_scrolled_window_new();
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
                                  GTK_POLICY_AUTOMATIC);
   gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(scroll), 230);
   gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 520);
   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll),
                                                    TRUE);
-  gtk_container_add(GTK_CONTAINER(scroll), box);
-  gtk_container_add(GTK_CONTAINER(p), scroll);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
+  gtk_popover_set_child(GTK_POPOVER(p), scroll);
   g_signal_connect(p, "show", G_CALLBACK(menu_recent_refresh), a);
-  gtk_widget_show_all(scroll);
   a->popover = p;
   return p;
 }
-static gboolean closing(GtkWidget *w, GdkEvent *event, gpointer data) {
+
+static gboolean on_close_request(GtkWindow *w, gpointer data) {
+  (void)w;
   App *a = data;
   ui_inspector_cancel_pending(a, NULL);
   if (a->dragging)
     end_gesture(a);
-  if (!app_save(a)) {
-    if (!confirm(a, "Saving failed. Close anyway and discard unsaved changes?"))
-      return TRUE;
-  }
+  app_save(a);
   save_settings(a);
-  gtk_main_quit();
+  if (a->loop && g_main_loop_is_running(a->loop))
+    g_main_loop_quit(a->loop);
   return TRUE;
 }
+
 static gboolean first_fit(gpointer data) {
   if (!ui_start_is_visible(data))
     app_fit(data);
   return G_SOURCE_REMOVE;
 }
+
 static gboolean signal_quit(gpointer data) {
   gtk_window_close(GTK_WINDOW(((App *)data)->window));
   return G_SOURCE_CONTINUE;
 }
+
 static gboolean presence_expired(gpointer data) {
   App *a = data;
   a->presence_timer = 0;
@@ -2912,77 +1207,181 @@ static gboolean presence_expired(gpointer data) {
     gint64 age = g_get_monotonic_time() - a->last_presence;
     if (age < 3000000) {
       a->presence_timer =
-          g_timeout_add((3000000 - age) / 1000 + 1, presence_expired, a);
+          g_timeout_add((guint)((3000000 - age) / 1000 + 1), presence_expired, a);
       return G_SOURCE_REMOVE;
     }
   }
   gtk_widget_queue_draw(a->area);
   return G_SOURCE_REMOVE;
 }
-static void responsive_legacy(App *a, GtkAllocation *allocation) {
-  int available = allocation->width - 128;
-  int mode = allocation->width < 650 ? 3
-             : available < 820       ? 2
-             : available < 1080      ? 1
-                                     : 0;
-  if (a->compact == mode)
-    return;
-  a->compact = mode;
-  GtkStyleContext *context = gtk_widget_get_style_context(a->toolbar);
-  if (mode)
-    gtk_style_context_add_class(context, "compact");
-  else
-    gtk_style_context_remove_class(context, "compact");
-}
-static void window_size_allocate(GtkWidget *widget, GtkAllocation *allocation,
-                                 gpointer data) {
-  (void)widget;
-  ui_shell_on_window_allocate(data, allocation);
-}
-static void area_size_allocate(GtkWidget *widget, GtkAllocation *allocation,
+
+static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval,
+                               guint keycode, GdkModifierType state,
                                gpointer data) {
-  (void)widget;
-  ui_shell_on_area_allocate(data, allocation);
-  ui_start_on_editor_allocated(data);
-}
-G_GNUC_UNUSED static void responsive(GtkWidget *widget, GtkAllocation *allocation,
-                                     gpointer data) {
-  area_size_allocate(widget, allocation, data);
-}
-static void hook_trigger_action(App *a, const char *name) { action(a, name); }
-static void hook_set_tool(App *a, const char *tool) { set_tool(a, tool); }
-static void hook_zoom_step(App *a, int delta) {
-  action(a, delta > 0 ? "in" : delta < 0 ? "out" : "reset");
+  (void)controller;
+  (void)keycode;
+  App *a = data;
+  GdkModifierType mod = gtk_accelerator_get_default_mod_mask();
+  gboolean ctrl = (state & GDK_CONTROL_MASK) != 0;
+  gboolean shift = (state & GDK_SHIFT_MASK) != 0;
+
+  if (ctrl && keyval == GDK_KEY_q) {
+    action(a, "quit");
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_n) {
+    action(a, "new");
+    return TRUE;
+  }
+  if (ctrl && keyval == GDK_KEY_s) {
+    action(a, "save");
+    return TRUE;
+  }
+  if (ui_start_is_visible(a))
+    return FALSE;
+  if (keyval == GDK_KEY_Escape && ui_shell_interface_hidden(a)) {
+    action(a, "toggle-interface");
+    return TRUE;
+  }
+  if ((keyval == GDK_KEY_Tab && !(state & mod)) ||
+      (ctrl && keyval == GDK_KEY_backslash) ||
+      (ctrl && shift && (keyval == GDK_KEY_H || keyval == GDK_KEY_h))) {
+    if (keyval == GDK_KEY_backslash)
+      action(a, "toggle-toolbar");
+    else
+      action(a, "toggle-interface");
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_F2 ||
+      (ctrl && (keyval == GDK_KEY_f || keyval == GDK_KEY_F))) {
+    ui_shell_toggle_objects(a, TRUE,
+                            keyval == GDK_KEY_f || keyval == GDK_KEY_F);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_F3) {
+    ui_shell_toggle_properties(a, TRUE);
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_equal || keyval == GDK_KEY_plus ||
+      keyval == GDK_KEY_KP_Add) {
+    action(a, "in");
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_minus || keyval == GDK_KEY_KP_Subtract) {
+    action(a, "out");
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_0 || keyval == GDK_KEY_KP_0) {
+    action(a, "reset");
+    return TRUE;
+  }
+  if (keyval == GDK_KEY_1 || keyval == GDK_KEY_KP_1) {
+    action(a, "fit");
+    return TRUE;
+  }
+  return FALSE;
 }
 
-/* Only strict connector startup writes here. The parent owns the read end;
- * cancellation can close it at any time, so this editor ignores SIGPIPE. */
-static void open_startup_report(const char *message) {
+static void hook_trigger_action(App *a, const char *name) {
+  if (a && name)
+    action(a, name);
+}
+
+static void hook_set_tool(App *a, const char *tool) {
+  if (a && tool)
+    set_tool(a, tool);
+}
+
+static void hook_zoom_step(App *a, int delta) {
+  if (!a || delta == 0)
+    return;
+  action(a, delta > 0 ? "in" : "out");
+}
+
+static void responsive_legacy(App *a, int width, int height) {
+  (void)height;
+  static int last = 1280;
+  if (!a || !a->toolbar_toggle || width <= 0)
+    return;
+  if (width < 740 && last >= 740 && !a->toolbar_hidden) {
+    ui_shell_sync_dock(a);
+    toolbar_sync(a);
+  }
+  last = width;
+}
+
+static void on_area_resize(GtkDrawingArea *area, int width, int height,
+                           gpointer data) {
+  (void)area;
+  App *a = data;
+  a->width = width;
+  a->height = height;
+  ui_shell_on_area_allocate(a, width, height);
+  ui_start_on_editor_allocated(a);
+}
+
+static void on_surface_size_changed(GdkSurface *surface, GParamSpec *pspec,
+                                    gpointer data) {
+  (void)surface;
+  (void)pspec;
+  GtkWidget *win = GTK_WIDGET(data);
+  App *a = win ? g_object_get_data(G_OBJECT(win), "ld-app") : NULL;
+  if (!a || !a->window)
+    return;
+  int w = gtk_widget_get_width(a->window);
+  int h = gtk_widget_get_height(a->window);
+  if (w > 0 && h > 0)
+    ui_shell_on_window_allocate(a, w, h);
+}
+
+static void on_window_size_notify(GObject *obj, GParamSpec *pspec,
+                                  gpointer data) {
+  (void)obj;
+  (void)pspec;
+  App *a = data;
+  if (!a || !a->window)
+    return;
+  int w = gtk_widget_get_width(a->window);
+  int h = gtk_widget_get_height(a->window);
+  if (w > 0 && h > 0)
+    ui_shell_on_window_allocate(a, w, h);
+}
+
+static void on_window_realize(GtkWidget *w, gpointer data) {
+  App *a = data;
+  GtkNative *native = GTK_NATIVE(w);
+  GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
+  if (surface) {
+    g_signal_connect_object(surface, "notify::width",
+                            G_CALLBACK(on_surface_size_changed), a->window, 0);
+    g_signal_connect_object(surface, "notify::height",
+                            G_CALLBACK(on_surface_size_changed), a->window, 0);
+  }
+}
+
+static void open_startup_report(const char *error_text) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
-  json_object_set_boolean_member(o, "ready", !message);
-  if (message) {
-    char *bounded = g_strndup(message, 512);
-    char *valid = g_utf8_make_valid(bounded, -1);
-    json_object_set_string_member(o, "message", valid);
-    g_free(valid);
-    g_free(bounded);
-  }
-  char *json = json_string(n, FALSE), *line = g_strconcat(json, "\n", NULL);
-  gsize len = strlen(line), sent = 0;
-  while (sent < len) {
-    ssize_t count = write(STDOUT_FILENO, line + sent, len - sent);
+  json_object_set_boolean_member(o, "ok", error_text == NULL);
+  if (error_text)
+    json_object_set_string_member(o, "error", error_text);
+  char *json = json_string(n, FALSE),
+       *line = g_strconcat(json, "\n", NULL);
+  const char *ptr = line, *end = line + strlen(line);
+  while (ptr < end) {
+    ssize_t count = write(STDOUT_FILENO, ptr, (size_t)(end - ptr));
     if (count < 0 && errno == EINTR)
       continue;
     if (count <= 0)
       break;
-    sent += count;
+    ptr += count;
   }
   close(STDOUT_FILENO);
   g_free(line);
   g_free(json);
   json_node_free(n);
 }
+
 static gboolean open_startup_ready(gpointer data) {
   App *a = data;
   app_fit(a);
@@ -2990,8 +1389,93 @@ static gboolean open_startup_ready(gpointer data) {
   open_startup_report(NULL);
   return G_SOURCE_REMOVE;
 }
+
+static void load_settings_file(App *a, gboolean *pref_objects,
+                               gboolean *pref_properties,
+                               gboolean *pref_show_start, char **pref_last_side,
+                               char **pref_theme, GPtrArray *pref_recents,
+                               GPtrArray *pref_removed) {
+  char *settings = NULL;
+  a->renderer_pref = UI_RENDERER_AUTO;
+  if (!g_file_get_contents(a->settings_path, &settings, NULL, NULL))
+    return;
+  JsonNode *n = json_parse(settings, NULL);
+  if (n && JSON_NODE_HOLDS_OBJECT(n)) {
+    JsonObject *o = json_node_get_object(n);
+    a->grid = jbool(o, "grid", TRUE);
+    a->snap = jbool(o, "snap", FALSE);
+    a->toolbar_hidden = jbool(o, "toolbar_hidden", FALSE);
+    *pref_objects = jbool(o, "objects_panel_open", FALSE);
+    *pref_properties = jbool(o, "properties_panel_open", FALSE);
+    *pref_show_start = jbool(o, "show_start_screen", TRUE);
+    const char *ls = jstr(o, "last_side_panel", "objects");
+    if (*ls) {
+      g_free(*pref_last_side);
+      *pref_last_side = g_strdup(ls);
+    }
+    const char *th = jstr(o, "ui_theme", "dark");
+    if (*th) {
+      g_free(*pref_theme);
+      *pref_theme = g_strdup(th);
+    }
+    const char *rp = jstr(o, "renderer_preference", "auto");
+    gboolean valid = FALSE;
+    int parsed = ui_renderer_from_key(rp, &valid);
+    a->renderer_pref = valid ? parsed : UI_RENDERER_AUTO;
+    if (json_object_has_member(o, "recent_paths")) {
+      JsonNode *rn = json_object_get_member(o, "recent_paths");
+      if (JSON_NODE_HOLDS_ARRAY(rn)) {
+        JsonArray *arr = json_node_get_array(rn);
+        for (guint i = 0; i < json_array_get_length(arr) && i < 20; i++) {
+          const char *rp_item = json_array_get_string_element(arr, i);
+          if (rp_item && *rp_item)
+            g_ptr_array_add(pref_recents, g_strdup(rp_item));
+        }
+      }
+    }
+    if (json_object_has_member(o, "removed_recent_paths")) {
+      JsonNode *rmn = json_object_get_member(o, "removed_recent_paths");
+      if (JSON_NODE_HOLDS_ARRAY(rmn)) {
+        JsonArray *arr = json_node_get_array(rmn);
+        for (guint i = 0; i < json_array_get_length(arr) && i < 200; i++) {
+          const char *rm_item = json_array_get_string_element(arr, i);
+          if (rm_item && *rm_item)
+            g_ptr_array_add(pref_removed, g_strdup(rm_item));
+        }
+      }
+    }
+  }
+  if (n)
+    json_node_free(n);
+  g_free(settings);
+}
+
+static void apply_startup_renderer(App *a) {
+  if (g_cli_renderer[0]) {
+    a->renderer_source = UI_RENDERER_SRC_CLI;
+    if (!strcmp(g_cli_renderer, "auto"))
+      g_unsetenv("GSK_RENDERER");
+    else
+      g_setenv("GSK_RENDERER", g_cli_renderer, TRUE);
+    return;
+  }
+  const char *env_renderer = g_getenv("GSK_RENDERER");
+  if (env_renderer && *env_renderer) {
+    a->renderer_source = UI_RENDERER_SRC_ENV;
+    return;
+  }
+  if (a->renderer_pref != UI_RENDERER_AUTO) {
+    a->renderer_source = UI_RENDERER_SRC_SETTINGS;
+    g_setenv("GSK_RENDERER", ui_renderer_key(a->renderer_pref), TRUE);
+    return;
+  }
+  a->renderer_source = UI_RENDERER_SRC_DEFAULT;
+}
+
 static int app_run_full(int argc, char **argv, const char *path,
                         const char *new_name, gboolean strict) {
+  (void)argc;
+  (void)argv;
   Doc *opened = NULL;
   if (strict) {
     signal(SIGPIPE, SIG_IGN);
@@ -3016,21 +1500,10 @@ static int app_run_full(int argc, char **argv, const char *path,
       doc_free(opened);
       return 1;
     }
-    if (!gtk_init_check(&argc, &argv)) {
-      open_startup_report(
-          "DISPLAY_UNAVAILABLE: Cannot connect to the desktop display");
-      doc_free(opened);
-      return 1;
-    }
-  } else
-    gtk_init(&argc, &argv);
-  g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE,
-               NULL);
+  }
+
   App a = {0};
   a.opening = strict;
-  guint sigterm = 0, sigint = 0;
-  guint fit_timer = 0;
-  int exit_code = 0;
   a.tool = g_strdup("select");
   a.stroke = g_strdup(palette[0]);
   a.fill = g_strdup("none");
@@ -3041,81 +1514,70 @@ static int app_run_full(int argc, char **argv, const char *path,
   a.locked = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
   a.settings_path = g_build_filename(g_get_user_config_dir(), LD_STORAGE_ID,
                                      "settings.json", NULL);
-  char *settings = NULL,
-       *initial = path ? g_canonicalize_filename(path, NULL) : NULL;
+  char *initial = path ? g_canonicalize_filename(path, NULL) : NULL;
   gboolean pref_objects = FALSE, pref_properties = FALSE, pref_show_start = TRUE;
   char *pref_last_side = g_strdup("objects");
   char *pref_theme = g_strdup("dark");
   GPtrArray *pref_recents = g_ptr_array_new_with_free_func(g_free);
   GPtrArray *pref_removed = g_ptr_array_new_with_free_func(g_free);
-  if (g_file_get_contents(a.settings_path, &settings, NULL, NULL)) {
-    JsonNode *n = json_parse(settings, NULL);
-    if (n && JSON_NODE_HOLDS_OBJECT(n)) {
-      JsonObject *o = json_node_get_object(n);
-      a.grid = jbool(o, "grid", TRUE);
-      a.snap = jbool(o, "snap", FALSE);
-      a.toolbar_hidden = jbool(o, "toolbar_hidden", FALSE);
-      pref_objects = jbool(o, "objects_panel_open", FALSE);
-      pref_properties = jbool(o, "properties_panel_open", FALSE);
-      pref_show_start = jbool(o, "show_start_screen", TRUE);
-      const char *ls = jstr(o, "last_side_panel", "objects");
-      if (*ls) {
-        g_free(pref_last_side);
-        pref_last_side = g_strdup(ls);
-      }
-      const char *th = jstr(o, "ui_theme", "dark");
-      if (*th) {
-        g_free(pref_theme);
-        pref_theme = g_strdup(th);
-      }
-      if (json_object_has_member(o, "recent_paths")) {
-        JsonNode *rn = json_object_get_member(o, "recent_paths");
-        if (JSON_NODE_HOLDS_ARRAY(rn)) {
-          JsonArray *arr = json_node_get_array(rn);
-          for (guint i = 0; i < json_array_get_length(arr) && i < 20; i++) {
-            const char *rp = json_array_get_string_element(arr, i);
-            if (rp && *rp)
-              g_ptr_array_add(pref_recents, g_strdup(rp));
-          }
-        }
-      }
-      if (json_object_has_member(o, "removed_recent_paths")) {
-        JsonNode *rm = json_object_get_member(o, "removed_recent_paths");
-        if (JSON_NODE_HOLDS_ARRAY(rm)) {
-          JsonArray *arr = json_node_get_array(rm);
-          for (guint i = 0; i < json_array_get_length(arr) && i < 100; i++) {
-            const char *rp = json_array_get_string_element(arr, i);
-            if (rp && *rp)
-              g_ptr_array_add(pref_removed, g_strdup(rp));
-          }
-        }
-      }
-      if (!initial && !new_name && *jstr(o, "last", ""))
-        initial = g_strdup(jstr(o, "last", ""));
+  load_settings_file(&a, &pref_objects, &pref_properties, &pref_show_start,
+                     &pref_last_side, &pref_theme, pref_recents, pref_removed);
+  apply_startup_renderer(&a);
+
+  if (strict) {
+    if (!gtk_init_check()) {
+      open_startup_report(
+          "DISPLAY_UNAVAILABLE: Cannot connect to the desktop display");
+      doc_free(opened);
+      g_ptr_array_unref(pref_recents);
+      g_ptr_array_unref(pref_removed);
+      g_free(pref_last_side);
+      g_free(pref_theme);
+      g_free(initial);
+      g_hash_table_unref(a.selection);
+      g_hash_table_unref(a.locked);
+      g_free(a.tool);
+      g_free(a.stroke);
+      g_free(a.fill);
+      g_free(a.settings_path);
+      return 1;
     }
-    if (n)
-      json_node_free(n);
-    g_free(settings);
+  } else {
+    gtk_init();
   }
+
+  GtkSettings *gtk_settings = gtk_settings_get_default();
+  if (gtk_settings)
+    g_object_set(gtk_settings, "gtk-enable-animations", FALSE, NULL);
+
   ui_theme_init(&a, pref_theme);
+  g_free(pref_theme);
+  ui_theme_apply(&a);
   ui_start_init(&a, pref_show_start);
   ui_start_set_recent_paths(&a, pref_recents);
   ui_start_set_removed_paths(&a, pref_removed);
   g_ptr_array_unref(pref_recents);
   g_ptr_array_unref(pref_removed);
-  g_free(pref_theme);
-  a.doc = opened ? opened : doc_new(new_name ? new_name : "Untitled");
+
+  guint sigterm = 0, sigint = 0, fit_timer = 0;
+  int exit_code = 0;
   GError *startup_error = NULL;
+  a.doc = opened ? opened
+                 : doc_new(new_name && *new_name ? new_name : "Untitled");
+  a.next_generation = 1;
+  a.doc->generation = a.next_generation;
   if (!strict && initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
-    if (!doc_load(a.doc, initial, &startup_error)) {
+    if (!doc_lock(a.doc, initial, &startup_error) ||
+        !doc_load(a.doc, initial, &startup_error)) {
       char *bak = g_strconcat(initial, ".bak", NULL);
       if (g_file_test(bak, G_FILE_TEST_IS_REGULAR)) {
         GError *e = NULL;
-        gboolean saved;
-        Doc *recovered = doc_recover(initial, &saved, &e);
-        if (recovered) {
+        gboolean saved = FALSE;
+        Doc *rec = doc_recover(initial, &saved, &e);
+        if (rec) {
           doc_free(a.doc);
-          a.doc = recovered;
+          a.doc = rec;
+          a.doc->generation = a.next_generation;
           a.save_failed = !saved;
           g_clear_error(&startup_error);
           startup_error = e;
@@ -3145,12 +1607,15 @@ static int app_run_full(int argc, char **argv, const char *path,
     g_free(p);
   }
   g_free(initial);
-  a.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+
+  a.loop = g_main_loop_new(NULL, FALSE);
+  a.window = gtk_window_new();
   g_object_set_data(G_OBJECT(a.window), "ld-app", &a);
   gtk_window_set_default_size(GTK_WINDOW(a.window), 1280, 800);
   gtk_widget_set_size_request(a.window, 640, 480);
   gtk_window_set_title(GTK_WINDOW(a.window), "SideSketch");
-  app_icon(&a);
+  gtk_window_set_default_icon_name("sidesketch");
+
   UiHooks hooks = {
       .trigger_action = hook_trigger_action,
       .set_tool = hook_set_tool,
@@ -3172,32 +1637,37 @@ static int app_run_full(int argc, char **argv, const char *path,
   box_add(workspace, overlay, TRUE);
   frame_ui_create(&a);
   prototype_create(&a, overlay);
-  GtkWidget *html_popover = gtk_popover_new(a.html_status),
+
+  GtkWidget *html_popover = gtk_popover_new(),
             *html_actions = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-  gtk_container_set_border_width(GTK_CONTAINER(html_actions), 12);
+  gtk_widget_set_margin_start(html_actions, 12);
+  gtk_widget_set_margin_end(html_actions, 12);
+  gtk_widget_set_margin_top(html_actions, 12);
+  gtk_widget_set_margin_bottom(html_actions, 12);
   box_add(html_actions,
           label_new("Canvas revisions pause HTML replacement.", "muted"),
           FALSE);
   box_add(html_actions, button(&a, "Select page", "html-select", NULL), FALSE);
   box_add(html_actions,
           button(&a, "Keep shapes, detach HTML", "html-detach", NULL), FALSE);
-  gtk_container_add(GTK_CONTAINER(html_popover), html_actions);
-  gtk_widget_show_all(html_actions);
+  gtk_popover_set_child(GTK_POPOVER(html_popover), html_actions);
   gtk_menu_button_set_popover(GTK_MENU_BUTTON(a.html_status), html_popover);
+
   ui_shell_finalize(&a);
-  g_signal_connect(a.area, "draw", G_CALLBACK(draw), &a);
-  g_signal_connect(a.area, "size-allocate", G_CALLBACK(area_size_allocate), &a);
-  g_signal_connect(a.window, "size-allocate", G_CALLBACK(window_size_allocate),
-                   &a);
-  g_signal_connect(a.area, "button-press-event", G_CALLBACK(button_press), &a);
-  g_signal_connect(a.area, "button-release-event", G_CALLBACK(button_release),
-                   &a);
-  g_signal_connect(a.area, "motion-notify-event", G_CALLBACK(motion), &a);
-  g_signal_connect(a.area, "scroll-event", G_CALLBACK(scroll), &a);
-  g_signal_connect(a.window, "key-press-event", G_CALLBACK(key_press), &a);
-  g_signal_connect(a.window, "key-release-event", G_CALLBACK(key_release), &a);
-  g_signal_connect(a.window, "focus-out-event", G_CALLBACK(focus_out), &a);
-  g_signal_connect(a.window, "delete-event", G_CALLBACK(closing), &a);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a.area), draw_scene, &a,
+                                 NULL);
+  g_signal_connect(a.area, "resize", G_CALLBACK(on_area_resize), &a);
+  g_signal_connect(a.window, "realize", G_CALLBACK(on_window_realize), &a);
+  g_signal_connect(a.window, "notify::default-width",
+                   G_CALLBACK(on_window_size_notify), &a);
+  g_signal_connect(a.window, "notify::default-height",
+                   G_CALLBACK(on_window_size_notify), &a);
+  g_signal_connect(a.window, "close-request", G_CALLBACK(on_close_request), &a);
+
+  GtkEventController *keys = gtk_event_controller_key_new();
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), &a);
+  gtk_widget_add_controller(a.window, keys);
+
   GError *bridge_error = NULL;
   a.bridge = bridge_start(&a, &bridge_error);
   if (strict && !a.bridge) {
@@ -3210,7 +1680,8 @@ static int app_run_full(int argc, char **argv, const char *path,
     exit_code = 1;
     goto finish;
   }
-  gtk_widget_show_all(a.window);
+
+  gtk_window_present(GTK_WINDOW(a.window));
   ui_shell_apply_prefs(&a, pref_objects, pref_properties, pref_last_side);
   g_clear_pointer(&pref_last_side, g_free);
   toolbar_sync(&a);
@@ -3239,7 +1710,8 @@ static int app_run_full(int argc, char **argv, const char *path,
   if (bridge_error)
     report_error(&a, bridge_error);
   save_settings(&a);
-  gtk_main();
+  g_main_loop_run(a.loop);
+
 finish:
   if (fit_timer) {
     GSource *fit = g_main_context_find_source_by_id(NULL, fit_timer);
@@ -3263,6 +1735,8 @@ finish:
     g_source_remove(sigint);
   if (a.saving)
     app_save(&a);
+  if (a.window)
+    g_object_set_data(G_OBJECT(a.window), "ld-app", NULL);
   prototype_free(&a);
   bridge_stop(a.bridge);
   scene_cache_free(a.scene);
@@ -3270,8 +1744,12 @@ finish:
   navigator_free(&a);
   ui_inspector_cancel_pending(&a, NULL);
   ui_shell_free(&a);
+  ui_start_free(&a);
+  ui_theme_free(&a);
   g_free(pref_last_side);
-  gtk_widget_destroy(a.window);
+  if (a.window)
+    gtk_window_destroy(GTK_WINDOW(a.window));
+  g_clear_pointer(&a.loop, g_main_loop_unref);
   doc_free(a.doc);
   g_hash_table_unref(a.selection);
   g_hash_table_unref(a.locked);
@@ -3282,14 +1760,18 @@ finish:
   g_free(a.agent_actor);
   g_free(a.highlight);
   g_free(a.settings_path);
+  g_free(a.actual_renderer);
   return exit_code;
 }
+
 int app_run(int argc, char **argv, const char *path) {
   return app_run_full(argc, argv, path, NULL, FALSE);
 }
+
 int app_new(int argc, char **argv, const char *name) {
   return app_run_full(argc, argv, NULL, name, FALSE);
 }
+
 int app_open_existing(int argc, char **argv, const char *path) {
   return app_run_full(argc, argv, path, NULL, TRUE);
 }

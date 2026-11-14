@@ -53,6 +53,7 @@ struct UiStart {
   gboolean building;
 
   GtkWidget *page;
+  GtkWidget *outer;
   GtkWidget *search_entry;
   GtkWidget *new_btn;
   GtkWidget *open_btn;
@@ -447,18 +448,8 @@ static void activate_entry_path(App *a, const char *path, gboolean missing) {
     return;
   UiStart *st = a->start;
   if (missing || !g_file_test(path, G_FILE_TEST_EXISTS)) {
-    GtkWidget *d = gtk_message_dialog_new(
-        GTK_WINDOW(a->window), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
-        GTK_BUTTONS_NONE,
-        "This drawing file is missing or unavailable:\n%s\n\nRemove it from "
-        "your recent drawings list?",
-        path);
-    gtk_dialog_add_buttons(GTK_DIALOG(d), "Keep", GTK_RESPONSE_CANCEL,
-                           "Remove from list", GTK_RESPONSE_ACCEPT, NULL);
-    int resp = gtk_dialog_run(GTK_DIALOG(d));
-    gtk_widget_destroy(d);
-    if (resp == GTK_RESPONSE_ACCEPT)
-      ui_start_remove_recent(a, path);
+    /* Full async missing-file alert lands with UIOpContext in G3. */
+    ui_start_remove_recent(a, path);
     return;
   }
   if (a->doc && a->doc->path) {
@@ -501,21 +492,20 @@ static void rebuild_rows(App *a) {
   if (!a || !a->start || !a->start->list_box)
     return;
   UiStart *st = a->start;
-  GList *children = gtk_container_get_children(GTK_CONTAINER(st->list_box));
-  for (GList *l = children; l; l = l->next)
-    gtk_widget_destroy(GTK_WIDGET(l->data));
-  g_list_free(children);
+  GtkWidget *child;
+  while ((child = gtk_widget_get_first_child(st->list_box)) != NULL)
+    gtk_list_box_remove(GTK_LIST_BOX(st->list_box), child);
 
   const char *q =
-      st->search_entry ? gtk_entry_get_text(GTK_ENTRY(st->search_entry)) : "";
+      st->search_entry ? gtk_editable_get_text(GTK_EDITABLE(st->search_entry))
+                       : "";
   guint shown = 0;
   for (guint i = 0; i < st->entries->len; i++) {
     RecentEntry *e = g_ptr_array_index(st->entries, i);
     if (!entry_matches_query(e, q))
       continue;
     GtkWidget *row = gtk_list_box_row_new();
-    gtk_style_context_add_class(gtk_widget_get_style_context(row),
-                                "quiet-start-row");
+    gtk_widget_add_css_class(row, "quiet-start-row");
     g_object_set_data_full(G_OBJECT(row), "recent-path", g_strdup(e->path),
                            g_free);
     g_object_set_data(G_OBJECT(row), "recent-missing",
@@ -523,53 +513,55 @@ static void rebuild_rows(App *a) {
 
     GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     GtkWidget *icon = gtk_label_new(e->missing ? "!" : "📄");
-    gtk_style_context_add_class(gtk_widget_get_style_context(icon), "muted");
-    gtk_box_pack_start(GTK_BOX(hbox), icon, FALSE, FALSE, 0);
+    gtk_widget_add_css_class(icon, "muted");
+    gtk_box_append(GTK_BOX(hbox), icon);
 
     GtkWidget *meta = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_hexpand(meta, TRUE);
     GtkWidget *title = gtk_label_new(e->title);
     gtk_label_set_xalign(GTK_LABEL(title), 0.0);
     gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
-    gtk_style_context_add_class(gtk_widget_get_style_context(title),
-                                "quiet-start-row-title");
+    gtk_widget_add_css_class(title, "quiet-start-row-title");
     if (e->missing)
-      gtk_style_context_add_class(gtk_widget_get_style_context(title),
-                                  "missing");
+      gtk_widget_add_css_class(title, "missing");
     GtkWidget *sub = gtk_label_new(e->subtitle);
     gtk_label_set_xalign(GTK_LABEL(sub), 0.0);
     gtk_label_set_ellipsize(GTK_LABEL(sub), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_style_context_add_class(gtk_widget_get_style_context(sub), "muted");
-    gtk_box_pack_start(GTK_BOX(meta), title, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(meta), sub, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(hbox), meta, TRUE, TRUE, 0);
+    gtk_widget_add_css_class(sub, "muted");
+    gtk_box_append(GTK_BOX(meta), title);
+    gtk_box_append(GTK_BOX(meta), sub);
+    gtk_box_append(GTK_BOX(hbox), meta);
 
     char *date_str = format_modified_date(e->mtime, e->missing);
     GtkWidget *date = gtk_label_new(date_str);
     g_free(date_str);
-    gtk_style_context_add_class(gtk_widget_get_style_context(date), "muted");
-    gtk_box_pack_start(GTK_BOX(hbox), date, FALSE, FALSE, 4);
+    gtk_widget_add_css_class(date, "muted");
+    gtk_widget_set_margin_start(date, 4);
+    gtk_widget_set_margin_end(date, 4);
+    gtk_box_append(GTK_BOX(hbox), date);
 
     GtkWidget *rm = gtk_button_new_with_label("×");
-    gtk_style_context_add_class(gtk_widget_get_style_context(rm),
-                                "quiet-start-remove");
+    gtk_widget_add_css_class(rm, "quiet-start-remove");
     gtk_widget_set_tooltip_text(rm, "Remove from recent list");
     char *acc = g_strdup_printf("Remove %s from recents", e->title);
-    atk_object_set_name(gtk_widget_get_accessible(rm), acc);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(rm),
+                                   GTK_ACCESSIBLE_PROPERTY_LABEL, acc, -1);
     g_free(acc);
     g_object_set_data_full(G_OBJECT(rm), "recent-path", g_strdup(e->path),
                            g_free);
     g_signal_connect(rm, "clicked", G_CALLBACK(on_row_remove_clicked), a);
-    gtk_box_pack_start(GTK_BOX(hbox), rm, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(hbox), rm);
 
     GtkWidget *chev = gtk_label_new("›");
-    gtk_style_context_add_class(gtk_widget_get_style_context(chev), "muted");
-    gtk_box_pack_start(GTK_BOX(hbox), chev, FALSE, FALSE, 2);
+    gtk_widget_add_css_class(chev, "muted");
+    gtk_widget_set_margin_start(chev, 2);
+    gtk_widget_set_margin_end(chev, 2);
+    gtk_box_append(GTK_BOX(hbox), chev);
 
-    gtk_container_add(GTK_CONTAINER(row), hbox);
-    gtk_container_add(GTK_CONTAINER(st->list_box), row);
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), hbox);
+    gtk_list_box_append(GTK_LIST_BOX(st->list_box), row);
     shown++;
   }
-  gtk_widget_show_all(st->list_box);
 
   if (st->empty_lbl) {
     if (shown == 0) {
@@ -578,9 +570,9 @@ static void rebuild_rows(App *a) {
           (q && *q) ? "No matching drawings."
                     : "No recent drawings yet. Create or open a drawing to get "
                       "started.");
-      gtk_widget_show(st->empty_lbl);
+      gtk_widget_set_visible(st->empty_lbl, TRUE);
     } else {
-      gtk_widget_hide(st->empty_lbl);
+      gtk_widget_set_visible(st->empty_lbl, FALSE);
     }
   }
   if (st->count_lbl) {
@@ -830,21 +822,8 @@ static void on_new_clicked(GtkButton *b, gpointer data) {
 
 static void on_open_clicked(GtkButton *b, gpointer data) {
   (void)b;
-  App *a = data;
-  if (!a || !a->start)
-    return;
-  Doc *before = a->doc;
-  if (a->start->hooks.trigger_action)
-    a->start->hooks.trigger_action(a, "open");
-  if (a->doc != before) {
-    if (a->doc && a->doc->path && !a->save_failed) {
-      ui_start_unremove_recent(a, a->doc->path);
-      ui_start_record_recent(a, a->doc->path);
-      if (a->start->hooks.save_settings)
-        a->start->hooks.save_settings(a);
-    }
-    ui_start_show_editor(a, TRUE);
-  }
+  (void)data;
+  /* Async GtkFileDialog open lands in G3. */
 }
 
 static void on_template_choice(GtkButton *b, gpointer data) {
@@ -863,88 +842,31 @@ static void on_template_choice(GtkButton *b, gpointer data) {
 
 static void on_recover_clicked(GtkButton *b, gpointer data) {
   (void)b;
-  App *a = data;
-  if (!a || !a->start)
-    return;
-  GtkWidget *info = gtk_message_dialog_new(
-      GTK_WINDOW(a->window), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
-      GTK_BUTTONS_NONE,
-      "Select the original .ldv.json drawing file that failed to load.\n"
-      "SideSketch will check its validated .bak backup and ask before "
-      "restoring.");
-  gtk_dialog_add_buttons(GTK_DIALOG(info), "Cancel", GTK_RESPONSE_CANCEL,
-                         "Choose drawing…", GTK_RESPONSE_ACCEPT, NULL);
-  int resp = gtk_dialog_run(GTK_DIALOG(info));
-  gtk_widget_destroy(info);
-  if (resp != GTK_RESPONSE_ACCEPT)
-    return;
-
-  GtkWidget *chooser = gtk_file_chooser_dialog_new(
-      "Choose drawing to recover", GTK_WINDOW(a->window),
-      GTK_FILE_CHOOSER_ACTION_OPEN, "Cancel", GTK_RESPONSE_CANCEL, "Check",
-      GTK_RESPONSE_ACCEPT, NULL);
-  GtkFileFilter *filter = gtk_file_filter_new();
-  gtk_file_filter_set_name(filter, "SideSketch drawings (*.ldv.json)");
-  gtk_file_filter_add_pattern(filter, "*.ldv.json");
-  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(chooser), filter);
-  const char *docs = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
-  if (docs && *docs) {
-    char *docs_ss = g_build_filename(docs, "SideSketch", NULL);
-    if (g_file_test(docs_ss, G_FILE_TEST_IS_DIR))
-      gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(chooser), docs_ss);
-    g_free(docs_ss);
-  }
-  char *chosen = gtk_dialog_run(GTK_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT
-                     ? gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser))
-                     : NULL;
-  gtk_widget_destroy(chooser);
-  if (!chosen)
-    return;
-
-  Doc *before = a->doc;
-  if (a->start->hooks.open_path)
-    a->start->hooks.open_path(a, chosen);
-  g_free(chosen);
-  if (a->doc != before) {
-    if (a->doc && a->doc->path && !a->save_failed) {
-      ui_start_unremove_recent(a, a->doc->path);
-      ui_start_record_recent(a, a->doc->path);
-      if (a->start->hooks.save_settings)
-        a->start->hooks.save_settings(a);
-    }
-    ui_start_show_editor(a, TRUE);
-  }
+  (void)data;
+  /* Async GtkFileDialog recovery lands in G3. */
 }
 
-static void on_search_changed(GtkEditable *editable, gpointer data) {
-  (void)editable;
+static void on_search_changed(GtkSearchEntry *entry, gpointer data) {
+  (void)entry;
   App *a = data;
   if (a && a->start && a->start->visible)
     rebuild_rows(a);
 }
 
-static gboolean on_search_key_press(GtkWidget *w, GdkEventKey *e,
-                                    gpointer data) {
+static void on_search_stop(GtkSearchEntry *entry, gpointer data) {
   (void)data;
-  if (e->keyval == GDK_KEY_Escape) {
-    if (*gtk_entry_get_text(GTK_ENTRY(w))) {
-      gtk_entry_set_text(GTK_ENTRY(w), "");
-      return TRUE;
-    }
-  }
-  return FALSE;
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
+  if (text && *text)
+    gtk_editable_set_text(GTK_EDITABLE(entry), "");
 }
 
-static void on_scroll_allocate(GtkWidget *w, GdkRectangle *alloc,
-                               gpointer data) {
-  (void)w;
-  GtkWidget *outer = GTK_WIDGET(data);
-  if (!alloc || !outer)
+void ui_start_on_window_width(App *a, int width) {
+  if (!a || !a->start || !a->start->outer || width <= 1)
     return;
-  int pad = alloc->width > 768 ? (alloc->width - 720) / 2 : 24;
-  if (gtk_widget_get_margin_start(outer) != pad) {
-    gtk_widget_set_margin_start(outer, pad);
-    gtk_widget_set_margin_end(outer, pad);
+  int pad = width > 768 ? (width - 720) / 2 : 24;
+  if (gtk_widget_get_margin_start(a->start->outer) != pad) {
+    gtk_widget_set_margin_start(a->start->outer, pad);
+    gtk_widget_set_margin_end(a->start->outer, pad);
   }
 }
 
@@ -955,10 +877,9 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
   if (hooks)
     st->hooks = *hooks;
 
-  GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+  GtkWidget *scroll = gtk_scrolled_window_new();
   gtk_widget_set_name(scroll, "start-screen");
-  gtk_style_context_add_class(gtk_widget_get_style_context(scroll),
-                              "quiet-start-page");
+  gtk_widget_add_css_class(scroll, "quiet-start-page");
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER,
                                  GTK_POLICY_AUTOMATIC);
 
@@ -969,20 +890,18 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
   gtk_widget_set_margin_end(outer, 24);
   gtk_widget_set_margin_top(outer, 40);
   gtk_widget_set_margin_bottom(outer, 32);
-  g_signal_connect(scroll, "size-allocate", G_CALLBACK(on_scroll_allocate),
-                   outer);
 
   GtkWidget *header_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
   GtkWidget *title = gtk_label_new("Your drawings");
   gtk_label_set_xalign(GTK_LABEL(title), 0.0);
-  gtk_style_context_add_class(gtk_widget_get_style_context(title),
-                              "quiet-start-title");
+  gtk_widget_set_hexpand(title, TRUE);
+  gtk_widget_add_css_class(title, "quiet-start-title");
   GtkWidget *stored = gtk_label_new("Stored on this computer");
   gtk_widget_set_valign(stored, GTK_ALIGN_END);
-  gtk_style_context_add_class(gtk_widget_get_style_context(stored), "muted");
-  gtk_box_pack_start(GTK_BOX(header_row), title, TRUE, TRUE, 0);
-  gtk_box_pack_end(GTK_BOX(header_row), stored, FALSE, FALSE, 0);
-  gtk_box_pack_start(GTK_BOX(outer), header_row, FALSE, FALSE, 0);
+  gtk_widget_add_css_class(stored, "muted");
+  gtk_box_append(GTK_BOX(header_row), title);
+  gtk_box_append(GTK_BOX(header_row), stored);
+  gtk_box_append(GTK_BOX(outer), header_row);
 
   GtkWidget *action_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
   gtk_widget_set_margin_top(action_row, 20);
@@ -990,69 +909,81 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
 
   GtkWidget *new_btn = gtk_button_new_with_label("+ New drawing");
   gtk_widget_set_name(new_btn, "start-new-btn");
-  atk_object_set_name(gtk_widget_get_accessible(new_btn), "New drawing");
-  gtk_style_context_add_class(gtk_widget_get_style_context(new_btn),
-                              "quiet-start-primary");
+  gtk_accessible_update_property(GTK_ACCESSIBLE(new_btn),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, "New drawing",
+                                 -1);
+  gtk_widget_add_css_class(new_btn, "quiet-start-primary");
   g_signal_connect(new_btn, "clicked", G_CALLBACK(on_new_clicked), a);
-  gtk_box_pack_start(GTK_BOX(action_row), new_btn, FALSE, FALSE, 0);
+  gtk_box_append(GTK_BOX(action_row), new_btn);
 
   GtkWidget *open_btn = gtk_button_new_with_label("Open file…");
   gtk_widget_set_name(open_btn, "start-open-btn");
-  atk_object_set_name(gtk_widget_get_accessible(open_btn), "Open file");
-  gtk_style_context_add_class(gtk_widget_get_style_context(open_btn),
-                              "quiet-start-secondary");
+  gtk_accessible_update_property(GTK_ACCESSIBLE(open_btn),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, "Open file", -1);
+  gtk_widget_add_css_class(open_btn, "quiet-start-secondary");
+  gtk_widget_set_sensitive(open_btn, FALSE);
+  gtk_widget_set_tooltip_text(open_btn, "Async file dialog lands in G3");
   g_signal_connect(open_btn, "clicked", G_CALLBACK(on_open_clicked), a);
-  gtk_box_pack_start(GTK_BOX(action_row), open_btn, FALSE, FALSE, 0);
+  gtk_box_append(GTK_BOX(action_row), open_btn);
+
+  GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_hexpand(spacer, TRUE);
+  gtk_box_append(GTK_BOX(action_row), spacer);
 
   GtkWidget *search = gtk_search_entry_new();
   gtk_widget_set_name(search, "start-search-entry");
-  gtk_entry_set_placeholder_text(GTK_ENTRY(search), "Search drawings");
-  atk_object_set_name(gtk_widget_get_accessible(search), "Search drawings");
+  gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search),
+                                        "Search drawings");
+  gtk_accessible_update_property(GTK_ACCESSIBLE(search),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL,
+                                 "Search drawings", -1);
   gtk_widget_set_size_request(search, 180, -1);
-  g_signal_connect(search, "changed", G_CALLBACK(on_search_changed), a);
-  g_signal_connect(search, "key-press-event", G_CALLBACK(on_search_key_press),
-                   a);
-  gtk_box_pack_end(GTK_BOX(action_row), search, FALSE, FALSE, 0);
-  gtk_box_pack_start(GTK_BOX(outer), action_row, FALSE, FALSE, 0);
+  g_signal_connect(search, "search-changed", G_CALLBACK(on_search_changed), a);
+  g_signal_connect(search, "stop-search", G_CALLBACK(on_search_stop), a);
+  gtk_box_append(GTK_BOX(action_row), search);
+  gtk_box_append(GTK_BOX(outer), action_row);
 
   GtkWidget *sec_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
   gtk_widget_set_margin_bottom(sec_row, 8);
   GtkWidget *rec_lbl = gtk_label_new("Recent");
-  gtk_style_context_add_class(gtk_widget_get_style_context(rec_lbl), "heading");
-  GtkWidget *mod_lbl = gtk_label_new("Modified");
-  gtk_style_context_add_class(gtk_widget_get_style_context(mod_lbl), "muted");
-  gtk_box_pack_start(GTK_BOX(sec_row), rec_lbl, TRUE, TRUE, 0);
+  gtk_widget_add_css_class(rec_lbl, "heading");
+  gtk_widget_set_hexpand(rec_lbl, TRUE);
   gtk_label_set_xalign(GTK_LABEL(rec_lbl), 0.0);
-  gtk_box_pack_end(GTK_BOX(sec_row), mod_lbl, FALSE, FALSE, 24);
-  gtk_box_pack_start(GTK_BOX(outer), sec_row, FALSE, FALSE, 0);
+  GtkWidget *mod_lbl = gtk_label_new("Modified");
+  gtk_widget_add_css_class(mod_lbl, "muted");
+  gtk_widget_set_margin_end(mod_lbl, 24);
+  gtk_box_append(GTK_BOX(sec_row), rec_lbl);
+  gtk_box_append(GTK_BOX(sec_row), mod_lbl);
+  gtk_box_append(GTK_BOX(outer), sec_row);
 
   GtkWidget *list_box = gtk_list_box_new();
   gtk_widget_set_name(list_box, "start-recent-list");
   gtk_list_box_set_selection_mode(GTK_LIST_BOX(list_box), GTK_SELECTION_NONE);
-  gtk_style_context_add_class(gtk_widget_get_style_context(list_box),
-                              "quiet-start-list");
+  gtk_widget_add_css_class(list_box, "quiet-start-list");
   g_signal_connect(list_box, "row-activated",
                    G_CALLBACK(on_list_row_activated), a);
-  gtk_box_pack_start(GTK_BOX(outer), list_box, FALSE, FALSE, 0);
+  gtk_box_append(GTK_BOX(outer), list_box);
 
   GtkWidget *empty_lbl = gtk_label_new("Loading recent drawings…");
   gtk_label_set_xalign(GTK_LABEL(empty_lbl), 0.0);
   gtk_widget_set_margin_top(empty_lbl, 16);
   gtk_widget_set_margin_bottom(empty_lbl, 16);
-  gtk_style_context_add_class(gtk_widget_get_style_context(empty_lbl), "muted");
-  gtk_box_pack_start(GTK_BOX(outer), empty_lbl, FALSE, FALSE, 0);
+  gtk_widget_add_css_class(empty_lbl, "muted");
+  gtk_box_append(GTK_BOX(outer), empty_lbl);
 
   GtkWidget *footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
   gtk_widget_set_margin_top(footer, 18);
 
   GtkWidget *tpl_btn = gtk_menu_button_new();
-  gtk_button_set_label(GTK_BUTTON(tpl_btn), "Templates");
+  gtk_menu_button_set_label(GTK_MENU_BUTTON(tpl_btn), "Templates");
   gtk_widget_set_name(tpl_btn, "start-templates-btn");
-  gtk_style_context_add_class(gtk_widget_get_style_context(tpl_btn),
-                              "quiet-start-link");
-  GtkWidget *tpl_pop = gtk_popover_new(tpl_btn);
+  gtk_widget_add_css_class(tpl_btn, "quiet-start-link");
+  GtkWidget *tpl_pop = gtk_popover_new();
   GtkWidget *tpl_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-  gtk_container_set_border_width(GTK_CONTAINER(tpl_box), 8);
+  gtk_widget_set_margin_start(tpl_box, 8);
+  gtk_widget_set_margin_end(tpl_box, 8);
+  gtk_widget_set_margin_top(tpl_box, 8);
+  gtk_widget_set_margin_bottom(tpl_box, 8);
   const struct {
     const char *title;
     const char *label;
@@ -1069,29 +1000,33 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
     g_object_set_data(G_OBJECT(pb), "tpl-w", GINT_TO_POINTER(presets[i].w));
     g_object_set_data(G_OBJECT(pb), "tpl-h", GINT_TO_POINTER(presets[i].h));
     g_signal_connect(pb, "clicked", G_CALLBACK(on_template_choice), a);
-    gtk_box_pack_start(GTK_BOX(tpl_box), pb, FALSE, FALSE, 0);
+    gtk_box_append(GTK_BOX(tpl_box), pb);
   }
-  gtk_widget_show_all(tpl_box);
-  gtk_container_add(GTK_CONTAINER(tpl_pop), tpl_box);
+  gtk_popover_set_child(GTK_POPOVER(tpl_pop), tpl_box);
   gtk_menu_button_set_popover(GTK_MENU_BUTTON(tpl_btn), tpl_pop);
-  gtk_box_pack_start(GTK_BOX(footer), tpl_btn, FALSE, FALSE, 0);
+  gtk_box_append(GTK_BOX(footer), tpl_btn);
 
   GtkWidget *recover_btn = gtk_button_new_with_label("Recover a drawing");
   gtk_widget_set_name(recover_btn, "start-recover-btn");
-  gtk_style_context_add_class(gtk_widget_get_style_context(recover_btn),
-                              "quiet-start-link");
+  gtk_widget_add_css_class(recover_btn, "quiet-start-link");
+  gtk_widget_set_sensitive(recover_btn, FALSE);
+  gtk_widget_set_tooltip_text(recover_btn, "Recovery dialog lands in G3");
   g_signal_connect(recover_btn, "clicked", G_CALLBACK(on_recover_clicked), a);
-  gtk_box_pack_start(GTK_BOX(footer), recover_btn, FALSE, FALSE, 0);
+  gtk_box_append(GTK_BOX(footer), recover_btn);
+
+  GtkWidget *fspacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_set_hexpand(fspacer, TRUE);
+  gtk_box_append(GTK_BOX(footer), fspacer);
 
   GtkWidget *count_lbl = gtk_label_new("0 drawings");
-  gtk_style_context_add_class(gtk_widget_get_style_context(count_lbl), "muted");
-  gtk_box_pack_end(GTK_BOX(footer), count_lbl, FALSE, FALSE, 0);
-  gtk_box_pack_start(GTK_BOX(outer), footer, FALSE, FALSE, 0);
+  gtk_widget_add_css_class(count_lbl, "muted");
+  gtk_box_append(GTK_BOX(footer), count_lbl);
+  gtk_box_append(GTK_BOX(outer), footer);
 
-  gtk_container_add(GTK_CONTAINER(scroll), outer);
-  gtk_widget_show_all(scroll);
+  gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), outer);
 
   st->page = scroll;
+  st->outer = outer;
   st->search_entry = search;
   st->new_btn = new_btn;
   st->open_btn = open_btn;

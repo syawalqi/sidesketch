@@ -113,8 +113,8 @@ static char *theme_build_css(const ThemePalette *p) {
       "button:disabled,togglebutton:disabled{color:%s;background:%s;border-color:%s;}"
       ".primary{background:%s;border-color:%s;color:%s;font-weight:600;}"
       ".primary:hover{background:%s;border-color:%s;color:%s;}"
-      "popover,popover contents{background:%s;color:%s;border:1px solid %s;box-shadow:none;}"
-      "entry,textview,textview text,spinbutton,combobox{background:%s;color:%s;border-color:%s;caret-color:%s;}"
+      "popover > contents{background:%s;color:%s;border:1px solid %s;box-shadow:none;}"
+      "entry,textview,textview text,spinbutton{background:%s;color:%s;border-color:%s;caret-color:%s;}"
       "separator,.quiet-vsep{background:%s;min-width:1px;min-height:1px;}"
       ".quiet-vsep{margin:6px 2px;}",
       p->canvas, p->text, p->text, p->text, p->muted, p->err_fg, p->text,
@@ -203,8 +203,8 @@ static char *theme_build_css(const ThemePalette *p) {
       ".quiet-nav-tabs button.active{background:%s;border-color:%s;color:%s;font-weight:600;}"
       "entry#object-search{min-height:30px;padding:2px 8px;border-radius:6px;background:%s;border:1px solid %s;color:%s;font-size:12.5px;}"
       "entry#object-search:focus{border-color:%s;}"
-      "treeview#object-tree{background:transparent;color:%s;font-size:12.5px;}"
-      "treeview#object-tree:selected{background:%s;color:%s;}"
+      "listview#object-tree{background:transparent;color:%s;font-size:12.5px;}"
+      "listview#object-tree row:selected{background:%s;color:%s;}"
       ".quiet-nav-count{font-size:11.5px;color:%s;}"
       "button.quiet-ghost-btn{min-height:26px;padding:2px 8px;border-radius:6px;background:transparent;border:1px solid %s;color:%s;font-size:11.5px;box-shadow:none;}"
       "button.quiet-ghost-btn:hover{background:%s;border-color:%s;color:%s;}"
@@ -259,7 +259,7 @@ static char *theme_build_css(const ThemePalette *p) {
       "button.quiet-start-link:hover{background:%s;color:%s;}"
       "button.quiet-start-remove{background:transparent;border:none;color:%s;min-width:24px;min-height:24px;padding:2px 6px;border-radius:4px;}"
       "button.quiet-start-remove:hover{background:%s;color:%s;}"
-      "button:focus,togglebutton:focus,checkbutton:focus,entry:focus,treeview:focus,row:focus{outline:2px solid %s;outline-offset:1px;}",
+      "button:focus,togglebutton:focus,checkbutton:focus,entry:focus,listview:focus,row:focus{outline:2px solid %s;outline-offset:1px;}",
       p->dock_bg, p->border, p->dock_shadow, p->muted, p->surface, p->text,
       p->selected, p->accent, p->text, p->disabled, p->chrome, p->border,
       p->muted, p->muted, p->err_fg, p->muted, p->surface, p->border, p->text,
@@ -286,10 +286,10 @@ void ui_theme_init(App *a, const char *theme_name) {
   t->name =
       g_strdup(theme_name && !strcmp(theme_name, "light") ? "light" : "dark");
   t->provider = gtk_css_provider_new();
-  GdkScreen *screen = gdk_screen_get_default();
-  if (screen)
-    gtk_style_context_add_provider_for_screen(
-        screen, GTK_STYLE_PROVIDER(t->provider),
+  GdkDisplay *display = gdk_display_get_default();
+  if (display)
+    gtk_style_context_add_provider_for_display(
+        display, GTK_STYLE_PROVIDER(t->provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
   a->theme = t;
   ui_theme_apply(a);
@@ -301,9 +301,16 @@ void ui_theme_apply(App *a) {
   gboolean light = ui_theme_is_light(a);
   GtkSettings *settings = gtk_settings_get_default();
   if (settings)
+#if GTK_CHECK_VERSION(4, 20, 0)
+    g_object_set(settings, "gtk-interface-color-scheme",
+                 light ? GTK_INTERFACE_COLOR_SCHEME_LIGHT
+                       : GTK_INTERFACE_COLOR_SCHEME_DARK,
+                 NULL);
+#else
     g_object_set(settings, "gtk-application-prefer-dark-theme", !light, NULL);
+#endif
   char *built = theme_build_css(light ? &light_palette : &dark_palette);
-  gtk_css_provider_load_from_data(a->theme->provider, built, -1, NULL);
+  gtk_css_provider_load_from_string(a->theme->provider, built);
   g_free(built);
   if (a->window)
     gtk_widget_queue_draw(a->window);
@@ -313,10 +320,10 @@ void ui_theme_free(App *a) {
   if (!a || !a->theme)
     return;
   UiTheme *t = a->theme;
-  GdkScreen *screen = gdk_screen_get_default();
-  if (screen && t->provider)
-    gtk_style_context_remove_provider_for_screen(
-        screen, GTK_STYLE_PROVIDER(t->provider));
+  GdkDisplay *display = gdk_display_get_default();
+  if (display && t->provider)
+    gtk_style_context_remove_provider_for_display(
+        display, GTK_STYLE_PROVIDER(t->provider));
   g_clear_object(&t->provider);
   g_free(t->name);
   g_free(t);

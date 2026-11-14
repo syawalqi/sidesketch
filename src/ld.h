@@ -6,7 +6,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "0.6.0"
+#define LD_VERSION "1.0.0-dev"
 #define LD_MIN_ZOOM 0.00001
 #define LD_MAX_ZOOM 8.0
 #define LD_MAX_CAMERA 1000000000.0
@@ -118,6 +118,7 @@ typedef struct UiInspector UiInspector;
 typedef struct UiStart UiStart;
 typedef struct UiTheme UiTheme;
 typedef struct {
+  GMainLoop *loop;
   GtkWidget *window, *area, *status, *zoom_label, *appearance, *toolbar,
       *popover, *html_status;
   GtkWidget *stroke_row, *fill_row, *title_label, *toolbar_toggle;
@@ -152,6 +153,10 @@ typedef struct {
   gboolean playing, prototype_editing;
   SaveJob *saving;
   gboolean save_pending;
+  int renderer_pref;
+  int renderer_source;
+  char *actual_renderer;
+  gboolean renderer_restart_required;
 } App;
 
 void prototype_create(App *a, GtkWidget *overlay);
@@ -164,13 +169,6 @@ const char *prototype_active(App *a);
 void prototype_resize(App *a);
 gboolean prototype_draw(App *a, cairo_t *cr);
 void prototype_overlay(App *a, cairo_t *cr);
-#if !GTK_CHECK_VERSION(4, 0, 0)
-gboolean prototype_press(App *a, GdkEventButton *event);
-gboolean prototype_release(App *a, GdkEventButton *event);
-gboolean prototype_motion(App *a, GdkEventMotion *event);
-gboolean prototype_scroll(App *a, GdkEventScroll *event);
-gboolean prototype_key(App *a, GdkEventKey *event);
-#endif
 void prototype_cancel_link(App *a);
 void navigator_create(App *a, GtkWidget *host);
 void navigator_toggle(App *a, gboolean search);
@@ -354,6 +352,7 @@ void app_reveal_editor(App *app, gboolean fit_or_explicit);
 gboolean ui_start_is_visible(App *app);
 void app_fit(App *app);
 gboolean app_save(App *app);
+void app_set_cli_renderer(const char *name);
 int app_run(int argc, char **argv, const char *path);
 int app_new(int argc, char **argv, const char *name);
 int app_open_existing(int argc, char **argv, const char *path);

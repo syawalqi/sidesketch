@@ -13,7 +13,7 @@ typedef struct {
   GtkWidget *(*build_settings_popover)(App *a, GtkWidget *anchor);
   void (*build_chrome)(App *a);
   void (*zoom_step)(App *a, int delta);
-  void (*responsive_legacy)(App *a, GtkAllocation *alloc);
+  void (*responsive_legacy)(App *a, int width, int height);
   gboolean (*switch_new_drawing)(App *a, const char *frame_label, double w,
                                  double h);
   void (*open_path)(App *a, const char *path);
@@ -21,6 +21,23 @@ typedef struct {
   void (*fit_drawing)(App *a);
   void (*cancel_inline_edit)(App *a);
 } UiHooks;
+
+typedef enum {
+  UI_RENDERER_AUTO = 0,
+  UI_RENDERER_VULKAN = 1,
+  UI_RENDERER_OPENGL = 2,
+  UI_RENDERER_CAIRO = 3,
+} UiRendererPref;
+
+typedef enum {
+  UI_RENDERER_SRC_DEFAULT = 0,
+  UI_RENDERER_SRC_SETTINGS = 1,
+  UI_RENDERER_SRC_ENV = 2,
+  UI_RENDERER_SRC_CLI = 3,
+} UiRendererSource;
+
+const char *ui_renderer_key(int pref);
+int ui_renderer_from_key(const char *key, gboolean *valid);
 
 typedef enum {
   UI_SIDE_OBJECTS = 0,
@@ -106,9 +123,12 @@ void ui_shell_prototype_exit(App *a);
 void ui_shell_set_controls_sensitive(App *a, gboolean enabled);
 void ui_shell_refresh(App *a);
 
-void ui_shell_on_window_allocate(App *a, GtkAllocation *alloc);
-void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc);
+void ui_shell_on_window_allocate(App *a, int width, int height);
+void ui_shell_on_area_allocate(App *a, int width, int height);
 void ui_shell_flush_layout(App *a);
+void ui_shell_register_module_button(App *a, const char *role, GtkWidget *btn);
+void ui_shell_register_navigator_panel(App *a, GtkWidget *panel);
+void ui_start_on_window_width(App *a, int width);
 void ui_shell_on_navigator_changed(App *a, gboolean open,
                                    gboolean explicit_user);
 void navigator_close_cleanup(App *a);

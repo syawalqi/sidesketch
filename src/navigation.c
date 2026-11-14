@@ -43,13 +43,7 @@ static gboolean refine_frame(GtkWidget *widget, GdkFrameClock *clock,
   a->navigation.stats.max_slice_us =
       MAX(a->navigation.stats.max_slice_us, elapsed);
   if (changed) {
-    GdkRectangle damage;
-    if (scene_cache_damage(a->scene, a->zoom, a->pan_x, a->pan_y, a->width,
-                           a->height, &damage))
-      gtk_widget_queue_draw_area(a->area, damage.x, damage.y, damage.width,
-                                 damage.height);
-    else
-      gtk_widget_queue_draw(a->area);
+    gtk_widget_queue_draw(a->area);
   }
   if (pending)
     return G_SOURCE_CONTINUE;

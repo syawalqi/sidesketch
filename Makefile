@@ -1,5 +1,5 @@
 CC ?= cc
-PKGS = gtk+-3.0 pangocairo gio-unix-2.0 json-glib-1.0
+PKGS = gtk4 pangocairo gio-unix-2.0 json-glib-1.0
 HTML_PKGS = libxml-2.0 json-glib-1.0 pangocairo
 CPPFLAGS += $(shell pkg-config --cflags $(PKGS)) -Isrc
 CFLAGS ?= -Os -g
@@ -7,7 +7,7 @@ HARDENING_CFLAGS ?= -fstack-protector-strong -D_FORTIFY_SOURCE=2
 HARDENING_LDFLAGS ?= -Wl,-z,relro,-z,now
 CFLAGS += -std=c23 -D_GNU_SOURCE -Wall -Wextra -Wformat=2 -Wno-unused-parameter $(HARDENING_CFLAGS)
 LDFLAGS += $(HARDENING_LDFLAGS)
-LDLIBS += $(shell pkg-config --libs $(PKGS)) -lm
+LDLIBS += $(shell pkg-config --libs $(PKGS)) -lz -lm
 CORE_SOURCES = src/file_io.c src/document_io.c src/model.c src/frames.c src/html_page.c src/scene.c src/render.c src/text.c src/visual.c src/export.c
 GUI_SOURCES = src/navigation.c src/navigator.c src/frame_ui.c src/prototype.c src/ui_shell.c src/ui_inspector.c src/ui_start.c src/ui_theme.c
 AGENT_SOURCES = src/agent.c src/bridge_client.c
