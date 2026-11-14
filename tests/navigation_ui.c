@@ -351,9 +351,8 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
       if (moved) {
         view_changed(app);
         if (zoom_changed)
-          app_refresh(app);
-        else
-          gtk_widget_queue_draw(app->area);
+          app_navigation_refresh(app);
+        gtk_widget_queue_draw(app->area);
       }
       bench_route_record_progress(&route_state, 1.0, cam);
       camera_updates += moved;
@@ -442,7 +441,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     bench_route_record_progress(&route_state, u, cam);
     if (app->zoom != previous_zoom) {
       view_changed(app);
-      app_refresh(app);
+      app_navigation_refresh(app);
       gtk_widget_queue_draw(app->area);
     } else {
       if (stage == 0 || stage == 1 || stage == 4 ||
