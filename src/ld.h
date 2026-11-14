@@ -154,6 +154,7 @@ typedef struct {
   SaveJob *saving;
   gboolean save_pending;
   int renderer_pref;
+  int launch_renderer_pref;
   int renderer_source;
   char *actual_renderer;
   gboolean renderer_restart_required;
