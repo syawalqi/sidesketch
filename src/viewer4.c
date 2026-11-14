@@ -1,9 +1,10 @@
 /* Minimal GTK 4 evaluation viewer using SideSketch's real document loader,
  * SceneCache, and Cairo renderer. Not a full editor port. */
 #include "ld.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/resource.h>
+#include <time.h>
 
 #define VIEWER_SAMPLES 8192
 
@@ -47,13 +48,15 @@ typedef struct {
   JsonObject *settling_report;
   double observed_cairo_scale_x, observed_cairo_scale_y;
   char *renderer_name;
+  int prev_area_w, prev_area_h;
+  gboolean have_area_alloc;
+  int bench_fs_w, bench_fs_h;
 } ViewerApp;
 
 static double cpu_ms(void) {
-  struct rusage usage;
-  getrusage(RUSAGE_SELF, &usage);
-  return usage.ru_utime.tv_sec * 1000. + usage.ru_utime.tv_usec / 1000. +
-         usage.ru_stime.tv_sec * 1000. + usage.ru_stime.tv_usec / 1000.;
+  struct timespec t;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+  return t.tv_sec * 1000. + t.tv_nsec / 1e6;
 }
 
 static int compare_doubles(const void *a, const void *b) {
@@ -271,6 +274,7 @@ static void bench_report(ViewerApp *v) {
   json_object_set_string_member(o, "toolkit", "gtk4");
   json_object_set_string_member(o, "gsk_renderer",
                                 v->renderer_name ? v->renderer_name : "unknown");
+  json_object_set_string_member(o, "draw_callback_role", "cairo_recording_only");
   json_object_set_double_member(o, "cairo_target_device_scale",
                                 MAX(v->observed_cairo_scale_x,
                                     v->observed_cairo_scale_y));
@@ -462,8 +466,11 @@ static gboolean bench_tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
       g_timeout_add(100, finish_bench, v);
       return G_SOURCE_REMOVE;
     }
-    if (v->stage == 1)
+    if (v->stage == 1) {
+      if (v->bench_fs_w > 0 && v->bench_fs_h > 0)
+        gtk_widget_set_size_request(v->area, v->bench_fs_w, v->bench_fs_h);
       gtk_window_fullscreen(GTK_WINDOW(v->window));
+    }
     if (v->stage == 4) {
       v->zoom = v->initial_zoom;
       v->pan_x = -v->origin_x * v->zoom;
@@ -647,6 +654,38 @@ static gboolean on_close_request(GtkWindow *window, gpointer data) {
   return FALSE;
 }
 
+static void on_area_resize(GtkDrawingArea *area, int width, int height,
+                           gpointer data) {
+  (void)area;
+  ViewerApp *v = data;
+  if (v->have_area_alloc &&
+      (width != v->prev_area_w || height != v->prev_area_h)) {
+    double world_cx = (v->prev_area_w / 2. - v->pan_x) / v->zoom;
+    double world_cy = (v->prev_area_h / 2. - v->pan_y) / v->zoom;
+    v->pan_x = width / 2. - world_cx * v->zoom;
+    v->pan_y = height / 2. - world_cy * v->zoom;
+    v->prev_area_w = width;
+    v->prev_area_h = height;
+  } else {
+    v->prev_area_w = width;
+    v->prev_area_h = height;
+    v->have_area_alloc = TRUE;
+  }
+}
+
+static gboolean parse_bench_canvas(const char *env_name, int *w, int *h) {
+  const char *val = g_getenv(env_name);
+  if (!val || !*val)
+    return FALSE;
+  int parsed_w = 0, parsed_h = 0;
+  if (sscanf(val, "%dx%d", &parsed_w, &parsed_h) != 2 || parsed_w <= 0 ||
+      parsed_h <= 0)
+    return FALSE;
+  *w = parsed_w;
+  *h = parsed_h;
+  return TRUE;
+}
+
 static gboolean initial_fit_cb(gpointer data) {
   ViewerApp *v = data;
   if (!v->bench_measured && v->area)
@@ -694,10 +733,27 @@ int main(int argc, char **argv) {
   gtk_window_set_title(GTK_WINDOW(app.window), "SideSketch GTK4 Viewer");
 
   app.area = gtk_drawing_area_new();
-  gtk_widget_set_hexpand(app.area, TRUE);
-  gtk_widget_set_vexpand(app.area, TRUE);
+  int bench_s0_w = 0, bench_s0_h = 0;
+  gboolean has_s0 =
+      parse_bench_canvas("SIDESKETCH_BENCH_CANVAS_STAGE0", &bench_s0_w,
+                         &bench_s0_h);
+  gboolean has_fs =
+      parse_bench_canvas("SIDESKETCH_BENCH_CANVAS_FS", &app.bench_fs_w,
+                         &app.bench_fs_h);
+  if (has_s0 || has_fs) {
+    gtk_widget_set_hexpand(app.area, FALSE);
+    gtk_widget_set_vexpand(app.area, FALSE);
+    gtk_widget_set_halign(app.area, GTK_ALIGN_START);
+    gtk_widget_set_valign(app.area, GTK_ALIGN_END);
+    if (has_s0)
+      gtk_widget_set_size_request(app.area, bench_s0_w, bench_s0_h);
+  } else {
+    gtk_widget_set_hexpand(app.area, TRUE);
+    gtk_widget_set_vexpand(app.area, TRUE);
+  }
   gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app.area), draw_scene, &app,
                                  NULL);
+  g_signal_connect(app.area, "resize", G_CALLBACK(on_area_resize), &app);
   gtk_window_set_child(GTK_WINDOW(app.window), app.area);
 
   GtkGesture *drag = gtk_gesture_drag_new();

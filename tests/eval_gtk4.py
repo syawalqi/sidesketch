@@ -12,9 +12,17 @@ import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from process_memory import ProcessMemory
-from window import size_test_window
+EXPECTED_SCENARIOS = [
+    'half-pan',
+    'fullscreen-pan',
+    'rapid-zoom',
+    'zoom-with-pauses',
+    'fullscreen-pan-repeat',
+]
+
+STAGE0_CANVAS = (764, 736)
+FS_CANVAS = (1536, 827)
+EXPECTED_SCALE = 2
 
 DRM_CARD_DIR = Path('/sys/class/drm/card1/device')
 UNIT_MULT = {
@@ -74,54 +82,96 @@ def read_sysfs_drm():
     }
 
 
-def read_pid_fdinfo_drm(pid):
-    fdinfo_dir = Path(f'/proc/{pid}/fdinfo')
+def read_tree_fdinfo_drm(pids):
+    """Aggregate DRM fdinfo across PIDs, deduplicated by (drm-pdev, drm-client-id)."""
     clients = {}
-    try:
-        entries = list(fdinfo_dir.iterdir())
-    except OSError:
-        return {}
-    for entry in entries:
+    for pid in pids:
+        fdinfo_dir = Path(f'/proc/{pid}/fdinfo')
         try:
-            text = entry.read_text()
+            entries = list(fdinfo_dir.iterdir())
         except OSError:
             continue
-        if 'drm-driver:' not in text:
-            continue
-        parsed = {}
-        for line in text.splitlines():
-            if ':' not in line:
+        for entry in entries:
+            try:
+                text = entry.read_text()
+            except OSError:
                 continue
-            k, v = line.split(':', 1)
-            parsed[k.strip()] = v.strip()
-        cid = (parsed.get('drm-pdev', ''), parsed.get('drm-client-id', entry.name))
-        if cid in clients:
-            continue
-        metrics = {}
-        for key in FDINFO_KEYS:
-            if key in parsed:
-                metrics[key] = _parse_drm_size(parsed[key])
-        metrics['driver'] = parsed.get('drm-driver', '')
-        clients[cid] = metrics
+            if 'drm-driver:' not in text:
+                continue
+            parsed = {}
+            for line in text.splitlines():
+                if ':' not in line:
+                    continue
+                k, v = line.split(':', 1)
+                parsed[k.strip()] = v.strip()
+            cid = (parsed.get('drm-pdev', ''), parsed.get('drm-client-id', f'{pid}:{entry.name}'))
+            if cid in clients:
+                continue
+            metrics = {key: _parse_drm_size(parsed[key]) for key in FDINFO_KEYS if key in parsed}
+            metrics['driver'] = parsed.get('drm-driver', '')
+            clients[cid] = metrics
+
     totals = {k: 0 for k in FDINFO_KEYS}
-    drivers = set()
+    drivers = sorted({m['driver'] for m in clients.values() if m.get('driver')})
     for metrics in clients.values():
-        if metrics.get('driver'):
-            drivers.add(metrics['driver'])
         for k in FDINFO_KEYS:
             totals[k] += metrics.get(k, 0)
     return {
         'drm_clients': len(clients),
-        'drm_drivers': sorted(drivers),
+        'drm_drivers': drivers,
         'bytes': totals,
     }
 
 
-class GpuSampler:
-    def __init__(self, pid, interval=0.05):
-        self.pid = pid
+def float_and_size_window(pid, width=764, height=834, polls=100, poll_interval=0.05):
+    """Float and size the benchmark window reliably on Hyprland."""
+    if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or not shutil.which('hyprctl'):
+        return True
+    scale = max(1, min(3, int(os.environ.get('GDK_SCALE', '1'))))
+    for _ in range(polls):
+        try:
+            clients = json.loads(subprocess.check_output(['hyprctl', '-j', 'clients'], timeout=2))
+            for client in clients:
+                if client.get('pid') != pid:
+                    continue
+                address = 'address:' + client['address']
+                code = (
+                    f'local w=hl.get_window("{address}"); '
+                    f'if w and w.pid=={pid} then '
+                    'if not w.floating then '
+                    'hl.dispatch(hl.dsp.window.float({action="toggle",window=w})) end; '
+                    f'hl.dispatch(hl.dsp.window.resize({{x={width * scale},y={height * scale},relative=false,window=w}})) end'
+                )
+                reply = subprocess.run(['hyprctl', 'eval', code], capture_output=True, text=True, timeout=2, check=True)
+                if 'error:' in reply.stdout:
+                    raise ValueError(reply.stdout)
+                return True
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        time.sleep(poll_interval)
+    return False
+
+
+class SynchronizedSampler:
+    """Single-loop sampler capturing process RAM, DRM fdinfo, and amdgpu sysfs on the same tick."""
+
+    def __init__(self, pid, interval=0.04):
+        self.root = pid
         self.interval = interval
-        self.stopping = threading.Event()
+        self.started = time.monotonic()
+        self.known = {}
+        self.cpu_ticks = {}
+        self.unreadable = set()
+        self.error = None
+
+        self.samples = 0
+        self.peak_mem = {'rss_bytes': 0, 'pss_bytes': 0, 'processes': []}
+        self.peak_pss = 0
+        self.peak_hwm = 0
+        self.bound = 0
+        self.last_rss = 0
+        self.last_pss = 0
+
         self.baseline = read_sysfs_drm()
         self.fd_peak = {k: 0 for k in FDINFO_KEYS}
         self.fd_last = {k: 0 for k in FDINFO_KEYS}
@@ -130,48 +180,175 @@ class GpuSampler:
         self.sys_peak_delta = {'vram_used': 0, 'vis_vram_used': 0, 'gtt_used': 0}
         self.sys_last_delta = {'vram_used': 0, 'vis_vram_used': 0, 'gtt_used': 0}
         self.gpu_busy_samples = []
-        self.samples = 0
-        self.thread = threading.Thread(target=self._loop, daemon=True)
+
+        self.simul_upper_bound_peak = 0
+        self.at_peak_rss = None
+        self.at_peak_drm_resident = None
+        self.peak_drm_resident_sum = -1
+        self.last_snapshot = None
+
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
+    def _scan_processes(self):
+        todo = [self.root, *self.known]
+        seen = set()
+        parts = []
+        while todo:
+            pid = todo.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            p = Path('/proc') / str(pid)
+            try:
+                fields = (p / 'stat').read_text().rsplit(')', 1)[1].split()
+                birth = fields[19]
+                if pid in self.known and self.known[pid] != birth:
+                    continue
+                self.known[pid] = birth
+                self.cpu_ticks[(pid, birth)] = max(
+                    self.cpu_ticks.get((pid, birth), 0),
+                    int(fields[11]) + int(fields[12]),
+                )
+                for task in (p / 'task').iterdir():
+                    try:
+                        todo.extend(map(int, (task / 'children').read_text().split()))
+                    except FileNotFoundError:
+                        pass
+                part = {'pid': pid, 'name': (p / 'comm').read_text().strip()}
+                for line in (p / 'smaps_rollup').read_text().splitlines():
+                    key, _, value = line.partition(':')
+                    if key in ('Rss', 'Pss'):
+                        part[key] = int(value.split()[0]) * 1024
+                for line in (p / 'status').read_text().splitlines():
+                    if line.startswith('VmHWM:'):
+                        part['hwm'] = int(line.split()[1]) * 1024
+                parts.append(part)
+            except PermissionError:
+                self.unreadable.add(pid)
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        return parts
+
     def _sample_once(self):
-        fd = read_pid_fdinfo_drm(self.pid)
-        if fd:
-            self.fd_clients_max = max(self.fd_clients_max, fd['drm_clients'])
-            self.drivers.update(fd['drm_drivers'])
-            for k, val in fd['bytes'].items():
+        t = time.monotonic() - self.started
+        parts = self._scan_processes()
+        pids = [p['pid'] for p in parts]
+        fd = read_tree_fdinfo_drm(pids) if pids else {'drm_clients': 0, 'drm_drivers': [], 'bytes': {k: 0 for k in FDINFO_KEYS}}
+        cur_sys = read_sysfs_drm()
+
+        rss = sum(p.get('Rss', 0) for p in parts)
+        pss = sum(p.get('Pss', 0) for p in parts)
+        hwm = sum(p.get('hwm', 0) for p in parts)
+        bound = sum(max(p.get('hwm', 0), p.get('Rss', 0)) for p in parts)
+
+        if parts:
+            self.last_rss = rss
+            self.last_pss = pss
+            self.peak_pss = max(self.peak_pss, pss)
+            self.peak_hwm = max(self.peak_hwm, hwm)
+            self.bound = max(self.bound, bound)
+
+        fd_bytes = fd['bytes']
+        self.fd_clients_max = max(self.fd_clients_max, fd['drm_clients'])
+        self.drivers.update(fd['drm_drivers'])
+        for k, val in fd_bytes.items():
+            if pids:
                 self.fd_last[k] = val
-                self.fd_peak[k] = max(self.fd_peak[k], val)
-        cur = read_sysfs_drm()
-        if cur and self.baseline:
+            self.fd_peak[k] = max(self.fd_peak[k], val)
+
+        drm_res_vram = fd_bytes.get('drm-resident-vram', 0)
+        drm_res_gtt = fd_bytes.get('drm-resident-gtt', 0)
+        drm_res_sum = drm_res_vram + drm_res_gtt
+
+        sys_deltas = {}
+        if cur_sys and self.baseline:
             for k in ('vram_used', 'vis_vram_used', 'gtt_used'):
-                if cur.get(k) is not None and self.baseline.get(k) is not None:
-                    delta = cur[k] - self.baseline[k]
-                    self.sys_last_delta[k] = delta
+                if cur_sys.get(k) is not None and self.baseline.get(k) is not None:
+                    delta = cur_sys[k] - self.baseline[k]
+                    sys_deltas[k] = delta
+                    if pids:
+                        self.sys_last_delta[k] = delta
                     self.sys_peak_delta[k] = max(self.sys_peak_delta[k], delta)
-            if cur.get('gpu_busy_percent') is not None:
-                self.gpu_busy_samples.append(cur['gpu_busy_percent'])
+            if cur_sys.get('gpu_busy_percent') is not None:
+                self.gpu_busy_samples.append(cur_sys['gpu_busy_percent'])
+
+        snapshot = {
+            't_sec': round(t, 3),
+            'rss_bytes': rss,
+            'pss_bytes': pss,
+            'hwm_bytes': hwm,
+            'drm_resident_vram_bytes': drm_res_vram,
+            'drm_shared_vram_bytes': fd_bytes.get('drm-shared-vram', 0),
+            'drm_resident_gtt_bytes': drm_res_gtt,
+            'drm_shared_gtt_bytes': fd_bytes.get('drm-shared-gtt', 0),
+            'sysfs_vram_delta_bytes': sys_deltas.get('vram_used'),
+            'sysfs_gtt_delta_bytes': sys_deltas.get('gtt_used'),
+        }
+        if parts:
+            self.last_snapshot = snapshot
+            self.simul_upper_bound_peak = max(self.simul_upper_bound_peak, rss + drm_res_sum)
+            if rss > self.peak_mem['rss_bytes']:
+                self.peak_mem = {'rss_bytes': rss, 'pss_bytes': pss, 'processes': parts}
+                self.at_peak_rss = snapshot
+            if drm_res_sum > self.peak_drm_resident_sum:
+                self.peak_drm_resident_sum = drm_res_sum
+                self.at_peak_drm_resident = snapshot
+
         self.samples += 1
 
-    def _loop(self):
-        while not self.stopping.is_set():
-            self._sample_once()
-            self.stopping.wait(self.interval)
+    def _run(self):
+        try:
+            while not self.stopping.is_set():
+                self._sample_once()
+                self.stopping.wait(self.interval)
+        except Exception as exc:
+            self.error = exc
 
     def close(self):
         self.stopping.set()
         self.thread.join()
+        if self.error:
+            raise RuntimeError('Synchronized memory/GPU sampling failed') from self.error
+        seconds = sum(self.cpu_ticks.values()) / os.sysconf('SC_CLK_TCK')
+        wall = time.monotonic() - self.started
         return {
-            'samples': self.samples,
-            'drivers': sorted(self.drivers),
-            'drm_clients_max': self.fd_clients_max,
-            'fdinfo_peak_bytes': self.fd_peak,
-            'fdinfo_last_bytes': self.fd_last,
-            'sysfs_baseline': self.baseline,
-            'sysfs_peak_delta_bytes': self.sys_peak_delta,
-            'sysfs_last_delta_bytes': self.sys_last_delta,
-            'gpu_busy_percent_peak': max(self.gpu_busy_samples) if self.gpu_busy_samples else None,
-            'gpu_busy_percent_mean': statistics.mean(self.gpu_busy_samples) if self.gpu_busy_samples else None,
+            'memory': {
+                'samples': self.samples,
+                'peak': self.peak_mem,
+                'peak_pss_bytes': self.peak_pss,
+                'peak_hwm_bytes': self.peak_hwm,
+                'conservative_peak_bytes': self.bound,
+                'last_rss_bytes': self.last_rss,
+                'last_pss_bytes': self.last_pss,
+                'sampled_cpu_seconds': seconds,
+                'wall_seconds': wall,
+                'unreadable_pids': sorted(self.unreadable),
+            },
+            'gpu': {
+                'samples': self.samples,
+                'drivers': sorted(self.drivers),
+                'drm_clients_max': self.fd_clients_max,
+                'fdinfo_peak_bytes': self.fd_peak,
+                'fdinfo_last_bytes': self.fd_last,
+                'sysfs_baseline': self.baseline,
+                'sysfs_peak_delta_bytes': self.sys_peak_delta,
+                'sysfs_last_delta_bytes': self.sys_last_delta,
+                'gpu_busy_percent_peak': max(self.gpu_busy_samples) if self.gpu_busy_samples else None,
+                'gpu_busy_percent_mean': statistics.mean(self.gpu_busy_samples) if self.gpu_busy_samples else None,
+            },
+            'synchronized': {
+                'samples': self.samples,
+                'simultaneous_rss_plus_drm_resident_upper_bound_bytes': self.simul_upper_bound_peak,
+                'simultaneous_bound_note': (
+                    'Overlap-unadjusted upper bound only: GTT mappings may also appear in process RSS, '
+                    'and zero process DRM fdinfo (e.g. GTK3/wl_shm or GSK cairo) does not imply zero compositor GPU cost.'
+                ),
+                'at_peak_rss': self.at_peak_rss,
+                'at_peak_drm_resident': self.at_peak_drm_resident,
+                'at_end': self.last_snapshot,
+            },
         }
 
 
@@ -197,28 +374,177 @@ DEFAULT_VARIANTS = {
     'gtk3_5007220': {
         'binary': '/home/galih/Projects/Tools/sidesketch-ui/build/test-navigation-ui',
         'env': {},
+        'scope': 'full_editor_gtk3',
     },
     'gtk4_vulkan': {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
-        'env': {'GSK_RENDERER': 'vulkan'},
+        'env': {
+            'GSK_RENDERER': 'vulkan',
+            'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+        },
+        'scope': 'minimal_viewer_gtk4',
     },
     'gtk4_gl': {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
-        'env': {'GSK_RENDERER': 'gl'},
+        'env': {
+            'GSK_RENDERER': 'gl',
+            'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+        },
+        'scope': 'minimal_viewer_gtk4',
     },
     'gtk4_cairo': {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
-        'env': {'GSK_RENDERER': 'cairo'},
+        'env': {
+            'GSK_RENDERER': 'cairo',
+            'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+        },
+        'scope': 'minimal_viewer_gtk4',
     },
     'gtk4_vulkan_1x': {
         'binary': '/home/galih/Projects/Tools/sidesketch-modern/build/sidesketch-viewer4',
-        'env': {'GSK_RENDERER': 'vulkan', 'SIDESKETCH_GTK4_IGNORE_SCALE': '1'},
+        'env': {
+            'GSK_RENDERER': 'vulkan',
+            'SIDESKETCH_GTK4_IGNORE_SCALE': '1',
+            'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+        },
+        'scope': 'minimal_viewer_gtk4',
     },
 }
 
 
+def validate_single_run(job, enforce_strict=True):
+    """Assert single-run canvas dimensions, HiDPI scale, zoom trajectory, and idle stability."""
+    stages = job.get('stages', [])
+    names = [s.get('scenario') for s in stages]
+    if names != EXPECTED_SCENARIOS:
+        raise AssertionError(f'Unexpected stages for {job["case"]} {job["variant"]}: {names}')
+
+    req_zoom = job['zoom']
+    if not enforce_strict:
+        return
+
+    for idx, st in enumerate(stages):
+        exp_w, exp_h = STAGE0_CANVAS if idx == 0 else FS_CANVAS
+        if st.get('width') != exp_w or st.get('height') != exp_h:
+            raise AssertionError(
+                f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                f'expected canvas {exp_w}x{exp_h}, got {st.get("width")}x{st.get("height")}'
+            )
+        if st.get('scale') != EXPECTED_SCALE:
+            raise AssertionError(
+                f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                f'expected scale={EXPECTED_SCALE}, got {st.get("scale")}'
+            )
+        if abs(st.get('requested_initial_zoom', -1) - req_zoom) > 1e-9:
+            raise AssertionError(
+                f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                f'requested_initial_zoom={st.get("requested_initial_zoom")} != {req_zoom}'
+            )
+        if idx in (0, 1, 4):
+            for zkey in ('stage_start_zoom', 'stage_end_zoom'):
+                if abs(st.get(zkey, -1) - req_zoom) > 1e-6:
+                    raise AssertionError(
+                        f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                        f'{zkey}={st.get(zkey)} != {req_zoom}'
+                    )
+        if st.get('camera_updates', 0) <= 0:
+            raise AssertionError(
+                f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
+                f'camera_updates={st.get("camera_updates")}'
+            )
+
+    s_rapid = stages[2]
+    s_pause = stages[3]
+    if s_rapid.get('stage_end_zoom', 0) <= req_zoom * 1.5:
+        raise AssertionError(
+            f'{job["case"]} {job["variant"]} run={job["run"]} rapid-zoom ended too low: '
+            f'{s_rapid.get("stage_end_zoom")} for base={req_zoom}'
+        )
+    if abs(s_pause.get('stage_start_zoom', 0) - s_rapid.get('stage_end_zoom', 0)) > 1e-6:
+        raise AssertionError(
+            f'{job["case"]} {job["variant"]} run={job["run"]} zoom-with-pauses start mismatch'
+        )
+    if abs(s_pause.get('stage_end_zoom', 0) - s_pause.get('stage_start_zoom', 0)) > 1e-6:
+        raise AssertionError(
+            f'{job["case"]} {job["variant"]} run={job["run"]} zoom-with-pauses end drifted: '
+            f'{s_pause.get("stage_start_zoom")} -> {s_pause.get("stage_end_zoom")}'
+        )
+    if stages[-1].get('idle_draws', -1) != 0:
+        raise AssertionError(
+            f'{job["case"]} {job["variant"]} run={job["run"]} idle_draws={stages[-1].get("idle_draws")}'
+        )
+
+
+def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_5007220'):
+    """Verify >= min_runs alternating pairs and camera/visibility parity against baseline."""
+    by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
+    combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
+    if not combos:
+        raise AssertionError('No comparison cohorts found')
+
+    summary = []
+    for case, zoom, variant in combos:
+        base_runs = sorted(j['run'] for j in jobs if j['case'] == case and j['zoom'] == zoom and j['variant'] == baseline_variant)
+        var_runs = sorted(j['run'] for j in jobs if j['case'] == case and j['zoom'] == zoom and j['variant'] == variant)
+        shared = sorted(set(base_runs) & set(var_runs))
+        if len(shared) < min_runs:
+            raise AssertionError(
+                f'Cohort ({case}, z={zoom}, {variant} vs {baseline_variant}) has {len(shared)} paired runs, need >= {min_runs}'
+            )
+        seen_base_first = 0
+        seen_var_first = 0
+        for r in shared:
+            jb = by_key[(case, zoom, baseline_variant, r)]
+            jv = by_key[(case, zoom, variant, r)]
+            validate_single_run(jb, enforce_strict=True)
+            validate_single_run(jv, enforce_strict=True)
+            tb = jb.get('started_at_epoch')
+            tv = jv.get('started_at_epoch')
+            if tb is not None and tv is not None:
+                if tb < tv:
+                    seen_base_first += 1
+                else:
+                    seen_var_first += 1
+            for sb, sv in zip(jb['stages'], jv['stages']):
+                if sb['objects'] != sv['objects']:
+                    raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={r})')
+                if sb['scenario'] in ('half-pan', 'fullscreen-pan', 'fullscreen-pan-repeat'):
+                    vb = sb['visible_candidates_max_sampled']
+                    vv = sv['visible_candidates_max_sampled']
+                    tol = max(5, int(0.15 * max(1, vb)))
+                    if abs(vb - vv) > tol:
+                        raise AssertionError(
+                            f'Visibility divergence ({case}, z={zoom}, {variant} run={r} {sb["scenario"]}): '
+                            f'base={vb} vs var={vv} (tol={tol})'
+                        )
+                else:
+                    zb = sb['stage_end_zoom']
+                    zv = sv['stage_end_zoom']
+                    # SIDESKETCH_BENCH_SHORT stops at wall-clock 1.5s (1.2^6..1.2^7, ~16.7% step).
+                    if zb > 0 and abs(zv - zb) / zb > 0.20:
+                        raise AssertionError(
+                            f'Zoom divergence ({case}, z={zoom}, {variant} run={r} {sb["scenario"]}): '
+                            f'base={zb:.4f} vs var={zv:.4f}'
+                        )
+        if seen_base_first + seen_var_first == len(shared) and (seen_base_first == 0 or seen_var_first == 0):
+            raise AssertionError(
+                f'Cohort ({case}, z={zoom}, {variant}) did not alternate order across runs: '
+                f'base_first={seen_base_first}, var_first={seen_var_first}'
+            )
+        summary.append(
+            f'{case} z={zoom} {variant}: {len(shared)} paired runs OK '
+            f'(order: base_first={seen_base_first}, var_first={seen_var_first})'
+        )
+    return summary
+
+
 def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
-            idle_seconds, short_mode):
+            idle_seconds, short_mode, enforce_strict=True):
+    started_epoch = time.time()
     with tempfile.TemporaryDirectory(prefix='sidesketch-eval-') as tmp:
         tmp_path = Path(tmp)
         drawing_copy = tmp_path / Path(case_cfg['path']).name
@@ -256,38 +582,44 @@ def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
             stderr=subprocess.PIPE,
             text=True,
         )
-        pmem = ProcessMemory(proc.pid, interval=0.05)
-        gpu = GpuSampler(proc.pid, interval=0.05)
+        sampler = SynchronizedSampler(proc.pid, interval=0.04)
         try:
-            size_test_window(proc.pid, width=764)
+            if not float_and_size_window(proc.pid, width=STAGE0_CANVAS[0], height=834):
+                raise RuntimeError(f'Timed out waiting to size Hyprland window for pid={proc.pid}')
             stdout, stderr = proc.communicate(timeout=120)
         except subprocess.TimeoutExpired:
             proc.kill()
             stdout, stderr = proc.communicate()
             raise RuntimeError(f'Timed out running {case_name} {variant_name} z={zoom}')
         finally:
-            mem_summary = pmem.close()
-            gpu_summary = gpu.close()
+            sample_summary = sampler.close()
 
         if proc.returncode != 0:
             raise RuntimeError(
                 f'Job {case_name} {variant_name} z={zoom} failed ({proc.returncode}): {stderr}')
 
         stages = json.loads(out_path.read_text())
+        mem_summary = sample_summary['memory']
+        gpu_summary = sample_summary['gpu']
+        sync_summary = sample_summary['synchronized']
         peak_rss = mem_summary['peak']['rss_bytes']
         peak_pss = mem_summary['peak_pss_bytes']
-        peak_hwm = sum(p.get('hwm', 0) for p in mem_summary['peak'].get('processes', []))
+        peak_hwm = mem_summary['peak_hwm_bytes']
         cons_peak = mem_summary['conservative_peak_bytes']
         budget_250mb_bytes = 250 * 1000 * 1000
         budget_250mib_bytes = 250 * 1024 * 1024
-        return {
+        job = {
             'case': case_name,
             'zoom': zoom,
             'variant': variant_name,
+            'scope': variant_cfg['scope'],
             'run': run_index,
+            'started_at_epoch': started_epoch,
+            'finished_at_epoch': time.time(),
             'stages': stages,
             'memory': mem_summary,
             'gpu': gpu_summary,
+            'synchronized': sync_summary,
             'stderr': stderr.strip(),
             'budget': {
                 'peak_rss_MiB': peak_rss / 1048576.0,
@@ -301,6 +633,8 @@ def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
                 'within_250MiB_rss': peak_rss <= budget_250mib_bytes,
             },
         }
+        validate_single_run(job, enforce_strict=enforce_strict)
+        return job
 
 
 def save_report(path, jobs):
@@ -319,12 +653,24 @@ def main():
     parser.add_argument('--zooms', type=float, nargs='+', default=[0.1, 1.0])
     parser.add_argument('--variants', nargs='+', choices=tuple(DEFAULT_VARIANTS),
                         default=['gtk3_5007220', 'gtk4_vulkan'])
-    parser.add_argument('--runs', type=int, default=1)
+    parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--idle-seconds', type=int, default=10)
     parser.add_argument('--full-frames', action='store_true')
+    parser.add_argument('--no-strict', action='store_true')
     parser.add_argument('--resume', action='store_true')
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--validate', type=Path, help='Validate an existing comparison.json without running')
+    parser.add_argument('--check-cohorts', action='store_true', help='Require >= 3 alternating paired cohorts at exit')
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+
+    if args.validate:
+        data = json.loads(args.validate.read_text())
+        for line in validate_paired_cohorts(data.get('jobs', [])):
+            print('[valid]', line)
+        return
+
+    if not args.output:
+        parser.error('--output is required unless --validate is used')
 
     jobs = []
     seen = set()
@@ -337,7 +683,6 @@ def main():
     for run_idx in range(1, args.runs + 1):
         for case_name in args.cases:
             for zoom in args.zooms:
-                # Alternate order cleanly on repeat runs
                 order = list(args.variants)
                 if run_idx % 2 == 0:
                     order.reverse()
@@ -351,7 +696,8 @@ def main():
                     job = run_job(case_name, DEFAULT_CASES[case_name], zoom,
                                   variant_name, DEFAULT_VARIANTS[variant_name],
                                   run_idx, args.idle_seconds,
-                                  not args.full_frames)
+                                  not args.full_frames,
+                                  enforce_strict=not args.no_strict)
                     jobs.append(job)
                     seen.add(key)
                     save_report(args.output, jobs)
@@ -360,13 +706,18 @@ def main():
                     gtt = job['gpu']['fdinfo_peak_bytes'].get('drm-resident-gtt', 0) / 1048576.0
                     s0, s_last = job['stages'][0], job['stages'][-1]
                     print(
-                        f'       rss={b["peak_rss_MiB"]:.1f}MiB pss={b["peak_pss_MiB"]:.1f}MiB '
-                        f'cons={b["conservative_peak_MiB"]:.1f}MiB ({b["conservative_peak_MB_decimal"]:.1f}MB) '
+                        f'       {s0["width"]}x{s0["height"]}->{s_last["width"]}x{s_last["height"]}@{s0["scale"]} '
+                        f'rss={b["peak_rss_MiB"]:.1f}MiB pss={b["peak_pss_MiB"]:.1f}MiB '
+                        f'cons={b["conservative_peak_MiB"]:.1f}MiB '
                         f'vram={vram:.2f}MiB gtt={gtt:.2f}MiB '
                         f'cold={s0["cold_first_canvas_ms"]:.0f}ms idle_draws={s_last.get("idle_draws")} '
                         f'budget250MB={b["within_250MB_decimal_conservative"]}',
                         flush=True,
                     )
+
+    if args.check_cohorts:
+        for line in validate_paired_cohorts(jobs, min_runs=args.runs):
+            print('[valid]', line)
 
 
 if __name__ == '__main__':
