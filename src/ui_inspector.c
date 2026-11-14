@@ -762,13 +762,20 @@ static gboolean draw_swatch(GtkWidget *w, cairo_t *cr, gpointer data) {
   gboolean mixed =
       is_fill ? insp->fill_mixed_preview : insp->stroke_mixed_preview;
   gboolean grad = is_fill && insp->fill_grad_preview;
+  gboolean light = ui_theme_is_light(insp->app);
   int ww = gtk_widget_get_allocated_width(w);
   int hh = gtk_widget_get_allocated_height(w);
   if (mixed) {
-    cairo_set_source_rgb(cr, 0.25, 0.29, 0.34);
+    if (light)
+      cairo_set_source_rgb(cr, 0.84, 0.86, 0.85);
+    else
+      cairo_set_source_rgb(cr, 0.22, 0.24, 0.25);
     cairo_rectangle(cr, 1, 1, ww - 2, hh - 2);
     cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.65, 0.72, 0.78);
+    if (light)
+      cairo_set_source_rgb(cr, 0.38, 0.42, 0.40);
+    else
+      cairo_set_source_rgb(cr, 0.69, 0.71, 0.70);
     cairo_move_to(cr, 3, hh - 3);
     cairo_line_to(cr, ww - 3, 3);
     cairo_stroke(cr);
@@ -781,10 +788,16 @@ static gboolean draw_swatch(GtkWidget *w, cairo_t *cr, gpointer data) {
     cairo_fill(cr);
     cairo_pattern_destroy(pat);
   } else if (!val || !strcmp(val, "none")) {
-    cairo_set_source_rgb(cr, 0.11, 0.13, 0.16);
+    if (light)
+      cairo_set_source_rgb(cr, 0.98, 0.98, 0.97);
+    else
+      cairo_set_source_rgb(cr, 0.11, 0.11, 0.12);
     cairo_rectangle(cr, 1, 1, ww - 2, hh - 2);
     cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.85, 0.35, 0.35);
+    if (light)
+      cairo_set_source_rgb(cr, 0.76, 0.24, 0.26);
+    else
+      cairo_set_source_rgb(cr, 0.85, 0.35, 0.35);
     cairo_set_line_width(cr, 1.4);
     cairo_move_to(cr, 3, hh - 3);
     cairo_line_to(cr, ww - 3, 3);

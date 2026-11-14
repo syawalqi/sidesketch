@@ -45,7 +45,7 @@ struct SceneCache {
   double scale, font_dpi;
   gboolean interactive, overview;
   double detail_zoom, detail_scale, font_pixels;
-  gboolean raster_grid;
+  gboolean raster_grid, light_theme;
   cairo_pattern_t *grid;
   double grid_zoom, grid_scale, grid_period;
   cairo_surface_t *drag_image;
@@ -337,7 +337,17 @@ static void detail_prepare(SceneCache *c, double zoom, double scale) {
     e->detail_set = TRUE;
   }
 }
+static const char *scene_bg_hex(const SceneCache *c) {
+  return c && c->light_theme ? "#E9EAE6" : "#1B1D1E";
+}
+static void scene_set_bg_color(const SceneCache *c, cairo_t *cr) {
+  if (c && c->light_theme)
+    cairo_set_source_rgb(cr, 233 / 255., 234 / 255., 230 / 255.);
+  else
+    cairo_set_source_rgb(cr, 27 / 255., 29 / 255., 30 / 255.);
+}
 void scene_cache_draw_shape(SceneCache *c, cairo_t *cr, Doc *d, Shape *s) {
+  render_background(cr, scene_bg_hex(c));
   if (!c->interactive || c->detail_zoom <= 0) {
     draw_shape(cr, d, s);
     return;
@@ -680,7 +690,7 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
       cairo_pattern_set_filter(c->grid, CAIRO_FILTER_BILINEAR);
       cairo_restore(cr);
     } else {
-      cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+      scene_set_bg_color(c, cr);
       cairo_paint(cr);
     }
     return;
@@ -749,7 +759,7 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
   cairo_save(cr);
   exclude_view(cr, c->current, zoom, px, py, w, h);
   exclude_view(cr, c->preview, zoom, px, py, w, h);
-  cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+  scene_set_bg_color(c, cr);
   cairo_paint(cr);
   cairo_restore(cr);
   cairo_save(cr);
@@ -780,7 +790,8 @@ static gboolean begin_patch(SceneCache *c, Doc *d) {
   c->build_rect = r;
   c->build_index = 0;
   cairo_t *cr = c->build_cr = cairo_create(image);
-  cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+  render_background(cr, scene_bg_hex(c));
+  scene_set_bg_color(c, cr);
   cairo_paint(cr);
   if (c->raster_grid) {
     grid_prepare(c, v->zoom, v->scale);
@@ -901,19 +912,35 @@ static void grid_prepare(SceneCache *c, double zoom, double scale) {
   if (!c->grid || c->grid_zoom != zoom || c->grid_scale != scale) {
     if (c->grid)
       cairo_pattern_destroy(c->grid);
-    c->grid = grid_pattern_new(zoom, scale, &c->grid_period);
+    c->grid = c->light_theme
+                  ? grid_pattern_new_tinted(zoom, scale, &c->grid_period, .36,
+                                            .42, .45, .20)
+                  : grid_pattern_new_tinted(zoom, scale, &c->grid_period, .52,
+                                            .60, .70, .16);
     /* Empty viewports need only one opaque fill, rather than a background
      * fill followed by a full-window transparent grid composition. */
     cairo_surface_t *tile;
     cairo_pattern_get_surface(c->grid, &tile);
     cairo_t *cr = cairo_create(tile);
     cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OVER);
-    cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+    scene_set_bg_color(c, cr);
     cairo_paint(cr);
     cairo_destroy(cr);
     c->grid_zoom = zoom;
     c->grid_scale = scale;
   }
+}
+void scene_cache_set_light(SceneCache *c, gboolean light) {
+  gboolean next = !!light;
+  if (!c || c->light_theme == next)
+    return;
+  c->light_theme = next;
+  if (c->grid) {
+    cairo_pattern_destroy(c->grid);
+    c->grid = NULL;
+  }
+  clear_views(c);
+  scene_cache_end_drag(c);
 }
 void scene_cache_grid(SceneCache *c, cairo_t *cr, int w, int h, double zoom,
                       double px, double py) {

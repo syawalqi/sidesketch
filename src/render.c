@@ -592,7 +592,9 @@ void draw_document(cairo_t *c, Doc *d) {
     draw_shape(c, d, s);
   }
 }
-cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period) {
+cairo_pattern_t *grid_pattern_new_tinted(double zoom, double scale,
+                                         double *period, double r, double g,
+                                         double b, double a) {
   double step = 24 * zoom;
   while (step < 12)
     step *= 2;
@@ -604,7 +606,7 @@ cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period) {
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pixels, pixels);
   cairo_t *dot = cairo_create(tile);
   cairo_scale(dot, pixels / step, pixels / step);
-  cairo_set_source_rgba(dot, .52, .6, .7, .16);
+  cairo_set_source_rgba(dot, r, g, b, a);
   cairo_arc(dot, step / 2, step / 2, .7, 0, 2 * G_PI);
   cairo_fill(dot);
   cairo_destroy(dot);
@@ -613,6 +615,9 @@ cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period) {
   cairo_pattern_set_filter(pattern, CAIRO_FILTER_BILINEAR);
   cairo_surface_destroy(tile);
   return pattern;
+}
+cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period) {
+  return grid_pattern_new_tinted(zoom, scale, period, .52, .6, .7, .16);
 }
 void grid_pattern_paint(cairo_t *c, cairo_pattern_t *pattern, double period,
                         int w, int h, double px, double py) {

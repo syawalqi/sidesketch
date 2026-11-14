@@ -1264,23 +1264,23 @@ static void progressive_preview(void) {
   scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, TRUE, FALSE);
   /* Old pixels move immediately; newly revealed content waits for a job. */
   g_assert_cmphex(pixel(surface, 15, 15), ==, 0xff0000);
-  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x1b1d1e);
   apply(d, "[{\"op\":\"delete\",\"id\":\"near\"}]");
   scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, TRUE, FALSE);
   /* Invalidated preview pixels must be erased before fresh tiles arrive. */
-  g_assert_cmphex(pixel(surface, 15, 15), ==, 0x191e26);
+  g_assert_cmphex(pixel(surface, 15, 15), ==, 0x1b1d1e);
   settled_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, FALSE, FALSE);
   g_assert_cmphex(pixel(surface, 260, 15), ==, 0x0000ff);
   GHashTable *hidden = g_hash_table_new(g_str_hash, g_str_equal);
   g_hash_table_add(hidden, "far");
   scene_cache_paint(cache, cr, d, hidden, .1, 0, 0, 800, 500, TRUE, FALSE);
-  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x1b1d1e);
   g_hash_table_unref(hidden);
   d->generation++;
   scene_cache_paint(cache, cr, d, NULL, .1, 0, 0, 800, 500, FALSE, FALSE);
   g_assert_cmpuint(scene_cache_bytes(cache), >=, 800u * 500u * 4);
   g_assert_cmpuint(scene_cache_bytes(cache), <, 800u * 500u * 4 + 4096);
-  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x191e26);
+  g_assert_cmphex(pixel(surface, 260, 15), ==, 0x1b1d1e);
   cairo_destroy(cr);
   cairo_surface_destroy(surface);
   scene_cache_free(cache);
@@ -1295,7 +1295,7 @@ static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
                                                 800 * scale, 500 * scale);
     cairo_surface_set_device_scale(surfaces[mode], scale, scale);
     cairo_t *c = cairo_create(surfaces[mode]);
-    cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
+    cairo_set_source_rgb(c, 27 / 255., 29 / 255., 30 / 255.);
     cairo_paint(c);
     if (mode) {
       settled_paint(tiles, c, d, hidden, zoom, px, py, 800, 500, FALSE, grid);
@@ -1317,7 +1317,7 @@ static void raster_compare(SceneCache *tiles, SceneCache *reference, Doc *d,
                *b = cairo_image_surface_get_data(surfaces[1]);
   int stride = cairo_image_surface_get_stride(surfaces[0]);
   guint64 difference = 0, contrast = 0;
-  const int bg[] = {38, 30, 25, 255};
+  const int bg[] = {30, 29, 27, 255};
   for (int y = 0; y < 500 * scale; y++)
     for (int x = 0; x < 800 * scale * 4; x++) {
       difference += abs(a[y * stride + x] - b[y * stride + x]);
@@ -1566,7 +1566,7 @@ static void raster_zoom_grid(void) {
   cairo_destroy(c);
   cairo_surface_flush(image);
   pixels = (guint32 *)cairo_image_surface_get_data(image);
-  g_assert_cmphex(pixels[8 * stride + 7] & 0xffffff, ==, 0x191e26);
+  g_assert_cmphex(pixels[8 * stride + 7] & 0xffffff, ==, 0x1b1d1e);
   g_assert_cmpuint(d->rev, ==, revision);
   Doc *empty = doc_new("Empty grid");
   for (int scale = 1; scale <= 2; scale++)
@@ -1636,7 +1636,7 @@ static void embedded_label_position(void) {
               CAIRO_FORMAT_ARGB32, 800 * scale, 400 * scale);
           cairo_surface_set_device_scale(image, scale, scale);
           cairo_t *c = cairo_create(image);
-          cairo_set_source_rgb(c, 25 / 255., 30 / 255., 38 / 255.);
+          cairo_set_source_rgb(c, 27 / 255., 29 / 255., 30 / 255.);
           cairo_paint(c);
           /* Match the native widget's incoming translation as well as pan. */
           cairo_translate(c, 20, 38);
@@ -1829,7 +1829,7 @@ static void overview_detail(void) {
                                                   640 * scale, 300 * scale);
         cairo_surface_set_device_scale(images[mode], scale, scale);
         cairo_t *cr = cairo_create(images[mode]);
-        cairo_set_source_rgb(cr, 25 / 255., 30 / 255., 38 / 255.);
+        cairo_set_source_rgb(cr, 27 / 255., 29 / 255., 30 / 255.);
         cairo_paint(cr);
         if (mode)
           settled_paint(cache, cr, d, NULL, zooms[i], 0, 0, 640, 300, FALSE,
@@ -2414,6 +2414,93 @@ static void frame_html_metadata(void) {
   g_assert_true(((HtmlPage *)g_hash_table_lookup(d->html_pages,"page"))->paused);
   doc_free(d);
 }
+static void theme_light_canvas_and_auto_contrast(void) {
+  Doc *d = doc_new("Theme Contrast");
+  apply(d, "[{\"op\":\"create\",\"shape\":{\"id\":\"auto-txt\",\"type\":"
+           "\"text\",\"x\":40,\"y\":40,\"w\":160,\"h\":60,\"fill\":"
+           "\"none\",\"stroke\":\"#83baff\",\"text_color\":\"auto\",\"font_size"
+           "\":28,\"bold\":true,\"label\":\"MMMM\"}}]");
+  guint64 rev_before = d->rev;
+  gboolean dirty_before = d->dirty;
+
+  char *tmp = g_dir_make_tmp("sidesketch-cp4-XXXXXX", NULL);
+  g_assert_nonnull(tmp);
+  char *exp_dark_before = g_build_filename(tmp, "before.png", NULL);
+  char *exp_dark_after = g_build_filename(tmp, "after.png", NULL);
+  ExportOptions opts = {.theme = "dark", .scale = 1, .background = "canvas"};
+  g_assert_true(
+      export_image_options(d, exp_dark_before, &opts, NULL));
+
+  SceneCache *cache = scene_cache_new();
+  scene_cache_set_interactive(cache, TRUE);
+
+  cairo_surface_t *dark_img =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 200);
+  cairo_t *cr = cairo_create(dark_img);
+  settled_paint(cache, cr, d, NULL, 1, 0, 0, 320, 200, FALSE, FALSE);
+  cairo_destroy(cr);
+  cairo_surface_flush(dark_img);
+  g_assert_cmphex(pixel(dark_img, 10, 10), ==, 0x1b1d1e);
+
+  scene_cache_set_light(cache, TRUE);
+  g_assert_cmpuint(d->rev, ==, rev_before);
+  g_assert_true(d->dirty == dirty_before);
+
+  cairo_surface_t *light_img =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 320, 200);
+  cr = cairo_create(light_img);
+  settled_paint(cache, cr, d, NULL, 1, 0, 0, 320, 200, FALSE, FALSE);
+  cairo_destroy(cr);
+  cairo_surface_flush(light_img);
+  g_assert_cmphex(pixel(light_img, 10, 10), ==, 0xe9eae6);
+
+  /* Verify auto-contrast text flips bright on dark canvas vs dark on light. */
+  int dark_text_luma = -1, light_text_luma = 999;
+  for (int y = 45; y < 95; y++)
+    for (int x = 50; x < 190; x++) {
+      guint32 dp = pixel(dark_img, x, y);
+      if (dp != 0x1b1d1e) {
+        int l = ((dp >> 16) & 255) + ((dp >> 8) & 255) + (dp & 255);
+        dark_text_luma = MAX(dark_text_luma, l);
+      }
+      guint32 lp = pixel(light_img, x, y);
+      if (lp != 0xe9eae6) {
+        int l = ((lp >> 16) & 255) + ((lp >> 8) & 255) + (lp & 255);
+        light_text_luma = MIN(light_text_luma, l);
+      }
+    }
+  g_assert_cmpint(dark_text_luma, >, 550);
+  g_assert_cmpint(light_text_luma, <, 200);
+
+  /* Switching to Light canvas + drag cache invalidation leaves exports untouched. */
+  g_assert_true(scene_cache_drag(cache, cr = cairo_create(light_img), d,
+                                 d->shapes, 1, 12, 8));
+  cairo_destroy(cr);
+  g_assert_cmpuint(scene_cache_drag_bytes(cache), >, 0);
+  scene_cache_set_light(cache, FALSE);
+  g_assert_cmpuint(scene_cache_drag_bytes(cache), ==, 0);
+
+  g_assert_true(export_image_options(d, exp_dark_after, &opts, NULL));
+  gchar *b1 = NULL, *b2 = NULL;
+  gsize l1 = 0, l2 = 0;
+  g_assert_true(g_file_get_contents(exp_dark_before, &b1, &l1, NULL));
+  g_assert_true(g_file_get_contents(exp_dark_after, &b2, &l2, NULL));
+  g_assert_cmpuint(l1, ==, l2);
+  g_assert_cmpmem(b1, l1, b2, l2);
+  g_free(b1);
+  g_free(b2);
+  g_unlink(exp_dark_before);
+  g_unlink(exp_dark_after);
+  g_rmdir(tmp);
+  g_free(exp_dark_before);
+  g_free(exp_dark_after);
+  g_free(tmp);
+
+  cairo_surface_destroy(dark_img);
+  cairo_surface_destroy(light_img);
+  scene_cache_free(cache);
+  doc_free(d);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -2475,6 +2562,8 @@ int main(int argc, char **argv) {
   g_test_add_func("/frames/clipping-cache",frame_clipping);
   g_test_add_func("/frames/html-metadata",frame_html_metadata);
   g_test_add_func("/frames/export-contents", frame_export_contents);
+  g_test_add_func("/render/theme-light-auto-contrast",
+                  theme_light_canvas_and_auto_contrast);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

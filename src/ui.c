@@ -12,35 +12,6 @@
 
 static const char *palette[] = {"#83baff", "#79e3bd", "#b5a4ff", "#f3c381",
                                 "#edf2f8"};
-static const char *css =
-    "window,dialog{background:#191e26;color:#edf2f8;} "
-    "headerbar{background:#202630;border:0;box-shadow:none;min-height:32px;}"
-    "headerbar label{color:#edf2f8;} "
-    ".toolbar{background:#252c37;border:1px solid "
-    "#3a4452;border-radius:12px;padding:8px;}"
-    "button{color:#b0bdcd;background:#29323e;border:1px solid "
-    "transparent;border-radius:7px;box-shadow:none;text-shadow:none;padding:"
-    "7px 10px;min-height:20px;}"
-    "button:hover{background:#364252;color:#edf2f8;} "
-    "button:checked,.active{background:#344e69;border-color:#567a9f;color:#"
-    "a1cdff;}"
-    "button:disabled{color:#647083;} .tool{background:transparent;padding:5px "
-    "6px;min-width:45px;} .tool label{font-size:11px;}"
-    ".compact .tool{min-width:26px;padding:4px;} .compact button{padding:5px "
-    "7px;}"
-    ".heading{font-size:16px;font-weight:bold;color:#edf2f8;}"
-    ".status{background:#202630;padding:5px 12px;border-top:1px solid "
-    "#3a4452;} .status label{font-size:11px;color:#a2afbf;}"
-    ".muted{color:#a2afbf;font-size:12px;} "
-    ".primary{background:#79e3bd;color:#17362a;font-weight:bold;} "
-    ".primary:hover{background:#a5f2d6;color:#17362a;}"
-    "popover{background:#252c37;color:#edf2f8;border:1px solid "
-    "#3a4452;box-shadow:none;} popover contents{background:#252c37;}"
-    "entry,textview,textview "
-    "text,spinbutton,combobox{background:#202630;color:#edf2f8;caret-color:#"
-    "83baff;}"
-    "separator{background:#3a4452;min-width:1px;min-height:1px;} "
-    ".error{color:#ff9a9a;}";
 
 static void error_dialog(App *a, const char *s) {
   if (g_test_initialized())
@@ -536,6 +507,27 @@ void app_refresh(App *a) {
       g_hash_table_iter_remove(&it);
   navigator_refresh(a);
   ui_shell_refresh(a);
+  if (a->scene)
+    scene_cache_set_light(a->scene, ui_theme_is_light(a));
+  if (a->popover) {
+    GtkWidget *d = g_object_get_data(G_OBJECT(a->popover), "theme-dark");
+    GtkWidget *l = g_object_get_data(G_OBJECT(a->popover), "theme-light");
+    gboolean light = ui_theme_is_light(a);
+    if (d) {
+      GtkStyleContext *ctx = gtk_widget_get_style_context(d);
+      if (light)
+        gtk_style_context_remove_class(ctx, "active");
+      else
+        gtk_style_context_add_class(ctx, "active");
+    }
+    if (l) {
+      GtkStyleContext *ctx = gtk_widget_get_style_context(l);
+      if (light)
+        gtk_style_context_add_class(ctx, "active");
+      else
+        gtk_style_context_remove_class(ctx, "active");
+    }
+  }
   gtk_widget_queue_draw(a->area);
 }
 static void zoom_at(App *a, double z, double sx, double sy) {
@@ -603,6 +595,8 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
         }
       }
   }
+  gboolean light = ui_theme_is_light(a);
+  scene_cache_set_light(a->scene, light);
   scene_cache_paint(a->scene, c, a->doc, hidden, a->zoom, a->pan_x, a->pan_y,
                     a->width, a->height, approximate_view(a), a->grid);
   app_navigation_schedule(a);
@@ -640,7 +634,10 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
       continue;
     double x, y, ww, hh;
     shape_bounds(a->doc, s, &x, &y, &ww, &hh);
-    cairo_set_source_rgb(c, .51, .73, 1);
+    if (light)
+      cairo_set_source_rgb(c, .3216, .4196, .4745);
+    else
+      cairo_set_source_rgb(c, .6235, .6902, .7294);
     cairo_set_line_width(c, 1 / a->zoom);
     double dash[] = {4 / a->zoom, 5 / a->zoom};
     cairo_set_dash(c, dash, 2, 0);
@@ -653,9 +650,15 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
         double hx = x + ((k & 1) ? ww : 0), hy = y + ((k & 2) ? hh : 0);
         cairo_rectangle(c, hx - 3 / a->zoom, hy - 3 / a->zoom, 6 / a->zoom,
                         6 / a->zoom);
-        cairo_set_source_rgb(c, .098, .118, .149);
+        if (light)
+          cairo_set_source_rgb(c, .9804, .9804, .9686);
+        else
+          cairo_set_source_rgb(c, .1059, .1137, .1176);
         cairo_fill_preserve(c);
-        cairo_set_source_rgb(c, .51, .73, 1);
+        if (light)
+          cairo_set_source_rgb(c, .3216, .4196, .4745);
+        else
+          cairo_set_source_rgb(c, .6235, .6902, .7294);
         cairo_stroke(c);
       }
     }
@@ -665,12 +668,18 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     if (highlight) {
       double x, y, w, h;
       shape_bounds(a->doc, highlight, &x, &y, &w, &h);
-      cairo_set_source_rgba(c, .47, .89, .74, .2);
+      if (light)
+        cairo_set_source_rgba(c, .18, .48, .39, .18);
+      else
+        cairo_set_source_rgba(c, .47, .89, .74, .2);
       cairo_rectangle(c, x - 5, y - 5, w + 10, h + 10);
       cairo_fill(c);
     }
     double x = a->agent_cursor.x, y = a->agent_cursor.y;
-    cairo_set_source_rgb(c, .47, .89, .74);
+    if (light)
+      cairo_set_source_rgb(c, .18, .48, .39);
+    else
+      cairo_set_source_rgb(c, .47, .89, .74);
     cairo_set_line_width(c, 2 / a->zoom);
     cairo_move_to(c, x, y);
     cairo_line_to(c, x + 5 / a->zoom, y + 21 / a->zoom);
@@ -706,7 +715,10 @@ static gboolean draw(GtkWidget *w, cairo_t *c, gpointer data) {
     pango_font_description_free(f);
     int tw, th;
     pango_layout_get_pixel_size(l, &tw, &th);
-    cairo_set_source_rgba(c, .64, .7, .78, .75);
+    if (light)
+      cairo_set_source_rgba(c, .380, .420, .404, .85);
+    else
+      cairo_set_source_rgba(c, .686, .710, .702, .80);
     cairo_move_to(c, (a->width - tw) / 2., (a->height - th) / 2.);
     pango_cairo_show_layout(c, l);
     g_object_unref(l);
@@ -2720,6 +2732,13 @@ static void menu_recent_refresh(GtkWidget *popover, gpointer data) {
   g_free(dir);
   gtk_widget_show_all(box);
 }
+static void appearance_clicked(GtkButton *b, gpointer data) {
+  App *a = data;
+  const char *theme = g_object_get_data(G_OBJECT(b), "theme-name");
+  ui_theme_set(a, theme);
+  save_settings(a);
+  app_refresh(a);
+}
 static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   GtkWidget *p = gtk_popover_new(anchor),
             *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -2734,6 +2753,24 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   for (guint i = 0; i < G_N_ELEMENTS(names); i++)
     box_add(box, button(a, names[i], acts[i], NULL), FALSE);
   box_add(box, button(a, "Shared history…", "history", NULL), FALSE);
+  box_add(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
+  box_add(box, label_new("Appearance", "muted"), FALSE);
+  GtkWidget *trow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_box_set_homogeneous(GTK_BOX(trow), TRUE);
+  gtk_style_context_add_class(gtk_widget_get_style_context(trow), "quiet-seg");
+  GtkWidget *dark_btn = gtk_button_new_with_label("Dark");
+  GtkWidget *light_btn = gtk_button_new_with_label("Light");
+  atk_object_set_name(gtk_widget_get_accessible(dark_btn), "Dark theme");
+  atk_object_set_name(gtk_widget_get_accessible(light_btn), "Light theme");
+  g_object_set_data(G_OBJECT(dark_btn), "theme-name", "dark");
+  g_object_set_data(G_OBJECT(light_btn), "theme-name", "light");
+  g_signal_connect(dark_btn, "clicked", G_CALLBACK(appearance_clicked), a);
+  g_signal_connect(light_btn, "clicked", G_CALLBACK(appearance_clicked), a);
+  box_add(trow, dark_btn, TRUE);
+  box_add(trow, light_btn, TRUE);
+  box_add(box, trow, FALSE);
+  g_object_set_data(G_OBJECT(p), "theme-dark", dark_btn);
+  g_object_set_data(G_OBJECT(p), "theme-light", light_btn);
   GtkWidget *recent = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   box_add(box, recent, FALSE);
   g_object_set_data(G_OBJECT(p), "recent-list", recent);
@@ -2890,14 +2927,8 @@ static int app_run_full(int argc, char **argv, const char *path,
     }
   } else
     gtk_init(&argc, &argv);
-  g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
-               TRUE, "gtk-enable-animations", FALSE, NULL);
-  GtkCssProvider *provider = gtk_css_provider_new();
-  gtk_css_provider_load_from_data(provider, css, -1, NULL);
-  gtk_style_context_add_provider_for_screen(
-      gdk_screen_get_default(), GTK_STYLE_PROVIDER(provider),
-      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-  g_object_unref(provider);
+  g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE,
+               NULL);
   App a = {0};
   a.opening = strict;
   guint sigterm = 0, sigint = 0;

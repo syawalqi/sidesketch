@@ -26,6 +26,7 @@ void ui_theme_init(App *a, const char *theme_name);
 void ui_theme_apply(App *a);
 void ui_theme_free(App *a);
 const char *ui_theme_name(App *a);
+gboolean ui_theme_is_light(App *a);
 void ui_theme_set(App *a, const char *theme_name);
 
 /* Start / Home preference scaffold (full Home view in CP5). */

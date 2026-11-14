@@ -403,8 +403,14 @@ void prototype_resize(App *a) {
 gboolean prototype_draw(App *a, cairo_t *cr) {
   if (!a->playing)
     return FALSE;
+  gboolean light = ui_theme_is_light(a);
+  if (a->scene)
+    scene_cache_set_light(a->scene, light);
   Shape *s = doc_find(a->doc, a->prototype->active);
-  cairo_set_source_rgb(cr, .065, .08, .10);
+  if (light)
+    cairo_set_source_rgb(cr, .84, .85, .82);
+  else
+    cairo_set_source_rgb(cr, .085, .092, .096);
   cairo_paint(cr);
   cairo_save(cr);
   cairo_rectangle(cr, 24, 56, MAX(1, a->width - 48), MAX(1, a->height - 80));
@@ -437,7 +443,10 @@ void prototype_overlay(App *a, cairo_t *cr) {
   link_handle(a, s, &x, &y);
   Prototype *p = a->prototype;
   Shape *target = *s->target ? doc_find(a->doc, s->target) : NULL;
-  cairo_set_source_rgb(cr, .52, .7, 1);
+  if (ui_theme_is_light(a))
+    cairo_set_source_rgb(cr, .32, .42, .47);
+  else
+    cairo_set_source_rgb(cr, .62, .69, .73);
   cairo_set_line_width(cr, 2);
   if (p->link_source || target) {
     double tx = p->link_source ? p->link_x : target->x * a->zoom + a->pan_x,

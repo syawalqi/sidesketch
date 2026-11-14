@@ -294,6 +294,7 @@ void render_layout_cache_begin(void);
 void render_layout_cache_end(void);
 SceneCache *scene_cache_new(void);
 void scene_cache_set_interactive(SceneCache *cache, gboolean enabled);
+void scene_cache_set_light(SceneCache *cache, gboolean light);
 void scene_cache_draw_shape(SceneCache *cache, cairo_t *cr, Doc *doc, Shape *s);
 void scene_cache_free(SceneCache *cache);
 void scene_cache_draw(SceneCache *cache, cairo_t *cr, Doc *doc,
@@ -315,6 +316,9 @@ gsize scene_cache_drag_bytes(SceneCache *cache);
 gboolean scene_cache_drag(SceneCache *cache, cairo_t *world_cr, Doc *view,
                           GPtrArray *shapes, double zoom, double dx, double dy);
 cairo_pattern_t *grid_pattern_new(double zoom, double scale, double *period);
+cairo_pattern_t *grid_pattern_new_tinted(double zoom, double scale,
+                                         double *period, double r, double g,
+                                         double b, double a);
 void grid_pattern_paint(cairo_t *cr, cairo_pattern_t *pattern, double period,
                         int w, int h, double px, double py);
 void scene_cache_grid(SceneCache *cache, cairo_t *cr, int w, int h, double zoom,

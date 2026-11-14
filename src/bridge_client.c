@@ -1116,7 +1116,7 @@ static JsonNode *open_canvas_remote(JsonObject *args, GError **error) {
           g_usleep(50000);
         } while (g_get_monotonic_time() < deadline);
       }
-      if (!out)
+      if (!out && (!error || !*error))
         fail(error, "%s",
              jbool(o, "ready", FALSE)
                  ? "STARTUP_FAILED: Opened canvas is unavailable; list "

@@ -319,7 +319,10 @@ void frame_ui_draw(App *a, cairo_t *cr) {
                                  *s->label ? s->label : "Screen");
     pango_layout_set_text(layout, name, -1);
     g_free(name);
-    cairo_set_source_rgb(cr, .72, .8, .9);
+    if (ui_theme_is_light(a))
+      cairo_set_source_rgb(cr, 0.32, 0.39, 0.38);
+    else
+      cairo_set_source_rgb(cr, 0.69, 0.71, 0.70);
     cairo_move_to(cr, s->x * a->zoom + a->pan_x,
                   s->y * a->zoom + a->pan_y - 22);
     pango_cairo_show_layout(cr, layout);

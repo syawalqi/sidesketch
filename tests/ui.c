@@ -1899,6 +1899,142 @@ static void cp3_properties_inspector(App *a) {
   pump_gtk();
   g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
 }
+static void cp4_themes(App *a) {
+  g_assert_cmpstr(ui_theme_name(a), ==, "dark");
+  g_assert_false(ui_theme_is_light(a));
+  gboolean prefer_dark = FALSE;
+  g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
+               &prefer_dark, NULL);
+  g_assert_true(prefer_dark);
+
+  GError *err = NULL;
+  JsonNode *n = agent(
+      a,
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"cp4-fr\",\"type\":\"frame\","
+      "\"x\":40,\"y\":40,\"w\":320,\"h\":220,\"label\":\"Login Screen\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"cp4-auto\",\"type\":\"text"
+      "\",\"x\":70,\"y\":80,\"w\":180,\"h\":60,\"fill\":\"none\",\"stroke\":"
+      "\"#83baff\",\"text_color\":\"auto\",\"font_size\":18,\"label\":\"Auto\","
+      "\"screen\":\"cp4-fr\"}}]",
+      &err);
+  g_assert_no_error(err);
+  g_assert_nonnull(n);
+  json_node_free(n);
+  g_assert_true(app_save(a));
+  app_fit(a);
+  pump_gtk();
+
+  guint64 rev_before = a->doc->rev;
+  gboolean dirty_before = a->doc->dirty;
+  char *stroke_before = g_strdup(a->stroke);
+  char *fill_before = g_strdup(a->fill);
+
+  char *exp_before =
+      g_build_filename(g_get_user_data_dir(), "cp4-export-before.png", NULL);
+  char *exp_after =
+      g_build_filename(g_get_user_data_dir(), "cp4-export-after.png", NULL);
+  ExportOptions exp_opts = {
+      .theme = "dark", .scale = 1, .background = "canvas"};
+  g_assert_true(export_image_options(a->doc, exp_before, &exp_opts, NULL));
+
+  /* Open Application menu and switch Appearance -> Light. */
+  GtkWidget *menu_btn = ui_shell_app_menu_button(a);
+  g_assert_nonnull(menu_btn);
+  GtkPopover *pop = gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu_btn));
+  g_assert_nonnull(pop);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu_btn), TRUE);
+  pump_gtk();
+  GtkWidget *light_btn = find_accessible(GTK_WIDGET(pop), "Light theme");
+  g_assert_nonnull(light_btn);
+  gtk_button_clicked(GTK_BUTTON(light_btn));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu_btn), FALSE);
+  pump_gtk();
+
+  g_assert_cmpstr(ui_theme_name(a), ==, "light");
+  g_assert_true(ui_theme_is_light(a));
+  g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
+               &prefer_dark, NULL);
+  g_assert_false(prefer_dark);
+  g_assert_cmpuint(a->doc->rev, ==, rev_before);
+  g_assert_true(a->doc->dirty == dirty_before);
+  g_assert_cmpstr(a->stroke, ==, stroke_before);
+  g_assert_cmpstr(a->fill, ==, fill_before);
+
+  /* Verify settings.json persisted ui_theme = "light". */
+  char *sdata = NULL;
+  g_assert_true(g_file_get_contents(a->settings_path, &sdata, NULL, NULL));
+  JsonNode *sn = json_parse(sdata, NULL);
+  g_assert_nonnull(sn);
+  g_assert_cmpstr(jstr(json_node_get_object(sn), "ui_theme", ""), ==, "light");
+  json_node_free(sn);
+  g_free(sdata);
+
+  /* Open Properties, Play, and narrow viewport cleanly in Light mode. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "cp4-auto");
+  ui_shell_set_properties(a, TRUE, TRUE);
+  app_refresh(a);
+  pump_gtk();
+  cairo_surface_t *shot = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                     a->width, a->height);
+  cairo_t *cr = cairo_create(shot);
+  gtk_widget_draw(a->area, cr);
+  cairo_destroy(cr);
+  cairo_surface_destroy(shot);
+
+  g_assert_true(prototype_play(a));
+  pump_gtk();
+  g_assert_true(a->playing);
+  cairo_surface_t *pshot = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+                                                      a->width, a->height);
+  cairo_t *pcr = cairo_create(pshot);
+  gtk_widget_draw(a->area, pcr);
+  cairo_destroy(pcr);
+  cairo_surface_destroy(pshot);
+  prototype_exit(a);
+  pump_gtk();
+  g_assert_false(a->playing);
+
+  gtk_window_resize(GTK_WINDOW(a->window), 680, 760);
+  pump_gtk();
+  g_assert_true(ui_shell_properties_visible(a));
+  ui_shell_set_properties(a, FALSE, TRUE);
+  gtk_window_resize(GTK_WINDOW(a->window), 1280, 800);
+  pump_gtk();
+
+  /* Switch back to Dark and confirm export output & document invariance. */
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu_btn), TRUE);
+  pump_gtk();
+  GtkWidget *dark_btn = find_accessible(GTK_WIDGET(pop), "Dark theme");
+  g_assert_nonnull(dark_btn);
+  gtk_button_clicked(GTK_BUTTON(dark_btn));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(menu_btn), FALSE);
+  pump_gtk();
+
+  g_assert_cmpstr(ui_theme_name(a), ==, "dark");
+  g_assert_false(ui_theme_is_light(a));
+  g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
+               &prefer_dark, NULL);
+  g_assert_true(prefer_dark);
+  g_assert_cmpuint(a->doc->rev, ==, rev_before);
+  g_assert_true(a->doc->dirty == dirty_before);
+
+  g_assert_true(export_image_options(a->doc, exp_after, &exp_opts, NULL));
+  gchar *b1 = NULL, *b2 = NULL;
+  gsize l1 = 0, l2 = 0;
+  g_assert_true(g_file_get_contents(exp_before, &b1, &l1, NULL));
+  g_assert_true(g_file_get_contents(exp_after, &b2, &l2, NULL));
+  g_assert_cmpuint(l1, ==, l2);
+  g_assert_cmpmem(b1, l1, b2, l2);
+  g_free(b1);
+  g_free(b2);
+  g_free(exp_before);
+  g_free(exp_after);
+  g_free(stroke_before);
+  g_free(fill_before);
+  g_hash_table_remove_all(a->selection);
+  g_print("CP4 theme switching, persistence, and export invariance passed.\n");
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   /* Sanitized startup may reach the timer before the first canvas draw. */
@@ -2193,6 +2329,7 @@ static gboolean run_scenario(gpointer unused) {
     g_free(ellipse_id);
     cp2_objects_screens(a);
     cp3_properties_inspector(a);
+    cp4_themes(a);
     GtkWidget *close = find_accessible(a->title_label, "Close");
     g_assert_nonnull(close);
     gtk_button_clicked(GTK_BUTTON(close));
