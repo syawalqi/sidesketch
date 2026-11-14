@@ -5,7 +5,8 @@
 static gboolean settle_view(gpointer data) {
   App *a = data;
   a->view_timer = 0;
-  gtk_widget_queue_draw(a->area);
+  if (a->area)
+    gtk_widget_queue_draw(a->area);
   return G_SOURCE_REMOVE;
 }
 void app_navigation_changed(App *a) {
@@ -53,7 +54,7 @@ static gboolean refine_frame(GtkWidget *widget, GdkFrameClock *clock,
   return G_SOURCE_REMOVE;
 }
 void app_navigation_schedule(App *a) {
-  if (!a->raster_timer && gtk_widget_get_mapped(a->area) &&
+  if (!a->raster_timer && a->area && gtk_widget_get_mapped(a->area) &&
       scene_cache_pending(a->scene))
     a->raster_timer =
         gtk_widget_add_tick_callback(a->area, refine_frame, a, NULL);
@@ -63,8 +64,10 @@ void app_navigation_stop(App *a) {
     g_source_remove(a->view_timer);
     a->view_timer = 0;
   }
-  if (a->raster_timer) {
+  if (a->raster_timer && a->area) {
     gtk_widget_remove_tick_callback(a->area, a->raster_timer);
+    a->raster_timer = 0;
+  } else {
     a->raster_timer = 0;
   }
 }
@@ -76,6 +79,8 @@ static void navigation_map(GtkWidget *widget, gpointer data) {
 }
 void app_navigation_init(App *a) {
   a->navigation.last_frame = -1;
+  if (!a->area)
+    return;
   g_signal_connect(a->area, "unmap", G_CALLBACK(navigation_unmap), a);
   g_signal_connect(a->area, "map", G_CALLBACK(navigation_map), a);
 }
@@ -100,7 +105,8 @@ void app_navigation_zoom_at(App *a, double zoom, double x, double y) {
   a->pan_y = y - wy * zoom;
   app_navigation_changed(a);
   app_navigation_refresh(a);
-  gtk_widget_queue_draw(a->area);
+  if (a->area)
+    gtk_widget_queue_draw(a->area);
 }
 void app_navigation_finish_pan(App *a) {
   if (!a->panning)
@@ -108,7 +114,8 @@ void app_navigation_finish_pan(App *a) {
   a->panning = FALSE;
   /* Release is not movement: keep the original settle deadline and avoid
    * replacing an already sharp stationary viewport with a coarse one. */
-  gtk_widget_queue_draw(a->area);
+  if (a->area)
+    gtk_widget_queue_draw(a->area);
 }
 void app_fit(App *a) {
   if (a->playing)

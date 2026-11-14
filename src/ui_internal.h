@@ -156,4 +156,36 @@ GtkWidget *ui_shell_overflow_button(App *a);
 GtkWidget *ui_shell_more_button(App *a);
 GtkWidget *ui_shell_save_badge(App *a);
 
+typedef struct {
+  double x;
+  double y;
+  unsigned int button;
+  unsigned int state;
+  int n_press;
+} UiPointerEvent;
+
+typedef struct {
+  double dx;
+  double dy;
+  unsigned int state;
+  gboolean is_surface;
+} UiScrollEvent;
+
+typedef struct {
+  unsigned int keyval;
+  unsigned int keycode;
+  unsigned int state;
+  gboolean is_release;
+} UiKeyEvent;
+
+gboolean ui_input_pointer_press(App *a, const UiPointerEvent *ev);
+void ui_input_pointer_motion(App *a, const UiPointerEvent *ev);
+void ui_input_pointer_release(App *a, const UiPointerEvent *ev);
+gboolean ui_input_scroll(App *a, const UiScrollEvent *ev);
+void ui_input_pinch_begin(App *a);
+void ui_input_pinch_scale(App *a, double scale);
+gboolean ui_input_key_press(App *a, const UiKeyEvent *ev);
+gboolean ui_input_key_release(App *a, const UiKeyEvent *ev);
+void ui_input_focus_leave(App *a);
+
 #endif

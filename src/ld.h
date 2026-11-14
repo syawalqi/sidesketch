@@ -128,8 +128,8 @@ typedef struct {
   GPtrArray *drag_shapes;
   Shape *preview;
   char *tool, *stroke, *fill, *last_actor, *settings_path;
-  double line_width, zoom, pan_x, pan_y, start_x, start_y, mouse_x, mouse_y,
-      drag_pan_x, drag_pan_y;
+  double line_width, zoom, pinch_zoom, pan_x, pan_y, start_x, start_y, mouse_x,
+      mouse_y, drag_pan_x, drag_pan_y;
   gboolean dashed, grid, snap, dragging, panning, space, gesture_select;
   gboolean save_failed, syncing, toolbar_hidden, opening;
   int drag_kind, resize_handle;
