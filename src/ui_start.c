@@ -443,13 +443,29 @@ static void on_row_remove_clicked(GtkButton *b, gpointer data) {
     ui_start_remove_recent(a, path);
 }
 
+static void on_missing_alert_done(App *a, int choice, gpointer user_data) {
+  const char *path = user_data;
+  if (choice == 1 && path && *path)
+    ui_start_remove_recent(a, path);
+}
+
 static void activate_entry_path(App *a, const char *path, gboolean missing) {
   if (!a || !a->start || !path || !*path)
     return;
   UiStart *st = a->start;
   if (missing || !g_file_test(path, G_FILE_TEST_EXISTS)) {
-    /* Full async missing-file alert lands with UIOpContext in G3. */
-    ui_start_remove_recent(a, path);
+    if (!a->window) {
+      ui_start_remove_recent(a, path);
+      return;
+    }
+    char *msg = g_strdup_printf(
+        "This drawing file is missing or unavailable:\n%s\n\nRemove it from "
+        "your recent drawings list?",
+        path);
+    const char *buttons[] = {"Keep", "Remove from list", NULL};
+    ui_async_alert(a, 0, msg, NULL, buttons, 0, 1, on_missing_alert_done,
+                   g_strdup(path), g_free);
+    g_free(msg);
     return;
   }
   if (a->doc && a->doc->path) {
@@ -820,10 +836,44 @@ static void on_new_clicked(GtkButton *b, gpointer data) {
     ui_start_show_editor(a, TRUE);
 }
 
+static void on_start_file_chosen(App *a, const char *path, gpointer user_data) {
+  (void)user_data;
+  if (!a || !a->start || !path || !*path)
+    return;
+  Doc *before = a->doc;
+  if (a->start->hooks.open_path)
+    a->start->hooks.open_path(a, path);
+  if (a->doc != before) {
+    if (a->doc && a->doc->path && !a->save_failed) {
+      ui_start_unremove_recent(a, a->doc->path);
+      ui_start_record_recent(a, a->doc->path);
+      if (a->start->hooks.save_settings)
+        a->start->hooks.save_settings(a);
+    }
+    ui_start_show_editor(a, TRUE);
+  }
+}
+
+static char *start_default_folder(void) {
+  const char *docs = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+  if (docs && *docs) {
+    char *docs_ss = g_build_filename(docs, "SideSketch", NULL);
+    if (g_file_test(docs_ss, G_FILE_TEST_IS_DIR))
+      return docs_ss;
+    g_free(docs_ss);
+  }
+  return NULL;
+}
+
 static void on_open_clicked(GtkButton *b, gpointer data) {
   (void)b;
-  (void)data;
-  /* Async GtkFileDialog open lands in G3. */
+  App *a = data;
+  if (!a || !a->start)
+    return;
+  char *folder = start_default_folder();
+  ui_async_file_open(a, 0, "Open drawing", "Open", folder, TRUE,
+                     on_start_file_chosen, NULL, NULL);
+  g_free(folder);
 }
 
 static void on_template_choice(GtkButton *b, gpointer data) {
@@ -840,10 +890,28 @@ static void on_template_choice(GtkButton *b, gpointer data) {
     ui_start_show_editor(a, TRUE);
 }
 
+static void on_recover_prompt_done(App *a, int choice, gpointer user_data) {
+  (void)user_data;
+  if (choice != 1 || !a || !a->start)
+    return;
+  char *folder = start_default_folder();
+  ui_async_file_open(a, 0, "Choose drawing to recover", "Check", folder, TRUE,
+                     on_start_file_chosen, NULL, NULL);
+  g_free(folder);
+}
+
 static void on_recover_clicked(GtkButton *b, gpointer data) {
   (void)b;
-  (void)data;
-  /* Async GtkFileDialog recovery lands in G3. */
+  App *a = data;
+  if (!a || !a->start)
+    return;
+  const char *buttons[] = {"Cancel", "Choose drawing…", NULL};
+  ui_async_alert(
+      a, 0,
+      "Select the original .ldv.json drawing file that failed to load.\n"
+      "SideSketch will check its validated .bak backup and ask before "
+      "restoring.",
+      NULL, buttons, 0, 1, on_recover_prompt_done, NULL, NULL);
 }
 
 static void on_search_changed(GtkSearchEntry *entry, gpointer data) {
@@ -921,8 +989,7 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
   gtk_accessible_update_property(GTK_ACCESSIBLE(open_btn),
                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "Open file", -1);
   gtk_widget_add_css_class(open_btn, "quiet-start-secondary");
-  gtk_widget_set_sensitive(open_btn, FALSE);
-  gtk_widget_set_tooltip_text(open_btn, "Async file dialog lands in G3");
+  gtk_widget_set_tooltip_text(open_btn, "Open a drawing file (Ctrl+O)");
   g_signal_connect(open_btn, "clicked", G_CALLBACK(on_open_clicked), a);
   gtk_box_append(GTK_BOX(action_row), open_btn);
 
@@ -1009,8 +1076,8 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
   GtkWidget *recover_btn = gtk_button_new_with_label("Recover a drawing");
   gtk_widget_set_name(recover_btn, "start-recover-btn");
   gtk_widget_add_css_class(recover_btn, "quiet-start-link");
-  gtk_widget_set_sensitive(recover_btn, FALSE);
-  gtk_widget_set_tooltip_text(recover_btn, "Recovery dialog lands in G3");
+  gtk_widget_set_tooltip_text(recover_btn,
+                              "Recover a drawing from its .bak backup");
   g_signal_connect(recover_btn, "clicked", G_CALLBACK(on_recover_clicked), a);
   gtk_box_append(GTK_BOX(footer), recover_btn);
 

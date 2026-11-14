@@ -1242,14 +1242,413 @@ static void duplicate_selection(App *a) {
   }
 }
 
-static void cancel_pending_clear(App *a) {
+static void on_close_dialog_done(App *a, int choice, gpointer user_data) {
+  (void)user_data;
   if (!a || !a->window)
     return;
-  GCancellable *c = g_object_get_data(G_OBJECT(a->window), "ld-clear-cancel");
-  if (c) {
-    g_cancellable_cancel(c);
-    g_object_set_data(G_OBJECT(a->window), "ld-clear-cancel", NULL);
+  g_object_set_data(G_OBJECT(a->window), "ld-close-prompt", NULL);
+  if (choice != 1)
+    return;
+  save_settings(a);
+  if (a->loop && g_main_loop_is_running(a->loop))
+    g_main_loop_quit(a->loop);
+}
+
+typedef struct {
+  gint refs;
+  gboolean alive;
+  App *app;
+  GPtrArray *ops;
+} UiLifeToken;
+
+typedef struct {
+  UiLifeToken *life;
+  GCancellable *cancel;
+  guint64 doc_generation;
+  GtkWidget *dialog_win;
+  UiAlertCallback alert_cb;
+  UiFileCallback file_cb;
+  gpointer user_data;
+  GDestroyNotify destroy_data;
+} UiOpContext;
+
+static UiLifeToken *ui_life_ref(UiLifeToken *life) {
+  g_atomic_int_inc(&life->refs);
+  return life;
+}
+
+static void ui_life_unref(UiLifeToken *life) {
+  if (!life)
+    return;
+  if (g_atomic_int_dec_and_test(&life->refs)) {
+    g_clear_pointer(&life->ops, g_ptr_array_unref);
+    g_free(life);
   }
+}
+
+static void ui_life_destroy_notify(gpointer data) {
+  UiLifeToken *life = data;
+  if (!life)
+    return;
+  life->alive = FALSE;
+  life->app = NULL;
+  if (life->ops && life->ops->len) {
+    GPtrArray *snap = g_ptr_array_new();
+    for (guint i = 0; i < life->ops->len; i++)
+      g_ptr_array_add(snap, g_ptr_array_index(life->ops, i));
+    for (guint i = 0; i < snap->len; i++) {
+      UiOpContext *op = g_ptr_array_index(snap, i);
+      if (op->cancel)
+        g_cancellable_cancel(op->cancel);
+      if (op->dialog_win) {
+        GtkWidget *dw = op->dialog_win;
+        op->dialog_win = NULL;
+        gtk_window_destroy(GTK_WINDOW(dw));
+      }
+    }
+    g_ptr_array_unref(snap);
+    /* Drain ready cancellation idles (e.g. GtkAlertDialog GTask cleanup)
+     * before destroying the parent GtkWindow so transient child windows are
+     * finished cleanly in order. */
+    UiLifeToken *ref = ui_life_ref(life);
+    for (int i = 0; i < 64 && ref->ops->len > 0; i++) {
+      if (!g_main_context_iteration(NULL, FALSE))
+        break;
+    }
+    ui_life_unref(ref);
+  }
+  ui_life_unref(life);
+}
+
+static UiLifeToken *ui_life_ensure(App *a) {
+  if (!a || !a->window)
+    return NULL;
+  UiLifeToken *life = g_object_get_data(G_OBJECT(a->window), "ld-life");
+  if (!life) {
+    life = g_new0(UiLifeToken, 1);
+    life->refs = 1;
+    life->alive = TRUE;
+    life->app = a;
+    life->ops = g_ptr_array_new();
+    g_object_set_data_full(G_OBJECT(a->window), "ld-life", life,
+                           ui_life_destroy_notify);
+  }
+  return life;
+}
+
+static UiOpContext *ui_op_new(App *a, guint64 doc_generation,
+                              gpointer user_data, GDestroyNotify destroy_data) {
+  UiLifeToken *life = ui_life_ensure(a);
+  if (!life || !life->alive) {
+    if (destroy_data && user_data)
+      destroy_data(user_data);
+    return NULL;
+  }
+  UiOpContext *op = g_new0(UiOpContext, 1);
+  op->life = ui_life_ref(life);
+  op->cancel = g_cancellable_new();
+  op->doc_generation = doc_generation;
+  op->user_data = user_data;
+  op->destroy_data = destroy_data;
+  g_ptr_array_add(life->ops, op);
+  return op;
+}
+
+static void ui_op_free(UiOpContext *op) {
+  if (!op)
+    return;
+  if (op->life && op->life->ops)
+    g_ptr_array_remove_fast(op->life->ops, op);
+  if (op->destroy_data && op->user_data)
+    op->destroy_data(op->user_data);
+  op->user_data = NULL;
+  op->destroy_data = NULL;
+  g_clear_object(&op->cancel);
+  ui_life_unref(op->life);
+  g_free(op);
+}
+
+static gboolean ui_op_valid(const UiOpContext *op) {
+  if (!op || !op->life || !op->life->alive || !op->life->app)
+    return FALSE;
+  if (op->cancel && g_cancellable_is_cancelled(op->cancel))
+    return FALSE;
+  App *a = op->life->app;
+  if (op->doc_generation != 0 &&
+      (!a->doc || a->doc->generation != op->doc_generation))
+    return FALSE;
+  return TRUE;
+}
+
+static void ui_ops_cancel_doc(App *a) {
+  if (!a || !a->window)
+    return;
+  UiLifeToken *life = g_object_get_data(G_OBJECT(a->window), "ld-life");
+  if (!life || !life->ops || !life->ops->len)
+    return;
+  GPtrArray *snap = g_ptr_array_new();
+  for (guint i = 0; i < life->ops->len; i++) {
+    UiOpContext *op = g_ptr_array_index(life->ops, i);
+    if (op->doc_generation != 0)
+      g_ptr_array_add(snap, op);
+  }
+  for (guint i = 0; i < snap->len; i++) {
+    UiOpContext *op = g_ptr_array_index(snap, i);
+    if (op->cancel)
+      g_cancellable_cancel(op->cancel);
+    if (op->dialog_win) {
+      GtkWidget *dw = op->dialog_win;
+      op->dialog_win = NULL;
+      gtk_window_destroy(GTK_WINDOW(dw));
+    }
+  }
+  g_ptr_array_unref(snap);
+}
+
+void ui_ops_cancel_all(App *a) {
+  if (!a || !a->window)
+    return;
+  UiLifeToken *life = g_object_get_data(G_OBJECT(a->window), "ld-life");
+  if (!life)
+    return;
+  life->alive = FALSE;
+  life->app = NULL;
+  if (life->ops && life->ops->len) {
+    GPtrArray *snap = g_ptr_array_new();
+    for (guint i = 0; i < life->ops->len; i++)
+      g_ptr_array_add(snap, g_ptr_array_index(life->ops, i));
+    for (guint i = 0; i < snap->len; i++) {
+      UiOpContext *op = g_ptr_array_index(snap, i);
+      if (op->cancel)
+        g_cancellable_cancel(op->cancel);
+      if (op->dialog_win) {
+        GtkWidget *dw = op->dialog_win;
+        op->dialog_win = NULL;
+        gtk_window_destroy(GTK_WINDOW(dw));
+      }
+    }
+    g_ptr_array_unref(snap);
+    /* Drain ready cancellation idles (e.g. GtkAlertDialog GTask cleanup)
+     * before destroying the parent GtkWindow so transient child windows are
+     * finished cleanly in order. */
+    UiLifeToken *ref = ui_life_ref(life);
+    for (int i = 0; i < 64 && ref->ops->len > 0; i++) {
+      if (!g_main_context_iteration(NULL, FALSE))
+        break;
+    }
+    ui_life_unref(ref);
+  }
+}
+
+static void on_ui_alert_done(GObject *src, GAsyncResult *res, gpointer data) {
+  UiOpContext *op = data;
+  GError *err = NULL;
+  int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(src), res, &err);
+  if (ui_op_valid(op) && !err && op->alert_cb) {
+    App *a = op->life->app;
+    op->alert_cb(a, choice, op->user_data);
+  }
+  g_clear_error(&err);
+  ui_op_free(op);
+}
+
+void ui_async_alert(App *a, guint64 doc_generation, const char *message,
+                    const char *detail, const char *const *buttons,
+                    int cancel_button, int default_button,
+                    UiAlertCallback cb, gpointer user_data,
+                    GDestroyNotify destroy_data) {
+  UiOpContext *op = ui_op_new(a, doc_generation, user_data, destroy_data);
+  if (!op)
+    return;
+  op->alert_cb = cb;
+  GtkAlertDialog *dlg = gtk_alert_dialog_new("%s", message ? message : "");
+  if (detail && *detail)
+    gtk_alert_dialog_set_detail(dlg, detail);
+  if (buttons)
+    gtk_alert_dialog_set_buttons(dlg, buttons);
+  gtk_alert_dialog_set_cancel_button(dlg, cancel_button);
+  gtk_alert_dialog_set_default_button(dlg, default_button);
+  gtk_alert_dialog_set_modal(dlg, TRUE);
+  gtk_alert_dialog_choose(dlg, GTK_WINDOW(a->window), op->cancel,
+                          on_ui_alert_done, op);
+  g_object_unref(dlg);
+}
+
+static GListModel *build_ldv_filters(void) {
+  GListStore *store = g_list_store_new(GTK_TYPE_FILE_FILTER);
+  GtkFileFilter *ldv = gtk_file_filter_new();
+  gtk_file_filter_set_name(ldv, "SideSketch drawings (*.ldv.json)");
+  gtk_file_filter_add_pattern(ldv, "*.ldv.json");
+  g_list_store_append(store, ldv);
+  g_object_unref(ldv);
+
+  GtkFileFilter *all = gtk_file_filter_new();
+  gtk_file_filter_set_name(all, "All files");
+  gtk_file_filter_add_pattern(all, "*");
+  g_list_store_append(store, all);
+  g_object_unref(all);
+  return G_LIST_MODEL(store);
+}
+
+static void on_ui_file_open_done(GObject *src, GAsyncResult *res, gpointer data) {
+  UiOpContext *op = data;
+  GError *err = NULL;
+  GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, &err);
+  if (ui_op_valid(op)) {
+    App *a = op->life->app;
+    if (file) {
+      char *path = g_file_get_path(file);
+      if (path) {
+        if (op->file_cb)
+          op->file_cb(a, path, op->user_data);
+        g_free(path);
+      } else {
+        report_status_error(a, "Only local filesystem paths are supported.");
+      }
+    } else if (err && !g_error_matches(err, GTK_DIALOG_ERROR,
+                                       GTK_DIALOG_ERROR_DISMISSED) &&
+               !g_error_matches(err, GTK_DIALOG_ERROR,
+                                GTK_DIALOG_ERROR_CANCELLED) &&
+               !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+      report_error(a, g_steal_pointer(&err));
+    }
+  }
+  g_clear_object(&file);
+  g_clear_error(&err);
+  ui_op_free(op);
+}
+
+void ui_async_file_open(App *a, guint64 doc_generation, const char *title,
+                        const char *accept_label, const char *initial_folder,
+                        gboolean ldv_filter, UiFileCallback cb,
+                        gpointer user_data, GDestroyNotify destroy_data) {
+  UiOpContext *op = ui_op_new(a, doc_generation, user_data, destroy_data);
+  if (!op)
+    return;
+  op->file_cb = cb;
+  GtkFileDialog *dlg = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dlg, title ? title : "Open");
+  gtk_file_dialog_set_modal(dlg, TRUE);
+  if (accept_label)
+    gtk_file_dialog_set_accept_label(dlg, accept_label);
+  if (initial_folder && *initial_folder &&
+      g_file_test(initial_folder, G_FILE_TEST_IS_DIR)) {
+    GFile *gf = g_file_new_for_path(initial_folder);
+    gtk_file_dialog_set_initial_folder(dlg, gf);
+    g_object_unref(gf);
+  }
+  if (ldv_filter) {
+    GListModel *filters = build_ldv_filters();
+    gtk_file_dialog_set_filters(dlg, filters);
+    GtkFileFilter *def = g_list_model_get_item(filters, 0);
+    if (def) {
+      gtk_file_dialog_set_default_filter(dlg, def);
+      g_object_unref(def);
+    }
+    g_object_unref(filters);
+  }
+  gtk_file_dialog_open(dlg, GTK_WINDOW(a->window), op->cancel,
+                       on_ui_file_open_done, op);
+  g_object_unref(dlg);
+}
+
+static void on_ui_file_save_done(GObject *src, GAsyncResult *res, gpointer data) {
+  UiOpContext *op = data;
+  GError *err = NULL;
+  GFile *file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, &err);
+  if (ui_op_valid(op)) {
+    App *a = op->life->app;
+    if (file) {
+      char *path = g_file_get_path(file);
+      if (path) {
+        if (op->file_cb)
+          op->file_cb(a, path, op->user_data);
+        g_free(path);
+      } else {
+        report_status_error(a, "Only local filesystem paths are supported.");
+      }
+    } else if (err && !g_error_matches(err, GTK_DIALOG_ERROR,
+                                       GTK_DIALOG_ERROR_DISMISSED) &&
+               !g_error_matches(err, GTK_DIALOG_ERROR,
+                                GTK_DIALOG_ERROR_CANCELLED) &&
+               !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+      report_error(a, g_steal_pointer(&err));
+    }
+  }
+  g_clear_object(&file);
+  g_clear_error(&err);
+  ui_op_free(op);
+}
+
+void ui_async_file_save(App *a, guint64 doc_generation, const char *title,
+                        const char *initial_folder, const char *initial_name,
+                        gboolean ldv_filter, UiFileCallback cb,
+                        gpointer user_data, GDestroyNotify destroy_data) {
+  UiOpContext *op = ui_op_new(a, doc_generation, user_data, destroy_data);
+  if (!op)
+    return;
+  op->file_cb = cb;
+  GtkFileDialog *dlg = gtk_file_dialog_new();
+  gtk_file_dialog_set_title(dlg, title ? title : "Save");
+  gtk_file_dialog_set_modal(dlg, TRUE);
+  if (initial_folder && *initial_folder &&
+      g_file_test(initial_folder, G_FILE_TEST_IS_DIR)) {
+    GFile *gf = g_file_new_for_path(initial_folder);
+    gtk_file_dialog_set_initial_folder(dlg, gf);
+    g_object_unref(gf);
+  }
+  if (initial_name && *initial_name)
+    gtk_file_dialog_set_initial_name(dlg, initial_name);
+  if (ldv_filter) {
+    GListModel *filters = build_ldv_filters();
+    gtk_file_dialog_set_filters(dlg, filters);
+    GtkFileFilter *def = g_list_model_get_item(filters, 0);
+    if (def) {
+      gtk_file_dialog_set_default_filter(dlg, def);
+      g_object_unref(def);
+    }
+    g_object_unref(filters);
+  }
+  gtk_file_dialog_save(dlg, GTK_WINDOW(a->window), op->cancel,
+                       on_ui_file_save_done, op);
+  g_object_unref(dlg);
+}
+
+static gboolean same_doc_path(const char *a_path, const char *b_path) {
+  if (!a_path || !b_path || !*a_path || !*b_path)
+    return FALSE;
+  char *ra = realpath(a_path, NULL);
+  char *rb = realpath(b_path, NULL);
+  char *ca = ra ? ra : g_canonicalize_filename(a_path, NULL);
+  char *cb = rb ? rb : g_canonicalize_filename(b_path, NULL);
+  gboolean eq = !strcmp(ca, cb);
+  g_free(ca);
+  g_free(cb);
+  return eq;
+}
+
+static char *drawing_save_folder(Doc *doc, GError **error) {
+  char *current = doc->path ? g_path_get_dirname(doc->path) : NULL;
+  char *internal =
+      g_build_filename(g_get_user_data_dir(), LD_STORAGE_ID, "drawings", NULL);
+  gboolean managed = !current || !g_strcmp0(current, internal);
+  g_free(internal);
+  if (!managed)
+    return current;
+  g_free(current);
+  const char *documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+  char *fallback =
+      documents ? NULL : g_build_filename(g_get_home_dir(), "Documents", NULL);
+  char *folder =
+      g_build_filename(documents ? documents : fallback, "SideSketch", NULL);
+  g_free(fallback);
+  if (g_mkdir_with_parents(folder, 0700) < 0) {
+    fail(error, "Cannot create SideSketch drawings folder: %s",
+         g_strerror(errno));
+    g_free(folder);
+    return NULL;
+  }
+  return folder;
 }
 
 static char *data_path(void) {
@@ -1265,21 +1664,11 @@ static char *data_path(void) {
   return path;
 }
 
-static gboolean switch_doc(App *a, Doc *next) {
-  if (a->playing) {
-    doc_free(next);
-    return FALSE;
-  }
-  if (!app_save(a)) {
-    doc_free(next);
-    report_status_error(a,
-                        "The current drawing could not be saved before switching.");
-    return FALSE;
-  }
+static void switch_doc_commit(App *a, Doc *next, gboolean recovered_unsaved) {
   ui_inspector_cancel_pending(
       a, "Pending property edit cancelled (document changed)");
   text_edit_cancel(a);
-  cancel_pending_clear(a);
+  ui_ops_cancel_doc(a);
   end_gesture(a);
   app_navigation_stop(a);
   scene_cache_free(a->scene);
@@ -1287,21 +1676,135 @@ static gboolean switch_doc(App *a, Doc *next) {
   doc_free(a->doc);
   a->doc = next;
   next->generation = ++a->next_generation;
+  a->save_failed = recovered_unsaved;
   g_hash_table_remove_all(a->selection);
   bridge_changed(a->bridge, "document_changed", "human");
-  if (a->doc && a->doc->path)
+  if (a->doc && a->doc->path && !recovered_unsaved)
     ui_start_record_recent(a, a->doc->path);
   save_settings(a);
   if (ui_start_is_visible(a))
     ui_start_show_editor(a, TRUE);
   app_fit(a);
+}
+
+typedef struct {
+  Doc *next;
+  gboolean recovered_unsaved;
+  GError *recovered_error;
+} PendingSwitch;
+
+static void pending_switch_free(gpointer data) {
+  PendingSwitch *ps = data;
+  if (!ps)
+    return;
+  if (ps->next)
+    doc_free(ps->next);
+  g_clear_error(&ps->recovered_error);
+  g_free(ps);
+}
+
+static void on_switch_discard_choice(App *a, int choice, gpointer user_data) {
+  PendingSwitch *ps = user_data;
+  if (choice != 1 || !ps || !ps->next)
+    return;
+  Doc *next = ps->next;
+  ps->next = NULL;
+  gboolean rec_unsaved = ps->recovered_unsaved;
+  GError *rec_err = ps->recovered_error;
+  ps->recovered_error = NULL;
+  if (next->path)
+    ui_start_unremove_recent(a, next->path);
+  switch_doc_commit(a, next, rec_unsaved);
+  if (rec_err)
+    report_error(a, rec_err);
+}
+
+static gboolean switch_doc_with_recovery(App *a, Doc *next,
+                                         gboolean recovered_unsaved,
+                                         GError *recovered_error) {
+  if (a->playing) {
+    doc_free(next);
+    g_clear_error(&recovered_error);
+    return FALSE;
+  }
+  if (!app_save(a)) {
+    if (a->window && !g_test_initialized()) {
+      PendingSwitch *ps = g_new0(PendingSwitch, 1);
+      ps->next = next;
+      ps->recovered_unsaved = recovered_unsaved;
+      ps->recovered_error = recovered_error;
+      const char *buttons[] = {"Keep editing", "Discard & switch", NULL};
+      ui_async_alert(
+          a, a->doc ? a->doc->generation : 0,
+          "The current drawing could not be saved.",
+          "Fix its location before switching, or discard unsaved changes?",
+          buttons, 0, 0, on_switch_discard_choice, ps, pending_switch_free);
+      return FALSE;
+    }
+    doc_free(next);
+    g_clear_error(&recovered_error);
+    report_status_error(a,
+                        "The current drawing could not be saved before switching.");
+    return FALSE;
+  }
+  if (next->path)
+    ui_start_unremove_recent(a, next->path);
+  switch_doc_commit(a, next, recovered_unsaved);
+  if (recovered_error)
+    report_error(a, recovered_error);
   return TRUE;
 }
 
+static gboolean switch_doc(App *a, Doc *next) {
+  return switch_doc_with_recovery(a, next, FALSE, NULL);
+}
+
+static void on_open_recover_confirmed(App *a, int choice, gpointer user_data) {
+  const char *path = user_data;
+  if (choice != 1 || !path || !*path)
+    return;
+  GError *e = NULL;
+  gboolean saved = FALSE;
+  Doc *rec = doc_recover(path, &saved, &e);
+  if (rec) {
+    switch_doc_with_recovery(a, rec, !saved, e);
+  } else {
+    report_error(a, e);
+  }
+}
+
 static void open_doc(App *a, const char *path) {
+  if (!a || !path || !*path)
+    return;
+  if (a->doc && same_doc_path(a->doc->path, path)) {
+    ui_start_unremove_recent(a, a->doc->path);
+    ui_start_record_recent(a, a->doc->path);
+    save_settings(a);
+    if (ui_start_is_visible(a))
+      ui_start_show_editor(a, FALSE);
+    return;
+  }
   Doc *d = doc_new("Untitled");
   GError *error = NULL;
   if (!doc_load(d, path, &error)) {
+    char *bak = g_strconcat(path, ".bak", NULL);
+    gboolean locked_err =
+        error && error->message && strstr(error->message, "already open");
+    if (!locked_err && g_file_test(bak, G_FILE_TEST_IS_REGULAR) && a->window &&
+        !g_test_initialized()) {
+      const char *buttons[] = {"Cancel", "Recover", NULL};
+      ui_async_alert(
+          a, 0,
+          "This drawing could not be opened. Recover its previous saved "
+          "version?",
+          error ? error->message : NULL, buttons, 0, 1,
+          on_open_recover_confirmed, g_strdup(path), g_free);
+      g_clear_error(&error);
+      g_free(bak);
+      doc_free(d);
+      return;
+    }
+    g_free(bak);
     doc_free(d);
     report_error(a, error);
     return;
@@ -1386,36 +1889,204 @@ void app_reveal_editor(App *a, gboolean fit_or_explicit) {
   ui_start_show_editor(a, fit_or_explicit);
 }
 
-typedef struct {
-  App *app;
-  GCancellable *cancel;
-  guint64 doc_generation;
-} ClearRequest;
-
-static void on_clear_dialog_done(GObject *src, GAsyncResult *res,
-                                 gpointer data) {
-  ClearRequest *req = data;
-  GError *err = NULL;
-  int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(src), res, &err);
-  if (!g_cancellable_is_cancelled(req->cancel)) {
-    App *a = req->app;
-    if (a->window &&
-        g_object_get_data(G_OBJECT(a->window), "ld-clear-cancel") ==
-            req->cancel)
-      g_object_set_data(G_OBJECT(a->window), "ld-clear-cancel", NULL);
-    if (!err && choice == 1 && a->doc &&
-        a->doc->generation == req->doc_generation && !a->playing &&
-        !a->dragging && !g_hash_table_size(a->locked) &&
-        a->doc->shapes->len) {
-      g_hash_table_remove_all(a->selection);
-      for (guint i = 0; i < a->doc->shapes->len; i++)
-        selection_add(a, ((Shape *)g_ptr_array_index(a->doc->shapes, i))->id);
-      delete_selection(a);
-    }
+static void on_clear_confirmed(App *a, int choice, gpointer user_data) {
+  (void)user_data;
+  if (choice == 1 && a->doc && !a->playing && !a->dragging &&
+      !g_hash_table_size(a->locked) && a->doc->shapes->len) {
+    g_hash_table_remove_all(a->selection);
+    for (guint i = 0; i < a->doc->shapes->len; i++)
+      selection_add(a, ((Shape *)g_ptr_array_index(a->doc->shapes, i))->id);
+    delete_selection(a);
   }
-  g_clear_error(&err);
-  g_object_unref(req->cancel);
-  g_free(req);
+}
+
+static void on_open_file_chosen(App *a, const char *path, gpointer user_data) {
+  (void)user_data;
+  open_doc(a, path);
+}
+
+static void on_recover_action_done(App *a, int choice, gpointer user_data) {
+  (void)user_data;
+  if (choice != 1 || !a->window)
+    return;
+  char *folder = a->doc ? drawing_save_folder(a->doc, NULL) : NULL;
+  ui_async_file_open(a, 0, "Choose drawing to recover", "Check", folder, TRUE,
+                     on_open_file_chosen, NULL, NULL);
+  g_free(folder);
+}
+
+static gboolean save_doc_to_path(App *a, const char *p) {
+  if (!a || !a->doc || !p || !*p)
+    return FALSE;
+  if (a->doc->path && same_doc_path(a->doc->path, p))
+    return app_save(a);
+  /* Finish the old-path writer before save-as releases its document lock.
+   * A failed old-path write must still allow recovery at the new location. */
+  if (a->saving) {
+    if (a->saving->timer)
+      g_source_remove(a->saving->timer);
+    finish_save(a, TRUE);
+  }
+  GError *e = NULL;
+  if (doc_save_as(a->doc, p, &e)) {
+    a->doc->generation = ++a->next_generation;
+    a->save_failed = FALSE;
+    if (a->save_timer) {
+      g_source_remove(a->save_timer);
+      a->save_timer = 0;
+    }
+    bridge_changed(a->bridge, "document_changed", "human");
+    if (a->doc->path) {
+      ui_start_unremove_recent(a, a->doc->path);
+      ui_start_record_recent(a, a->doc->path);
+    }
+    save_settings(a);
+    app_refresh(a);
+    return TRUE;
+  }
+  report_error(a, e);
+  return FALSE;
+}
+
+static void on_save_as_file_chosen(App *a, const char *path,
+                                   gpointer user_data) {
+  (void)user_data;
+  save_doc_to_path(a, path);
+}
+
+static gboolean apply_doc_rename(App *a, const char *raw) {
+  if (!a || !a->doc || !raw)
+    return FALSE;
+  char *trimmed = g_strdup(raw);
+  g_strstrip(trimmed);
+  if (!*trimmed) {
+    g_free(trimmed);
+    return FALSE;
+  }
+  g_free(a->doc->name);
+  a->doc->name = trimmed;
+  a->doc->rev++;
+  a->doc->dirty = TRUE;
+  app_changed(a, "human");
+  return TRUE;
+}
+
+static void on_rename_dialog_destroy(GtkWidget *w, gpointer data) {
+  (void)w;
+  UiOpContext *op = data;
+  if (!op)
+    return;
+  op->dialog_win = NULL;
+  ui_op_free(op);
+}
+
+static void on_rename_cancel(GtkWidget *btn, gpointer data) {
+  (void)btn;
+  UiOpContext *op = data;
+  if (op && op->dialog_win)
+    gtk_window_destroy(GTK_WINDOW(op->dialog_win));
+}
+
+static void on_rename_done(GtkWidget *btn, gpointer data) {
+  (void)btn;
+  UiOpContext *op = data;
+  if (!op)
+    return;
+  GtkWidget *w = op->dialog_win;
+  GtkWidget *entry =
+      w ? g_object_get_data(G_OBJECT(w), "ld-rename-entry") : NULL;
+  App *a = ui_op_valid(op) ? op->life->app : NULL;
+  char *text =
+      entry ? g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry))) : NULL;
+  if (w)
+    gtk_window_destroy(GTK_WINDOW(w));
+  if (a && text)
+    apply_doc_rename(a, text);
+  g_free(text);
+}
+
+static gboolean on_rename_key_pressed(GtkEventControllerKey *ctrl, guint keyval,
+                                      guint keycode, GdkModifierType state,
+                                      gpointer data) {
+  (void)ctrl;
+  (void)keycode;
+  (void)state;
+  if (keyval == GDK_KEY_Escape) {
+    on_rename_cancel(NULL, data);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+static void open_rename_dialog(App *a) {
+  if (!a || !a->window || !a->doc)
+    return;
+  UiOpContext *op = ui_op_new(a, a->doc->generation, NULL, NULL);
+  if (!op)
+    return;
+  GtkWidget *win = gtk_window_new();
+  op->dialog_win = win;
+  gtk_window_set_title(GTK_WINDOW(win), "Drawing name");
+  gtk_window_set_transient_for(GTK_WINDOW(win), GTK_WINDOW(a->window));
+  gtk_window_set_modal(GTK_WINDOW(win), TRUE);
+  gtk_window_set_resizable(GTK_WINDOW(win), FALSE);
+  gtk_window_set_default_size(GTK_WINDOW(win), 320, -1);
+
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+  gtk_widget_set_margin_start(box, 16);
+  gtk_widget_set_margin_end(box, 16);
+  gtk_widget_set_margin_top(box, 16);
+  gtk_widget_set_margin_bottom(box, 16);
+
+  GtkWidget *entry = gtk_entry_new();
+  gtk_entry_set_max_length(GTK_ENTRY(entry), 128);
+  gtk_editable_set_text(GTK_EDITABLE(entry), a->doc->name ? a->doc->name : "");
+  gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(entry),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, "Drawing name",
+                                 -1);
+  box_add(box, entry, FALSE);
+
+  GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign(actions, GTK_ALIGN_END);
+  GtkWidget *cancel_btn = gtk_button_new_with_label("Cancel");
+  GtkWidget *done_btn = gtk_button_new_with_label("Done");
+  gtk_widget_add_css_class(done_btn, "suggested-action");
+  box_add(actions, cancel_btn, FALSE);
+  box_add(actions, done_btn, FALSE);
+  box_add(box, actions, FALSE);
+
+  g_object_set_data(G_OBJECT(win), "ld-rename-entry", entry);
+  g_signal_connect(cancel_btn, "clicked", G_CALLBACK(on_rename_cancel), op);
+  g_signal_connect(done_btn, "clicked", G_CALLBACK(on_rename_done), op);
+  g_signal_connect(entry, "activate", G_CALLBACK(on_rename_done), op);
+  g_signal_connect(win, "destroy", G_CALLBACK(on_rename_dialog_destroy), op);
+
+  GtkEventController *keys = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+  g_signal_connect(keys, "key-pressed", G_CALLBACK(on_rename_key_pressed), op);
+  gtk_widget_add_controller(win, keys);
+
+  gtk_window_set_child(GTK_WINDOW(win), box);
+  gtk_window_set_default_widget(GTK_WINDOW(win), done_btn);
+  gtk_window_present(GTK_WINDOW(win));
+  gtk_widget_grab_focus(entry);
+}
+
+static gboolean focus_is_editable(GtkWidget *focus) {
+  return focus &&
+         (GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus) ||
+          gtk_widget_get_ancestor(focus, GTK_TYPE_EDITABLE) != NULL ||
+          gtk_widget_get_ancestor(focus, GTK_TYPE_TEXT_VIEW) != NULL);
+}
+
+static gboolean commit_focused_inspector_before_save(App *a) {
+  if (!a || !a->window)
+    return TRUE;
+  GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(a->window));
+  if (focus_is_editable(focus) && ui_inspector_owns_widget(a, focus))
+    return ui_inspector_commit_focused(a);
+  return TRUE;
 }
 
 static void action(App *a, const char *name) {
@@ -1476,35 +2147,100 @@ static void action(App *a, const char *name) {
     return;
   }
   if (!strcmp(name, "save")) {
-    if (!app_save(a))
-      report_status_error(a, "The drawing could not be saved.");
+    if (!commit_focused_inspector_before_save(a))
+      return;
+    if (!app_save(a)) {
+      const char *msg = "The drawing could not be saved. Use Save as to "
+                        "choose another location.";
+      report_status_error(a, msg);
+      if (a->window && !g_test_initialized()) {
+        const char *buttons[] = {"OK", NULL};
+        ui_async_alert(a, a->doc ? a->doc->generation : 0,
+                       "Could not save drawing", msg, buttons, 0, 0, NULL,
+                       NULL, NULL);
+      }
+    }
     return;
   }
   if (!strcmp(name, "new")) {
     switch_new_drawing(a, NULL, 0, 0);
     return;
   }
+  if (!strcmp(name, "open")) {
+    if (!a->window)
+      return;
+    char *folder = a->doc ? drawing_save_folder(a->doc, NULL) : NULL;
+    ui_async_file_open(a, 0, "Open drawing", "Open", folder, TRUE,
+                       on_open_file_chosen, NULL, NULL);
+    g_free(folder);
+    return;
+  }
+  if (!strcmp(name, "recover")) {
+    if (!a->window)
+      return;
+    const char *buttons[] = {"Cancel", "Choose drawing…", NULL};
+    ui_async_alert(
+        a, 0,
+        "Select the original .ldv.json drawing file that failed to load.\n"
+        "SideSketch will check its validated .bak backup and ask before "
+        "restoring.",
+        NULL, buttons, 0, 1, on_recover_action_done, NULL, NULL);
+    return;
+  }
+  if (!strcmp(name, "saveas") || !strcmp(name, "duplicate")) {
+    if (!commit_focused_inspector_before_save(a) || !a->window || !a->doc)
+      return;
+    GError *e = NULL;
+    char *folder = drawing_save_folder(a->doc, &e);
+    if (!folder) {
+      report_error(a, e);
+      return;
+    }
+    ui_async_file_save(a, a->doc->generation, "Save editable drawing", folder,
+                       "drawing.ldv.json", TRUE, on_save_as_file_chosen, NULL,
+                       NULL);
+    g_free(folder);
+    return;
+  }
+  if (!strcmp(name, "rename")) {
+    open_rename_dialog(a);
+    return;
+  }
   if (!strcmp(name, "clear")) {
     if (!a->window || !a->doc || !a->doc->shapes->len || a->dragging ||
         g_hash_table_size(a->locked))
       return;
-    cancel_pending_clear(a);
-    GtkAlertDialog *dlg =
-        gtk_alert_dialog_new("Clear this drawing? You can undo this action.");
     const char *buttons[] = {"Cancel", "Clear", NULL};
-    gtk_alert_dialog_set_buttons(dlg, buttons);
-    gtk_alert_dialog_set_cancel_button(dlg, 0);
-    gtk_alert_dialog_set_default_button(dlg, 0);
-    GCancellable *cancel = g_cancellable_new();
-    g_object_set_data_full(G_OBJECT(a->window), "ld-clear-cancel",
-                           g_object_ref(cancel), g_object_unref);
-    ClearRequest *req = g_new0(ClearRequest, 1);
-    req->app = a;
-    req->cancel = cancel;
-    req->doc_generation = a->doc->generation;
-    gtk_alert_dialog_choose(dlg, GTK_WINDOW(a->window), cancel,
-                            on_clear_dialog_done, req);
-    g_object_unref(dlg);
+    ui_async_alert(a, a->doc->generation,
+                   "Clear this drawing? You can undo this action.", NULL,
+                   buttons, 0, 0, on_clear_confirmed, NULL, NULL);
+    return;
+  }
+  if (!strcmp(name, "help")) {
+    if (!a->window)
+      return;
+    const char *buttons[] = {"Close", NULL};
+    ui_async_alert(
+        a, 0, "SideSketch Help",
+        "Tools: V select · R rectangle · C ellipse · A arrow\n"
+        "L line · P pen · T text · E erase (more tools in Shapes / More)\n\n"
+        "Shift: square/circle or constrained line\n"
+        "Double-click a shape, or Enter: edit its label\n"
+        "Drag corner handles: resize\n"
+        "Ctrl+C / X / V: copy / cut / paste\n"
+        "Ctrl+Shift+C: copy SVG for Figma Design (outlined labels)\n"
+        "Ctrl+D: duplicate · Ctrl+G / Shift+G: group / ungroup\n"
+        "Delete: remove · Arrows: nudge · Shift: 10 units\n"
+        "Ctrl+Z / Shift+Z: undo / redo (shared history)\n"
+        "Space+drag / middle drag: pan · wheel: pan\n"
+        "Ctrl+wheel or + / −: zoom · 0: reset · 1: fit\n"
+        "Ctrl+N / O / S / E: new / open / save / export\n"
+        "F2 / Ctrl+F: Objects & Screens · F3: Properties\n"
+        "Ctrl+\\ or Ctrl+Shift+H (Tab): hide / restore interface\n"
+        "Esc: cancel gesture or deselect · Theme & Home in ☰ menu\n\n"
+        "Local agents can connect through the built-in bridge.\n"
+        "Each agent transaction is one shared undo step.",
+        buttons, 0, 0, NULL, NULL, NULL);
     return;
   }
   if (!strcmp(name, "fit")) {
@@ -1672,16 +2408,14 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   for (guint i = 0; i < G_N_ELEMENTS(names); i++) {
     GtkWidget *item = button(a, names[i], acts[i], NULL);
     const char *act = acts[i];
-    if (strcmp(act, "home") && strcmp(act, "new") && strcmp(act, "save") &&
-        strcmp(act, "clear") && strcmp(act, "toggle-interface") &&
-        strcmp(act, "quit")) {
+    if (!strcmp(act, "export") || !strcmp(act, "copy-svg")) {
       gtk_widget_set_sensitive(item, FALSE);
-      gtk_widget_set_tooltip_text(item, "Available in later G3–G4 checkpoints");
+      gtk_widget_set_tooltip_text(item, "Available in later G4–G5 checkpoints");
     }
     box_add(box, item, FALSE);
   }
   GtkWidget *hist = button(a, "Shared history…", "history",
-                           "Available in later G4 checkpoint");
+                           "Available in later G4–G5 checkpoints");
   gtk_widget_set_sensitive(hist, FALSE);
   box_add(box, hist, FALSE);
   box_add(box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
@@ -1735,10 +2469,19 @@ static gboolean on_close_request(GtkWindow *w, gpointer data) {
   App *a = data;
   ui_inspector_cancel_pending(a, NULL);
   text_edit_cancel(a);
-  cancel_pending_clear(a);
   if (a->dragging)
     end_gesture(a);
-  app_save(a);
+  if (!app_save(a) && a->window && !g_test_initialized()) {
+    if (g_object_get_data(G_OBJECT(a->window), "ld-close-prompt"))
+      return TRUE;
+    g_object_set_data(G_OBJECT(a->window), "ld-close-prompt",
+                      GINT_TO_POINTER(1));
+    const char *buttons[] = {"Cancel", "Discard & close", NULL};
+    ui_async_alert(
+        a, 0, "Saving failed. Close anyway and discard unsaved changes?", NULL,
+        buttons, 0, 0, on_close_dialog_done, NULL, NULL);
+    return TRUE;
+  }
   save_settings(a);
   if (a->loop && g_main_loop_is_running(a->loop))
     g_main_loop_quit(a->loop);
@@ -1769,13 +2512,6 @@ static gboolean presence_expired(gpointer data) {
   }
   gtk_widget_queue_draw(a->area);
   return G_SOURCE_REMOVE;
-}
-
-static gboolean focus_is_editable(GtkWidget *focus) {
-  return focus &&
-         (GTK_IS_EDITABLE(focus) || GTK_IS_TEXT_VIEW(focus) ||
-          gtk_widget_get_ancestor(focus, GTK_TYPE_EDITABLE) != NULL ||
-          gtk_widget_get_ancestor(focus, GTK_TYPE_TEXT_VIEW) != NULL);
 }
 
 gboolean ui_input_pointer_press(App *a, const UiPointerEvent *ev) {
@@ -2101,6 +2837,10 @@ gboolean ui_input_key_press(App *a, const UiKeyEvent *ev) {
       action(a, "new");
       return TRUE;
     }
+    if (ctrl && key == GDK_KEY_o) {
+      action(a, "open");
+      return TRUE;
+    }
     if (ctrl && key == GDK_KEY_q) {
       action(a, "quit");
       return TRUE;
@@ -2213,10 +2953,13 @@ gboolean ui_input_key_press(App *a, const UiKeyEvent *ev) {
       action(a, "redo");
       return TRUE;
     case GDK_KEY_s:
-      action(a, "save");
+      action(a, shift ? "saveas" : "save");
       return TRUE;
     case GDK_KEY_n:
       action(a, "new");
+      return TRUE;
+    case GDK_KEY_o:
+      action(a, "open");
       return TRUE;
     case GDK_KEY_a:
       g_hash_table_remove_all(a->selection);
@@ -2238,6 +2981,10 @@ gboolean ui_input_key_press(App *a, const UiKeyEvent *ev) {
       break;
     }
     return FALSE;
+  }
+  if (ev->keyval == GDK_KEY_question && !in_button) {
+    action(a, "help");
+    return TRUE;
   }
   if (ev->keyval == GDK_KEY_Delete || ev->keyval == GDK_KEY_BackSpace) {
     delete_selection(a);
@@ -2596,7 +3343,7 @@ static void load_settings_file(App *a, gboolean *pref_objects,
                                gboolean *pref_properties,
                                gboolean *pref_show_start, char **pref_last_side,
                                char **pref_theme, GPtrArray *pref_recents,
-                               GPtrArray *pref_removed) {
+                               GPtrArray *pref_removed, char **last_path) {
   char *settings = NULL;
   a->renderer_pref = UI_RENDERER_AUTO;
   if (!g_file_get_contents(a->settings_path, &settings, NULL, NULL))
@@ -2644,6 +3391,16 @@ static void load_settings_file(App *a, gboolean *pref_objects,
           if (rm_item && *rm_item)
             g_ptr_array_add(pref_removed, g_strdup(rm_item));
         }
+      }
+    }
+    if (last_path && !*last_path) {
+      const char *lp = jstr(o, "last", "");
+      if (lp && *lp) {
+        char *bak = g_strconcat(lp, ".bak", NULL);
+        if (g_file_test(lp, G_FILE_TEST_EXISTS) ||
+            g_file_test(bak, G_FILE_TEST_IS_REGULAR))
+          *last_path = g_strdup(lp);
+        g_free(bak);
       }
     }
   }
@@ -2717,13 +3474,19 @@ static int app_run_full(int argc, char **argv, const char *path,
   a.settings_path = g_build_filename(g_get_user_config_dir(), LD_STORAGE_ID,
                                      "settings.json", NULL);
   char *initial = path ? g_canonicalize_filename(path, NULL) : NULL;
+  char *last_path = NULL;
   gboolean pref_objects = FALSE, pref_properties = FALSE, pref_show_start = TRUE;
   char *pref_last_side = g_strdup("objects");
   char *pref_theme = g_strdup("dark");
   GPtrArray *pref_recents = g_ptr_array_new_with_free_func(g_free);
   GPtrArray *pref_removed = g_ptr_array_new_with_free_func(g_free);
   load_settings_file(&a, &pref_objects, &pref_properties, &pref_show_start,
-                     &pref_last_side, &pref_theme, pref_recents, pref_removed);
+                     &pref_last_side, &pref_theme, pref_recents, pref_removed,
+                     &last_path);
+  if (!strict && !initial && !new_name)
+    initial = last_path;
+  else
+    g_free(last_path);
   apply_startup_renderer(&a);
 
   if (strict) {
@@ -2768,11 +3531,16 @@ static int app_run_full(int argc, char **argv, const char *path,
                  : doc_new(new_name && *new_name ? new_name : "Untitled");
   a.next_generation = 1;
   a.doc->generation = a.next_generation;
-  if (!strict && initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
-    if (!doc_lock(a.doc, initial, &startup_error) ||
+  char *initial_bak = initial ? g_strconcat(initial, ".bak", NULL) : NULL;
+  if (!strict && initial &&
+      (g_file_test(initial, G_FILE_TEST_EXISTS) ||
+       g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR))) {
+    if (!g_file_test(initial, G_FILE_TEST_EXISTS) ||
+        !doc_lock(a.doc, initial, &startup_error) ||
         !doc_load(a.doc, initial, &startup_error)) {
-      char *bak = g_strconcat(initial, ".bak", NULL);
-      if (g_file_test(bak, G_FILE_TEST_IS_REGULAR)) {
+      gboolean locked_err = startup_error && startup_error->message &&
+                            strstr(startup_error->message, "already open");
+      if (!locked_err && g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR)) {
         GError *e = NULL;
         gboolean saved = FALSE;
         Doc *rec = doc_recover(initial, &saved, &e);
@@ -2787,7 +3555,6 @@ static int app_run_full(int argc, char **argv, const char *path,
         }
         g_clear_error(&e);
       }
-      g_free(bak);
     }
   } else if (!strict && initial) {
     if (doc_lock(a.doc, initial, &startup_error)) {
@@ -2795,6 +3562,7 @@ static int app_run_full(int argc, char **argv, const char *path,
       doc_save(a.doc, &startup_error);
     }
   }
+  g_free(initial_bak);
   if (!a.doc->path) {
     char *p = data_path();
     GError *e = NULL;
@@ -2813,6 +3581,7 @@ static int app_run_full(int argc, char **argv, const char *path,
   a.loop = g_main_loop_new(NULL, FALSE);
   a.window = gtk_window_new();
   g_object_set_data(G_OBJECT(a.window), "ld-app", &a);
+  ui_life_ensure(&a);
   gtk_window_set_default_size(GTK_WINDOW(a.window), 1280, 800);
   gtk_widget_set_size_request(a.window, 640, 480);
   gtk_window_set_title(GTK_WINDOW(a.window), "SideSketch");
@@ -2974,6 +3743,7 @@ finish:
     g_source_remove(sigint);
   if (a.saving)
     app_save(&a);
+  ui_ops_cancel_all(&a);
   if (a.window)
     g_object_set_data(G_OBJECT(a.window), "ld-app", NULL);
   prototype_free(&a);
@@ -2983,7 +3753,6 @@ finish:
   navigator_free(&a);
   ui_inspector_cancel_pending(&a, NULL);
   text_edit_cancel(&a);
-  cancel_pending_clear(&a);
   ui_shell_free(&a);
   ui_start_free(&a);
   ui_theme_free(&a);

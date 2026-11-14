@@ -178,6 +178,24 @@ typedef struct {
   gboolean is_release;
 } UiKeyEvent;
 
+typedef void (*UiAlertCallback)(App *a, int choice, gpointer user_data);
+typedef void (*UiFileCallback)(App *a, const char *path, gpointer user_data);
+
+void ui_async_alert(App *a, guint64 doc_generation, const char *message,
+                    const char *detail, const char *const *buttons,
+                    int cancel_button, int default_button,
+                    UiAlertCallback cb, gpointer user_data,
+                    GDestroyNotify destroy_data);
+void ui_async_file_open(App *a, guint64 doc_generation, const char *title,
+                        const char *accept_label, const char *initial_folder,
+                        gboolean ldv_filter, UiFileCallback cb,
+                        gpointer user_data, GDestroyNotify destroy_data);
+void ui_async_file_save(App *a, guint64 doc_generation, const char *title,
+                        const char *initial_folder, const char *initial_name,
+                        gboolean ldv_filter, UiFileCallback cb,
+                        gpointer user_data, GDestroyNotify destroy_data);
+void ui_ops_cancel_all(App *a);
+
 gboolean ui_input_pointer_press(App *a, const UiPointerEvent *ev);
 void ui_input_pointer_motion(App *a, const UiPointerEvent *ev);
 void ui_input_pointer_release(App *a, const UiPointerEvent *ev);
