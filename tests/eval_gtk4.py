@@ -428,6 +428,30 @@ DEFAULT_VARIANTS = {
         },
         'scope': 'minimal_viewer_gtk4',
     },
+    'gtk4_editor_vulkan': {
+        'binary': '/home/galih/Projects/Tools/sidesketch-gtk4/build/test-navigation-ui',
+        'env': {
+            'GSK_RENDERER': 'vulkan',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
+        },
+        'scope': 'full_editor_gtk4',
+    },
+    'gtk4_editor_gl': {
+        'binary': '/home/galih/Projects/Tools/sidesketch-gtk4/build/test-navigation-ui',
+        'env': {
+            'GSK_RENDERER': 'gl',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
+        },
+        'scope': 'full_editor_gtk4',
+    },
+    'gtk4_editor_cairo': {
+        'binary': '/home/galih/Projects/Tools/sidesketch-gtk4/build/test-navigation-ui',
+        'env': {
+            'GSK_RENDERER': 'cairo',
+            'SIDESKETCH_BENCH_CANONICAL': '1',
+        },
+        'scope': 'full_editor_gtk4',
+    },
 }
 
 

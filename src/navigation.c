@@ -49,8 +49,7 @@ static gboolean refine_frame(GtkWidget *widget, GdkFrameClock *clock,
   if (pending)
     return G_SOURCE_CONTINUE;
   a->raster_timer = 0;
-  if (changed)
-    app_schedule_cleanup(a);
+  app_schedule_cleanup(a);
   return G_SOURCE_REMOVE;
 }
 void app_navigation_schedule(App *a) {

@@ -10,7 +10,8 @@ static guint idle_draws;
 static double cpu_ms(void);
 static void count_draw(GtkDrawingArea *area, cairo_t *c, int w, int h,
                        gpointer data) {
-  idle_draws++;
+  if (idle_start > 0)
+    idle_draws++;
   draw_scene(area, c, w, h, data);
 }
 static gboolean start_idle(gpointer data) {
@@ -20,8 +21,6 @@ static gboolean start_idle(gpointer data) {
   idle_start = g_get_monotonic_time() / 1000.;
   idle_cpu = cpu_ms();
   idle_draws = 0;
-  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a->area), count_draw, a,
-                                 NULL);
   return G_SOURCE_REMOVE;
 }
 static void screenshot(App *a, const char *prefix, const char *suffix) {
@@ -208,6 +207,10 @@ static gboolean run(gpointer unused) {
       return G_SOURCE_CONTINUE;
     measure(a, TRUE);
   } else if (stage == 4) {
+    /* Install the spy draw_func before start_idle so GTK 4's automatic
+     * queue_draw inside gtk_drawing_area_set_draw_func settles beforehand. */
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a->area), count_draw, a,
+                                   NULL);
     g_timeout_add(1500, start_idle, a);
   } else {
     if (!idle_start || now() - idle_start < 10000)

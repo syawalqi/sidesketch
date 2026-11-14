@@ -732,6 +732,7 @@ static JsonNode *handle(Client *c, JsonObject *o, GError **error) {
     } else
       ok = export_image_options(&view, path, &opts, error);
     g_ptr_array_unref(view.shapes);
+    app_schedule_cleanup(a);
     if (!ok)
       return NULL;
     if (preview)
