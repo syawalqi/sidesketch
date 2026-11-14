@@ -1,4 +1,45 @@
-# Validation — 2026-11-14: SideSketch Quiet Workspace UI
+# Validation — 2026-11-15: SideSketch 1.0.0-dev (C23 + GTK 4)
+
+The `1.0.0-dev` modernization ports SideSketch to `-std=c23` and GTK 4 (`gtk4 4.24.1`),
+preserving `.ldv.json` formats, Home/Quiet UI, lazy Properties, virtualized Objects/Screens,
+Prototypes/Play, HTML composing, 17 MCP tools, and offline/bridge exports while adding
+explicit renderer selection (`CLI --renderer=auto|vulkan|opengl|cairo > GSK_RENDERER > settings > default`).
+
+## Toolchain, correctness, and sanitizer verification
+
+- **Clean builds (`-std=c23`):** `gcc (GCC) 16.2.1 20260810` (`0` warnings across `src/`) and
+  `clang version 23.1.3` (`0` warnings across `src/`; `make CC=clang all && make CC=clang test` PASS).
+  Local CI recipe (`.github/workflows/check.yml`) targets pinned Arch Linux container snapshot (`UNRUN` in hosted CI).
+- **Normal & headless suites (`make check-headless`, `make check`):** `build/test` (57/57),
+  `build/test-visual` (9/9), `build/test-io` (7/7), `tests/stress_fixtures.py` (6/6),
+  `build/test-ui`, `tests/integration.py` (27/27), `tests/mcp.py` (13/13), `tests/html.py` (21/21),
+  `tests/saved_open.py` (5/5), `tests/recovery.py` (2/2), `tests/discovery.py` (8/8),
+  `python3 -m unittest tests/test_eval_gtk4.py` (7/7), and `make check-clients` (`Codex`, `Hermes`, `OpenCode` 3/3) PASS.
+- **Sanitizers (`make check-sanitize`, ASan + UBSan + LSan with `GSK_RENDERER=cairo` for GUI subprocesses):** PASS.
+- **Visual & accessibility inspection:** `142/142` focusable controls and full dark/light/narrow/drawer/Play visuals verified.
+
+## Full-editor 54-run alternating cohort & backend results (`tests/eval_gtk4.py`)
+
+Compared in 3 alternating paired cohorts per workload (`fixture-7616`, `fixture-10000`, `drawing UI design`
+at zooms `0.1` and `1.0`, `base_first=2, var_first=1`, `764x736 -> 1536x827 @2x`) against GTK 3 canonical (`5007220` / `gtk3_canonical`):
+
+- **`gtk4_editor_vulkan` (default `--renderer=auto` -> `GskVulkanRenderer`):**
+  - CPU across all 30 stage medians: **`-22.8%` to `-36.1%`** vs `gtk3_canonical` (**PASS**, `<= +5%` gate).
+  - `frame_interval_p95_ms`: `16.66–16.82 ms`; `presentation_interval_p95_ms`: `16.66 ms`; `draw_p95_ms`: `0.13–1.61 ms` (vs GTK 3 `1.92–12.38 ms`).
+  - `settle_ms`: `100.4–457.6 ms` (**PASS**); `idle_draws = 0`; `idle_cpu = 0.072–0.079%`; `max_raster <= 3.26 MiB`.
+  - Conservative process RAM peak: **`142.48–162.22 MB`** (**PASS** `<= 250 MB`); GPU VRAM delta `46.64–51.40 MiB`, GTT `23.54–31.41 MiB`.
+- **`gtk4_editor_cairo` (`--renderer=cairo` -> `GskCairoRenderer` software fallback):**
+  - CPU across all 30 stage medians: **`-24.1%` to `-35.1%`** vs `gtk3_canonical` (**PASS**).
+  - `frame_interval_p95_ms`: `16.67–16.89 ms`; `presentation_interval_p95_ms`: `16.66–16.67 ms`; `settle_ms`: `109.6–421.0 ms` (**PASS**); `idle_draws = 0`.
+  - Conservative process RAM peak: **`119.90–144.46 MB`** (**PASS** `<= 250 MB`).
+- **`gtk4_editor_gl` (explicit `--renderer=opengl` -> `GskGLRenderer`, `12` runs at `z=1.0`):**
+  - CPU `-9.5%` to `-25.9%` vs `gtk3_canonical`, `idle_draws = 0`, `pres_p95 = 16.66 ms`.
+  - **FAIL gates:** conservative RAM peak **`264.00 MB`** (`fixture-10000`) and **`253.24 MB`** (`real-ui-design`) exceed `250 MB` (`82.88–100.12 MiB` GTT), and `half-pan settle_ms` (`555.0 ms` / `512.8 ms`) exceeds `500 ms`. OpenGL remains explicit opt-in only.
+- **Retention & resource checks (post-edit):** `usage_resources.py` (`4.602, 3.856, 3.969 MiB` retained RSS/PSS `<= 5 MiB`), 20-cycle UI retention (`-5.637 MiB` RSS), `dialog_resources.py` (`1.007–1.192 MiB`), `prototype_resources.py` (`122.57 MB`, `0.177%` idle CPU), `preview_resources.py` (`2.81 MiB` delta), `mcp_resources.py` (idle `21.6–22.0 MiB`), `large_scene_ui.py` (`3.805 ms` req p95, `-3.325 MiB` RSS), `fullscreen_ui.py` (`0` idle draws, `0.0148%` idle CPU), `html_resources.py` (`released_2MiB=true`), `resources.py` (`77.59 MiB` idle). Offline 10k PNG `export` `ru_maxrss` measured `80.24 MiB` vs GTK 3 `71.55 MiB` (`+8.69 MiB` GTK 4/Vulkan ELF link floor, still `<< 250 MB`).
+
+---
+
+# Historical Validation — 2026-11-14: SideSketch Quiet Workspace UI
 
 The Quiet Workspace UI update on `0.6.0` introduces the **Your drawings** Home
 screen (`GtkStack` startup and return), collapsible docked **Objects/Screens**

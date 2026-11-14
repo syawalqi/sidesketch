@@ -1,7 +1,16 @@
 # SideSketch
 
-A native Linux drawing app inspired by LazyDraw. C + GTK 3 + Cairo/Pango,
+A native Linux drawing app inspired by LazyDraw. C23 + GTK 4 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version `1.0.0-dev` modernizes the build to `-std=c23` and GTK 4 (`GtkDrawingArea`,
+event controllers, async `GtkAlertDialog`/`GtkFileDialog`, virtualized
+`GtkListView` navigator, and Cairo fallback software rendering), adds `--renderer`
+(`auto|vulkan|opengl|cairo`) CLI / `GSK_RENDERER` / `☰` menu renderer selection
+with active-renderer reporting, and retains all `.ldv.json` formats, Home/Quiet UI,
+screen prototypes, HTML composing, and the 17 MCP tools. Default automatic selection
+(`GskVulkanRenderer`) and software `--renderer=cairo` (`GskCairoRenderer`) stay within
+the 250 MB workload budget; explicit `--renderer=opengl` exceeds 250 MB on heavy
+drawings (see [VALIDATION.md](VALIDATION.md)).
 Version 0.6.0 adds a searchable **Objects** navigator, owned **screen frames**,
 and native **clickable prototypes**. Connect objects to screens in Prototype
 mode, then use Play to follow the flow. Tall screens scroll vertically; Back
@@ -92,29 +101,27 @@ exits. Editing and external camera changes return BUSY during playback; reading,
 saving and static exports remain available. No browser, JavaScript, form logic,
 animation, or interactive website export is included.
 
-Supported build target: Linux with GCC or Clang, GNU make, pkg-config, GTK 3,
-Pango/Cairo, GLib/GIO (including gio-unix), JSON-GLib and libxml2 development
-packages. Tests also need Python 3 and installed fonts. On Ubuntu 24.04, the
-headless CI installs `build-essential pkg-config libgtk-3-dev libjson-glib-dev
-libxml2-dev fonts-dejavu-core`. This is the CI dependency recipe, not a
-promise of support for older library versions or other operating systems.
+Supported build target: Linux with GCC or Clang (`-std=c23`), GNU make,
+pkg-config, GTK 4 (`gtk4`, validated on `4.24.1`), Pango/Cairo, GLib/GIO
+(including `gio-unix`), JSON-GLib and libxml2 development packages. Tests also
+need Python 3 and installed fonts. The pinned CI workflow
+(`.github/workflows/check.yml`) uses Arch Linux (`gcc clang make pkgconf python gtk4 json-glib libxml2 ttf-dejavu`) against `2026/11/14` archives (`gtk4 1:4.24.1-1`, `gcc 16.2.1`, `clang 23.1.5`). Graphics backend precedence is CLI `--renderer=auto|vulkan|opengl|cairo` > `GSK_RENDERER` env > saved setting > GTK default (`vulkan` on GPU systems). On systems without working GPU acceleration, launch with `sidesketch --renderer=cairo`. This is the tested dependency recipe, not a promise of support for older library versions or other operating systems.
 
 ```sh
 make -j2
 make check-headless  # core, file I/O, protocol, discovery and HTML compiler
 make check           # complete normal suite; needs a working desktop display
-make -j2 check-sanitize  # address/undefined/float-cast-overflow checks; display required
+GSK_RENDERER=cairo make -j2 check-sanitize  # address/undefined/float-cast-overflow checks; display required
 make check-clients   # optional: installed Codex/Hermes/OpenCode host adapters
 ```
 
 Desktop suites run sequentially because they share focus. Resource benchmarks
 and experimental 20k-object builds are optional, outside these regression gates.
-`tests/cpu_navigation.py` compares a frozen baseline with the candidate using
-the same navigation harness and explicitly supplied 10k native/native-2 saved
-fixtures. It runs paired, fixed-duration pan/zoom phases and ten-second idle
-samples, preserves source hashes, and fails if CPU, frame, sharpening, memory or
-evidence gates fail. Run it after builds and other desktop tests finish; see
-`--help` for fixture/binary arguments. It does not alter the user's live window.
+`tests/eval_gtk4.py` runs matched alternating cohorts comparing frozen GTK 3
+(`5007220`) against GTK 4 (`gtk4_editor_vulkan`, `gtk4_editor_gl`, `gtk4_editor_cairo`)
+using shared canonical camera checkpoints, separate RAM vs DRM/GTT/VRAM GPU
+counters, and complete-stage vs draw-callback timing. `tests/cpu_navigation.py`
+is preserved alongside it for single-tree baselines. Neither alters the user's live window.
 Default flags enable format warnings, stack protection, fortification, RELRO and
 immediate symbol binding. Standard `CC`, `CPPFLAGS`, `CFLAGS`, `LDFLAGS` and
 `LDLIBS` variables are supported; `HARDENING_CFLAGS`/`HARDENING_LDFLAGS` can be
@@ -361,9 +368,11 @@ whole-process RAM; the raster budget is only one part of total memory use.
 
 ```sh
 make check                      # core, native UI, integration (sequential)
-make check-sanitize             # address/undefined-behavior checks
+make check-headless             # no display required
+GSK_RENDERER=cairo make check-sanitize  # address/undefined/float-cast-overflow checks
 make test                       # document/geometry/storage/export tests
 make test-ui                    # actual native interactions; existing display
+python3 tests/eval_gtk4.py --help # GTK3 vs GTK4 alternating cohort harness
 python3 tests/integration.py     # real sockets, CLI, sessions, watch/reconnect
 python3 tests/html.py            # compiler, source persistence and cancellation
 python3 tests/resources.py       # small baseline: 1000 shapes and a long stroke

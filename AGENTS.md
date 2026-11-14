@@ -1,9 +1,12 @@
 # Working on SideSketch
 
-Native C/GTK 3 project. Build with `make`; run `make test`, `make test-ui`, and
-`python3 tests/integration.py` after relevant changes. UI/integration tests open
-temporary native windows and use isolated data. Keep the app event driven, share
-installed libraries, and measure memory after changes affecting resource use.
+Native C23/GTK 4 project (`-std=c23`, GTK 4 with Vulkan default, `--renderer=cairo`
+software escape, explicit `opengl` opt-in). Build with `make`; run
+`make check-headless`, `make test`, `make test-ui`, and `python3 tests/integration.py`
+after relevant changes (`GSK_RENDERER=cairo` for sanitized GUI runs). UI/integration
+tests open temporary native windows sequentially and use isolated data. Keep the
+app event driven, share installed libraries, and measure memory after changes
+affecting resource use (`tests/eval_gtk4.py`, `tests/usage_resources.py`).
 
 For live drawing, read `BRIDGE.md`. Use `sidesketch bridge list`, then
 `state --session ID` before editing. Use object IDs and expected revisions,

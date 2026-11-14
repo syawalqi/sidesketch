@@ -10,6 +10,8 @@ or implement a new MCP client just to use the canvas.
 The adapter and window must run as the same desktop user with the same
 `XDG_RUNTIME_DIR`. Creating a window also needs the current `WAYLAND_DISPLAY` or
 `DISPLAY`. Check those specific variables; do not dump the full environment.
+If a display session lacks GPU Vulkan acceleration, `sidesketch --renderer=cairo`
+provides a software fallback (`opengl` is opt-in; default `auto` uses Vulkan).
 
 Compare MCP discovery with local CLI discovery. An empty MCP result does not
 prove there is no window: hosts may filter `XDG_RUNTIME_DIR` from the adapter's

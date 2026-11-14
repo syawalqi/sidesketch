@@ -3541,7 +3541,8 @@ static void action(App *a, const char *name) {
         "Ctrl+N / O / S / E: new / open / save / export\n"
         "F2 / Ctrl+F: Objects & Screens · F3: Properties\n"
         "Ctrl+\\ or Ctrl+Shift+H (Tab): hide / restore interface\n"
-        "Esc: cancel gesture or deselect · Theme & Home in ☰ menu\n\n"
+        "Esc: cancel gesture or deselect · Theme, Renderer & Home in ☰ menu\n"
+        "CLI --renderer=auto|vulkan|opengl|cairo picks graphics backend\n\n"
         "Local agents can connect through the built-in bridge.\n"
         "Each agent transaction is one shared undo step.",
         buttons, 0, 0, NULL, NULL, NULL);
