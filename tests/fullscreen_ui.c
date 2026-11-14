@@ -8,9 +8,10 @@ static JsonArray *reports;
 static double idle_start, idle_cpu;
 static guint idle_draws;
 static double cpu_ms(void);
-static gboolean count_draw(GtkWidget *w, cairo_t *c, gpointer data) {
+static void count_draw(GtkDrawingArea *area, cairo_t *c, int w, int h,
+                       gpointer data) {
   idle_draws++;
-  return FALSE;
+  draw_scene(area, c, w, h, data);
 }
 static gboolean start_idle(gpointer data) {
   App *a = data;
@@ -19,22 +20,33 @@ static gboolean start_idle(gpointer data) {
   idle_start = g_get_monotonic_time() / 1000.;
   idle_cpu = cpu_ms();
   idle_draws = 0;
-  g_signal_connect_after(a->area, "draw", G_CALLBACK(count_draw), NULL);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(a->area), count_draw, a,
+                                 NULL);
   return G_SOURCE_REMOVE;
 }
 static void screenshot(App *a, const char *prefix, const char *suffix) {
-  int w = gtk_widget_get_allocated_width(a->window),
-      h = gtk_widget_get_allocated_height(a->window);
-  cairo_surface_t *surface =
-      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-  cairo_t *c = cairo_create(surface);
-  gtk_widget_draw(a->window, c);
-  cairo_destroy(c);
+  int w = gtk_widget_get_width(a->window),
+      h = gtk_widget_get_height(a->window);
+  g_assert_cmpint(w, >, 0);
+  g_assert_cmpint(h, >, 0);
+  GdkPaintable *paintable = gtk_widget_paintable_new(a->window);
+  GtkSnapshot *snap = gtk_snapshot_new();
+  gdk_paintable_snapshot(paintable, snap, w, h);
+  GskRenderNode *node = gtk_snapshot_free_to_node(snap);
+  GskRenderer *renderer = gsk_cairo_renderer_new();
+  g_assert_true(gsk_renderer_realize_for_display(
+      renderer, gtk_widget_get_display(a->window), NULL));
+  graphene_rect_t bounds = GRAPHENE_RECT_INIT(0, 0, (float)w, (float)h);
+  GdkTexture *tex = gsk_renderer_render_texture(renderer, node, &bounds);
   char *path = g_strdup_printf("%s-%s.png", prefix, suffix);
-  g_assert_cmpint(cairo_surface_write_to_png(surface, path), ==,
-                  CAIRO_STATUS_SUCCESS);
+  g_assert_true(gdk_texture_save_to_png(tex, path));
   g_free(path);
-  cairo_surface_destroy(surface);
+  g_object_unref(tex);
+  gsk_renderer_unrealize(renderer);
+  g_object_unref(renderer);
+  if (node)
+    gsk_render_node_unref(node);
+  g_object_unref(paintable);
 }
 static double cpu_ms(void) {
   struct timespec t;
@@ -79,8 +91,8 @@ static void memory(JsonObject *o) {
   g_free(data);
 }
 static void measure(App *a, gboolean full) {
-  int w = gtk_widget_get_allocated_width(a->area),
-      h = gtk_widget_get_allocated_height(a->area),
+  int w = gtk_widget_get_width(a->area),
+      h = gtk_widget_get_height(a->area),
       scale = gtk_widget_get_scale_factor(a->area);
   cairo_surface_t *image =
       cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w * scale, h * scale);
@@ -93,7 +105,7 @@ static void measure(App *a, gboolean full) {
     a->view_timer = 0;
   }
   cairo_t *c = cairo_create(image);
-  draw(a->area, c, a);
+  draw_scene(GTK_DRAWING_AREA(a->area), c, w, h, a);
   cairo_destroy(c);
   while (scene_cache_warm(a->scene, a->doc)) {
   }
@@ -103,7 +115,7 @@ static void measure(App *a, gboolean full) {
     a->pan_x -= 2;
     c = cairo_create(image);
     double t = now();
-    draw(a->area, c, a);
+    draw_scene(GTK_DRAWING_AREA(a->area), c, w, h, a);
     frames[i] = now() - t;
     cairo_destroy(c);
     while (scene_cache_warm(a->scene, a->doc)) {
@@ -134,15 +146,15 @@ static void measure(App *a, gboolean full) {
   a->start_x = pick->x;
   a->start_y = pick->y;
   c = cairo_create(image);
-  draw(a->area, c, a);
+  draw_scene(GTK_DRAWING_AREA(a->area), c, w, h, a);
   cairo_destroy(c);
   for (int i = 0; i < 40; i++) {
-    GdkEventMotion event = {.x = (a->start_x + i * 2) * a->zoom + a->pan_x,
+    UiPointerEvent event = {.x = (a->start_x + i * 2) * a->zoom + a->pan_x,
                             .y = (a->start_y + i) * a->zoom + a->pan_y};
     double t = now();
-    motion(a->area, &event, a);
+    ui_input_pointer_motion(a, &event);
     c = cairo_create(image);
-    draw(a->area, c, a);
+    draw_scene(GTK_DRAWING_AREA(a->area), c, w, h, a);
     cairo_destroy(c);
     drags[i] = now() - t;
   }
@@ -161,7 +173,7 @@ static void measure(App *a, gboolean full) {
     g_assert_true(app_apply(a, json_node_get_array(node), "benchmark", NULL));
     edits[i] = now() - t;
     c = cairo_create(image);
-    draw(a->area, c, a);
+    draw_scene(GTK_DRAWING_AREA(a->area), c, w, h, a);
     cairo_destroy(c);
     json_node_free(node);
     g_free(data);
@@ -192,8 +204,7 @@ static gboolean run(gpointer unused) {
     measure(a, FALSE);
     gtk_window_fullscreen(GTK_WINDOW(a->window));
   } else if (stage <= 3) {
-    if (!(gdk_window_get_state(gtk_widget_get_window(a->window)) &
-          GDK_WINDOW_STATE_FULLSCREEN))
+    if (!gtk_window_is_fullscreen(GTK_WINDOW(a->window)))
       return G_SOURCE_CONTINUE;
     measure(a, TRUE);
   } else if (stage == 4) {
@@ -232,7 +243,7 @@ static gboolean run(gpointer unused) {
     g_print("%s\n", data);
     g_free(data);
     json_node_free(out);
-    closing(a->window, NULL, a);
+    gtk_window_close(GTK_WINDOW(a->window));
     return G_SOURCE_REMOVE;
   }
   stage++;

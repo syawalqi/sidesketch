@@ -55,12 +55,15 @@ class RunningApp:
             if self.process.poll() is not None:
                 self.log.seek(0);raise RuntimeError(self.log.read())
             for path in self.socket_dir.glob('*.sock'):
+                c=None
                 try:
                     c=Connection(path)
-                    r=c.request(method='state',compact=True);c.close()
+                    r=c.request(method='state',compact=True)
                     if r['result']['pid']==self.process.pid:
                         self.path=path;self.initial=r['result'];break
                 except (OSError,EOFError,KeyError): pass
+                finally:
+                    if c is not None:c.close()
             if self.path:break
             time.sleep(.05)
         if not self.path: self.close();raise RuntimeError('No desktop socket')

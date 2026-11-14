@@ -8,7 +8,7 @@ import time
 
 def size_test_window(pid, width=1100, height=800):
     if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or not shutil.which('hyprctl'):
-        return
+        return True
     scale=max(1,min(3,int(os.environ.get('GDK_SCALE','1'))))
     try:
         for _ in range(12):
@@ -27,7 +27,8 @@ def size_test_window(pid, width=1100, height=800):
                 reply=subprocess.run(['hyprctl','eval',code],capture_output=True,text=True,timeout=2,check=True)
                 if 'error:' in reply.stdout:
                     raise ValueError(reply.stdout)
-                return
+                return True
             time.sleep(.02)
     except (OSError,ValueError,subprocess.SubprocessError):
         pass
+    return False

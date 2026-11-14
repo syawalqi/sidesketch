@@ -9,18 +9,15 @@
 static App *current;
 static int cycle, step;
 static GtkWidget *find_widget(GtkWidget *w, GType type) {
+  if (!w)
+    return NULL;
   if (G_TYPE_CHECK_INSTANCE_TYPE(w, type))
     return w;
-  if (GTK_IS_CONTAINER(w)) {
-    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
-    for (GList *l = children; l; l = l->next) {
-      GtkWidget *found = find_widget(l->data, type);
-      if (found) {
-        g_list_free(children);
-        return found;
-      }
-    }
-    g_list_free(children);
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c;
+       c = gtk_widget_get_next_sibling(c)) {
+    GtkWidget *found = find_widget(c, type);
+    if (found)
+      return found;
   }
   return NULL;
 }
@@ -46,28 +43,32 @@ static void sample(void) {
   g_free(text);
 }
 static gboolean close_dialog(gpointer unused) {
+  (void)unused;
   GList *windows = gtk_window_list_toplevels();
   for (GList *l = windows; l; l = l->next) {
-    if (!GTK_IS_DIALOG(l->data) || !gtk_widget_get_visible(l->data))
+    if (!GTK_IS_WINDOW(l->data) || !gtk_widget_get_visible(l->data))
       continue;
-    GtkWidget *combo = find_widget(l->data, GTK_TYPE_COMBO_BOX_TEXT);
+    if (g_strcmp0(gtk_window_get_title(GTK_WINDOW(l->data)), "Export drawing"))
+      continue;
+    GtkWidget *combo = find_widget(l->data, GTK_TYPE_DROP_DOWN);
     GtkWidget *advanced = find_widget(l->data, GTK_TYPE_EXPANDER);
     if (step < 6) {
       const char *formats[] = {"svg", "png", "text"};
-      gtk_combo_box_set_active_id(GTK_COMBO_BOX(combo), formats[step / 2]);
+      dropdown_set_id(combo, formats[step / 2]);
       if (advanced)
         gtk_expander_set_expanded(GTK_EXPANDER(advanced), step % 2);
       step++;
       g_list_free(windows);
       return G_SOURCE_CONTINUE;
     }
-    gtk_dialog_response(l->data, GTK_RESPONSE_CANCEL);
+    gtk_window_close(GTK_WINDOW(l->data));
     break;
   }
   g_list_free(windows);
   return G_SOURCE_REMOVE;
 }
 static gboolean run_cycle(gpointer unused) {
+  (void)unused;
   if (!current) {
     GList *windows = gtk_window_list_toplevels();
     for (GList *l = windows; l; l = l->next)
@@ -78,9 +79,16 @@ static gboolean run_cycle(gpointer unused) {
   }
   if (current->cleanup_timer || current->raster_timer || current->saving)
     return G_SOURCE_CONTINUE;
+  for (GList *w = gtk_window_list_toplevels(); w; w = g_list_delete_link(w, w)) {
+    if (w->data != current->window && GTK_IS_WINDOW(w->data) &&
+        gtk_widget_get_visible(w->data)) {
+      g_list_free(w);
+      return G_SOURCE_CONTINUE;
+    }
+  }
   sample();
   if (cycle++ == 8) {
-    closing(current->window, NULL, current);
+    gtk_window_close(GTK_WINDOW(current->window));
     return G_SOURCE_REMOVE;
   }
   step = 0;

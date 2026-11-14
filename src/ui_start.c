@@ -560,6 +560,7 @@ static void rebuild_rows(App *a) {
     gtk_widget_add_css_class(rm, "quiet-start-remove");
     gtk_widget_set_tooltip_text(rm, "Remove from recent list");
     char *acc = g_strdup_printf("Remove %s from recents", e->title);
+    g_object_set_data_full(G_OBJECT(rm), "ld-acc-name", g_strdup(acc), g_free);
     gtk_accessible_update_property(GTK_ACCESSIBLE(rm),
                                    GTK_ACCESSIBLE_PROPERTY_LABEL, acc, -1);
     g_free(acc);
@@ -914,7 +915,7 @@ static void on_recover_clicked(GtkButton *b, gpointer data) {
       NULL, buttons, 0, 1, on_recover_prompt_done, NULL, NULL);
 }
 
-static void on_search_changed(GtkSearchEntry *entry, gpointer data) {
+static void on_search_changed(GtkEditable *entry, gpointer data) {
   (void)entry;
   App *a = data;
   if (a && a->start && a->start->visible)
@@ -977,6 +978,8 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
 
   GtkWidget *new_btn = gtk_button_new_with_label("+ New drawing");
   gtk_widget_set_name(new_btn, "start-new-btn");
+  g_object_set_data_full(G_OBJECT(new_btn), "ld-acc-name",
+                         g_strdup("New drawing"), g_free);
   gtk_accessible_update_property(GTK_ACCESSIBLE(new_btn),
                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "New drawing",
                                  -1);
@@ -986,6 +989,8 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
 
   GtkWidget *open_btn = gtk_button_new_with_label("Open file…");
   gtk_widget_set_name(open_btn, "start-open-btn");
+  g_object_set_data_full(G_OBJECT(open_btn), "ld-acc-name",
+                         g_strdup("Open file"), g_free);
   gtk_accessible_update_property(GTK_ACCESSIBLE(open_btn),
                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "Open file", -1);
   gtk_widget_add_css_class(open_btn, "quiet-start-secondary");
@@ -1005,7 +1010,7 @@ GtkWidget *ui_start_build(App *a, const UiHooks *hooks) {
                                  GTK_ACCESSIBLE_PROPERTY_LABEL,
                                  "Search drawings", -1);
   gtk_widget_set_size_request(search, 180, -1);
-  g_signal_connect(search, "search-changed", G_CALLBACK(on_search_changed), a);
+  g_signal_connect(search, "changed", G_CALLBACK(on_search_changed), a);
   g_signal_connect(search, "stop-search", G_CALLBACK(on_search_stop), a);
   gtk_box_append(GTK_BOX(action_row), search);
   gtk_box_append(GTK_BOX(outer), action_row);

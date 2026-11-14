@@ -107,9 +107,10 @@ static void stats(JsonObject *o, const char *key, double *v, guint n) {
   json_object_set_double_member(o, name, v[n - 1]);
   g_free(name);
 }
-static gboolean measured_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
+static void measured_draw(GtkDrawingArea *area, cairo_t *cr, int width,
+                          int height, gpointer data) {
   gint64 start = g_get_monotonic_time();
-  gboolean result = draw(w, cr, data);
+  draw_scene(area, cr, width, height, data);
   if (idle_start)
     idle_draws++;
   if (previous_tick && draws < SAMPLES)
@@ -126,7 +127,6 @@ static gboolean measured_draw(GtkWidget *w, cairo_t *cr, gpointer data) {
     g_ptr_array_unref(near);
     query_ms += (g_get_monotonic_time() - start) / 1000.;
   }
-  return result;
 }
 static void after_paint(GdkFrameClock *clock, gpointer data) {
   if (!previous_tick)
@@ -318,7 +318,7 @@ static gboolean finish(gpointer data) {
   json_node_free(n);
   g_free(edit_id);
   g_ptr_array_unref(timings);
-  closing(app->window, NULL, app);
+  gtk_window_close(GTK_WINDOW(app->window));
   return G_SOURCE_REMOVE;
 }
 static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
@@ -330,8 +330,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   }
   if (now < ready_at)
     return G_SOURCE_CONTINUE;
-  if (stage && !(gdk_window_get_state(gtk_widget_get_window(app->window)) &
-                 GDK_WINDOW_STATE_FULLSCREEN))
+  if (stage && !gtk_window_is_fullscreen(GTK_WINDOW(app->window)))
     return G_SOURCE_CONTINUE;
   gboolean short_run = g_getenv("SIDESKETCH_BENCH_SHORT") != NULL;
   if ((canonical_mode || short_run)
@@ -349,7 +348,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
       app->pan_x = cam.pan_x;
       app->pan_y = cam.pan_y;
       if (moved) {
-        view_changed(app);
+        app_navigation_changed(app);
         if (zoom_changed)
           app_navigation_refresh(app);
         gtk_widget_queue_draw(app->area);
@@ -440,13 +439,13 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     app->pan_y = cam.pan_y;
     bench_route_record_progress(&route_state, u, cam);
     if (app->zoom != previous_zoom) {
-      view_changed(app);
+      app_navigation_changed(app);
       app_navigation_refresh(app);
       gtk_widget_queue_draw(app->area);
     } else {
       if (stage == 0 || stage == 1 || stage == 4 ||
           app->pan_x != previous_x || app->pan_y != previous_y)
-        view_changed(app);
+        app_navigation_changed(app);
       gtk_widget_queue_draw(app->area);
     }
   } else if (stage == 0 || stage == 1 || stage == 4) {
@@ -460,12 +459,13 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
       app->pan_x += frames % 80 < 40 ? dx : -dx;
       app->pan_y += frames % 80 < 40 ? dy : -dy;
     }
-    view_changed(app);
+    app_navigation_changed(app);
     gtk_widget_queue_draw(app->area);
   } else if (stage == 5) {
-    GdkEventMotion event = {.x = (app->start_x + frames % 40 * 2) * app->zoom + app->pan_x,
-                            .y = (app->start_y + frames % 40) * app->zoom + app->pan_y};
-    motion(app->area, &event, app);
+    UiPointerEvent event = {
+        .x = (app->start_x + frames % 40 * 2) * app->zoom + app->pan_x,
+        .y = (app->start_y + frames % 40) * app->zoom + app->pan_y};
+    ui_input_pointer_motion(app, &event);
   } else if (stage == 6) {
     if (frames % 12 == 0) {
       JsonNode *n = json_parse("[{\"op\":\"move\",\"id\":\"placeholder\",\"dx\":1}]",NULL);
@@ -512,8 +512,8 @@ static gboolean start_measurement(gpointer data) {
   app->pan_x = -origin_x * app->zoom;
   app->pan_y = -origin_y * app->zoom;
   app_refresh(app);
-  g_signal_handlers_disconnect_by_func(app->area, draw, app);
-  g_signal_connect(app->area, "draw", G_CALLBACK(measured_draw), app);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->area), measured_draw,
+                                 app, NULL);
   g_signal_connect(gtk_widget_get_frame_clock(app->area), "after-paint",
                    G_CALLBACK(after_paint), NULL);
   ready_at = g_get_monotonic_time() + 2000000;

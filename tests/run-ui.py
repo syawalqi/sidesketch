@@ -21,10 +21,12 @@ with tempfile.TemporaryDirectory(prefix="ld-ui-test-") as root:
         config.write_text(json.dumps({'toolbar_hidden':True}))
     process=subprocess.Popen([os.environ.get('SIDESKETCH_UI_TEST_BIN','./build/test-ui')],env=env)
     try:
-        for _ in range(6):
-            size_test_window(process.pid)
-            time.sleep(.025)
-        raise SystemExit(process.wait(timeout=40))
+        deadline=time.monotonic()+25.0
+        while process.poll() is None and time.monotonic()<deadline:
+            if size_test_window(process.pid):
+                break
+            time.sleep(.05)
+        raise SystemExit(process.wait(timeout=60))
     finally:
         if process.poll() is None:
             process.kill();process.wait()

@@ -17,23 +17,21 @@ static double cpu_seconds(void) {
   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
   return t.tv_sec + t.tv_nsec / 1e9;
 }
-static gboolean counted(GtkWidget *w, cairo_t *cr, gpointer data) {
+static void counted_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height,
+                         gpointer data) {
   draws++;
-  return FALSE;
+  draw_scene(area, cr, width, height, data);
 }
 static GtkWidget *named(GtkWidget *w, const char *name) {
-  if (!strcmp(gtk_widget_get_name(w), name))
+  if (!w)
+    return NULL;
+  if (!g_strcmp0(gtk_widget_get_name(w), name))
     return w;
-  if (GTK_IS_CONTAINER(w)) {
-    GList *children = gtk_container_get_children(GTK_CONTAINER(w));
-    for (GList *l = children; l; l = l->next) {
-      GtkWidget *found = named(l->data, name);
-      if (found) {
-        g_list_free(children);
-        return found;
-      }
-    }
-    g_list_free(children);
+  for (GtkWidget *c = gtk_widget_get_first_child(w); c;
+       c = gtk_widget_get_next_sibling(c)) {
+    GtkWidget *found = named(c, name);
+    if (found)
+      return found;
   }
   return NULL;
 }
@@ -62,7 +60,8 @@ static gboolean step(gpointer unused) {
     if (!app)
       return G_SOURCE_CONTINUE;
     samples = json_array_new();
-    g_signal_connect_after(app->area, "draw", G_CALLBACK(counted), NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(app->area), counted_draw,
+                                   app, NULL);
     ready_at = g_get_monotonic_time() + 1000000;
   }
   if (g_get_monotonic_time() < ready_at || app->view_timer ||
@@ -75,16 +74,18 @@ static gboolean step(gpointer unused) {
     phase++;
   } else if (phase == 1) {
     sample("open");
-    gtk_entry_set_text(GTK_ENTRY(named(app->window, "object-search")),
-                       "__sidesketch_absent_query__");
+    gtk_editable_set_text(GTK_EDITABLE(named(app->window, "object-search")),
+                          "__sidesketch_absent_query__");
     ready_at = g_get_monotonic_time() + 750000;
     phase++;
   } else if (phase == 2) {
-    GtkTreeModel *model = gtk_tree_view_get_model(
-        GTK_TREE_VIEW(named(app->window, "object-tree")));
-    g_assert_cmpint(gtk_tree_model_iter_n_children(model, NULL), ==, 0);
+    GtkWidget *tree = named(app->window, "object-tree");
+    GtkSelectionModel *sel = gtk_list_view_get_model(GTK_LIST_VIEW(tree));
+    g_assert_cmpuint(sel ? g_list_model_get_n_items(G_LIST_MODEL(sel)) : 0, ==,
+                     0);
     sample("filtered");
-    gtk_entry_set_text(GTK_ENTRY(named(app->window, "object-search")), "");
+    gtk_editable_set_text(GTK_EDITABLE(named(app->window, "object-search")),
+                          "");
     ready_at = g_get_monotonic_time() + 750000;
     phase++;
   } else if (phase == 3) {

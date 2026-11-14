@@ -106,9 +106,11 @@ static void set_class(GtkWidget *w, const char *cls, gboolean on) {
 }
 
 static void set_acc_name(GtkWidget *w, const char *name) {
-  if (w && name)
-    gtk_accessible_update_property(GTK_ACCESSIBLE(w),
-                                   GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+  if (!w || !name)
+    return;
+  g_object_set_data_full(G_OBJECT(w), "ld-acc-name", g_strdup(name), g_free);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(w),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
 }
 
 static void set_margins(GtkWidget *w, int m) {
@@ -253,9 +255,9 @@ static void apply_effective_state(UiShell *s) {
           focus &&
           (focus == s->nav_panel || gtk_widget_is_ancestor(focus, s->nav_panel));
       navigator_close_cleanup(a);
-      gtk_widget_set_visible(s->nav_panel, FALSE);
       if (had_focus && a->area && !a->playing && !on_home)
         gtk_widget_grab_focus(a->area);
+      gtk_widget_set_visible(s->nav_panel, FALSE);
     }
   }
   if (s->objects_btn) {

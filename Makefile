@@ -142,14 +142,14 @@ check-sanitize: build/test-visual-sanitize build/sidesketch-html-sanitize build/
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-visual-sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-sanitize
 	ASAN_OPTIONS=detect_leaks=1 ./build/test-io-sanitize
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/integration.py
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py
-	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py ProtocolTests
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/saved_open.py
-	ASAN_OPTIONS=detect_leaks=0 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/recovery.py
-	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/discovery.py
+	ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py
+	ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/integration.py
+	ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py
+	ASAN_OPTIONS=detect_leaks=1 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/mcp.py ProtocolTests
+	ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py
+	ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/saved_open.py
+	ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/recovery.py
+	ASAN_OPTIONS=detect_leaks=1 GSK_RENDERER=cairo SIDESKETCH_TEST_BIN=build/sidesketch-sanitize python3 tests/discovery.py
 	ASAN_OPTIONS=detect_leaks=1 SIDESKETCH_HTML_HELPER=build/sidesketch-html-sanitize python3 tests/html.py CompilerTests Native2Tests
 check-clients: all
 	python3 tests/client_smoke.py

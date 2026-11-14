@@ -228,9 +228,11 @@ static void set_active_class(GtkWidget *w, gboolean active) {
 }
 
 static void set_acc_name(GtkWidget *w, const char *name) {
-  if (w && name)
-    gtk_accessible_update_property(GTK_ACCESSIBLE(w),
-                                   GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+  if (!w || !name)
+    return;
+  g_object_set_data_full(G_OBJECT(w), "ld-acc-name", g_strdup(name), g_free);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(w),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
 }
 
 static void insp_box_add(GtkWidget *box, GtkWidget *child, gboolean expand) {
@@ -882,10 +884,24 @@ static GtkWidget *make_seg_btn(const char *label, const char *atk, GCallback cb,
   return b;
 }
 
+static void blur_widget_if_focused(UiInspector *insp, GtkWidget *w) {
+  if (!insp || !insp->app || !insp->app->window || !w)
+    return;
+  GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(insp->app->window));
+  if (focus && (focus == w || gtk_widget_is_ancestor(focus, w))) {
+    if (insp->app->area && gtk_widget_get_visible(insp->app->area))
+      gtk_widget_grab_focus(insp->app->area);
+    else
+      gtk_window_set_focus(GTK_WINDOW(insp->app->window), NULL);
+  }
+}
+
 static void set_field_state(UiInspector *insp, PropId id, const char *text,
                             gboolean has_num, double num, gboolean mixed,
                             gboolean sensitive, gboolean editable) {
   if (field_matches_pending(insp, id)) {
+    if (!sensitive)
+      blur_widget_if_focused(insp, insp->fields[id].entry);
     gtk_widget_set_sensitive(insp->fields[id].entry, sensitive);
     if (insp->fields[id].box_wrap)
       gtk_widget_set_sensitive(insp->fields[id].box_wrap, sensitive);
@@ -902,6 +918,8 @@ static void set_field_state(UiInspector *insp, PropId id, const char *text,
   gtk_entry_set_placeholder_text(GTK_ENTRY(f->entry), mixed ? "Mixed" : NULL);
   gtk_editable_set_text(GTK_EDITABLE(f->entry), f->clean_text);
   gtk_editable_set_editable(GTK_EDITABLE(f->entry), editable);
+  if (!sensitive)
+    blur_widget_if_focused(insp, f->entry);
   gtk_widget_set_sensitive(f->entry, sensitive);
   if (f->box_wrap)
     gtk_widget_set_sensitive(f->box_wrap, sensitive);
@@ -951,6 +969,7 @@ static void ensure_built(UiInspector *insp) {
   insp_box_add(label_row, lbl_tag, FALSE);
   GtkWidget *lbl_entry = gtk_entry_new();
   gtk_widget_set_name(lbl_entry, "prop-label");
+  gtk_editable_set_width_chars(GTK_EDITABLE(lbl_entry), 8);
   set_acc_name(lbl_entry, "Property Label");
   gtk_widget_add_css_class(lbl_entry, "quiet-insp-entry");
   insp_box_add(label_row, lbl_entry, TRUE);
@@ -1379,6 +1398,7 @@ GtkWidget *ui_inspector_create(App *a, const UiHooks *hooks) {
   gtk_widget_set_name(panel, "properties-drawer");
   gtk_widget_add_css_class(panel, "quiet-drawer");
   gtk_widget_add_css_class(panel, "right");
+  gtk_widget_set_hexpand(panel, FALSE);
   gtk_widget_set_size_request(panel, 264, -1);
 
   GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -1465,8 +1485,11 @@ void ui_inspector_set_visible(App *a, gboolean visible, int drawer_width) {
   if (!a || !a->inspector || !a->inspector->panel)
     return;
   UiInspector *insp = a->inspector;
-  if (!visible && insp->frame_popover)
-    gtk_popover_popdown(GTK_POPOVER(insp->frame_popover));
+  if (!visible) {
+    if (insp->frame_popover)
+      gtk_popover_popdown(GTK_POPOVER(insp->frame_popover));
+    blur_widget_if_focused(insp, insp->panel);
+  }
   if (visible) {
     ensure_built(insp);
     insp->force_reload = TRUE;
@@ -1520,8 +1543,11 @@ void ui_inspector_refresh(App *a) {
   gboolean live_allowed =
       insp->sensitive && !a->playing && !a->dragging &&
       (!a->locked || g_hash_table_size(a->locked) == 0);
-  if (insp->content)
+  if (insp->content) {
+    if (!live_allowed)
+      blur_widget_if_focused(insp, insp->content);
     gtk_widget_set_sensitive(insp->content, live_allowed);
+  }
 
   gboolean doc_changed =
       insp->synced_doc_gen != a->doc->generation ||
@@ -1557,6 +1583,8 @@ void ui_inspector_refresh(App *a) {
   guint count = insp->synced_ids ? insp->synced_ids->len : 0;
 
   if (count == 0) {
+    blur_widget_if_focused(insp, insp->label_row);
+    blur_widget_if_focused(insp, insp->sel_box);
     gtk_label_set_text(GTK_LABEL(insp->summary), "No selection");
     gtk_label_set_text(
         GTK_LABEL(insp->subtitle),
@@ -1946,6 +1974,8 @@ void ui_inspector_set_sensitive(App *a, gboolean enabled) {
   if (!a || !a->inspector)
     return;
   a->inspector->sensitive = enabled;
+  if (!enabled && a->inspector->content)
+    blur_widget_if_focused(a->inspector, a->inspector->content);
   if (a->inspector->content)
     gtk_widget_set_sensitive(a->inspector->content, enabled);
   if (a->inspector->close_btn)

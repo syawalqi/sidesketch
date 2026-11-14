@@ -50,6 +50,8 @@ static NavNode *nav_node_new(const char *id, const char *parent_id,
   n->label = g_strdup(label ? label : "");
   n->tooltip = g_strdup(tooltip ? tooltip : "");
   n->is_group = is_group;
+  g_object_set_data(G_OBJECT(n), "ld-nav-id", n->id);
+  g_object_set_data(G_OBJECT(n), "ld-nav-label", n->label);
   return n;
 }
 
@@ -80,6 +82,7 @@ struct Navigator {
   App *app;
   GtkWidget *panel;
   GtkWidget *toggle_btn;
+  GtkWidget *close_btn;
   GtkWidget *objects_btn;
   GtkWidget *screens_btn;
   GtkWidget *search;
@@ -721,7 +724,7 @@ static gboolean search_debounced(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-static void search_changed(GtkSearchEntry *e, gpointer data) {
+static void search_changed(GtkEditable *e, gpointer data) {
   (void)e;
   Navigator *n = data;
   if (!n || n->syncing)
@@ -773,6 +776,21 @@ static void on_header_toggle_clicked(GtkToggleButton *b, gpointer data) {
   ui_shell_set_objects(a, want, TRUE, FALSE);
 }
 
+static void nav_set_acc_name(GtkWidget *w, const char *name) {
+  if (!w || !name)
+    return;
+  g_object_set_data_full(G_OBJECT(w), "ld-acc-name", g_strdup(name), g_free);
+  gtk_accessible_update_property(GTK_ACCESSIBLE(w),
+                                 GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+}
+
+static void on_close_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  Navigator *n = data;
+  if (n && n->app)
+    ui_shell_set_objects(n->app, FALSE, TRUE, FALSE);
+}
+
 void navigator_create(App *a, GtkWidget *host) {
   Navigator *n = g_new0(Navigator, 1);
   n->app = a;
@@ -780,6 +798,7 @@ void navigator_create(App *a, GtkWidget *host) {
 
   n->toggle_btn = gtk_toggle_button_new_with_label("Objects");
   gtk_widget_set_tooltip_text(n->toggle_btn, "Objects & Screens (F2)");
+  nav_set_acc_name(n->toggle_btn, "Objects");
   g_signal_connect(n->toggle_btn, "toggled",
                    G_CALLBACK(on_header_toggle_clicked), a);
   if (a->title_label)
@@ -787,16 +806,34 @@ void navigator_create(App *a, GtkWidget *host) {
   ui_shell_register_module_button(a, "objects", n->toggle_btn);
 
   n->panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_name(n->panel, "object-navigator");
+  gtk_widget_set_hexpand(n->panel, FALSE);
   gtk_widget_set_size_request(n->panel, 250, -1);
   gtk_widget_set_margin_start(n->panel, 8);
   gtk_widget_set_margin_end(n->panel, 8);
   gtk_widget_set_margin_top(n->panel, 8);
   gtk_widget_set_margin_bottom(n->panel, 8);
 
+  GtkWidget *head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+  GtkWidget *title = gtk_label_new("Objects");
+  gtk_label_set_xalign(GTK_LABEL(title), 0);
+  gtk_widget_set_hexpand(title, TRUE);
+  gtk_widget_add_css_class(title, "quiet-drawer-title");
+  n->close_btn = gtk_button_new_with_label("×");
+  gtk_widget_set_tooltip_text(n->close_btn, "Close Objects (F2)");
+  nav_set_acc_name(n->close_btn, "Close Objects");
+  gtk_widget_add_css_class(n->close_btn, "quiet-close");
+  g_signal_connect(n->close_btn, "clicked", G_CALLBACK(on_close_clicked), n);
+  gtk_box_append(GTK_BOX(head), title);
+  gtk_box_append(GTK_BOX(head), n->close_btn);
+  gtk_box_append(GTK_BOX(n->panel), head);
+
   GtkWidget *tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
   gtk_box_set_homogeneous(GTK_BOX(tabs), TRUE);
   n->objects_btn = gtk_toggle_button_new_with_label("Objects");
+  nav_set_acc_name(n->objects_btn, "Objects tab");
   n->screens_btn = gtk_toggle_button_new_with_label("Screens 0");
+  nav_set_acc_name(n->screens_btn, "Screens tab");
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(n->objects_btn), TRUE);
   g_signal_connect(n->objects_btn, "toggled", G_CALLBACK(tab_clicked), n);
   g_signal_connect(n->screens_btn, "toggled", G_CALLBACK(tab_clicked), n);
@@ -805,8 +842,10 @@ void navigator_create(App *a, GtkWidget *host) {
   gtk_box_append(GTK_BOX(n->panel), tabs);
 
   n->search = gtk_search_entry_new();
+  gtk_widget_set_name(n->search, "object-search");
+  gtk_editable_set_width_chars(GTK_EDITABLE(n->search), 8);
   gtk_widget_set_tooltip_text(n->search, "Filter objects and screens");
-  g_signal_connect(n->search, "search-changed", G_CALLBACK(search_changed), n);
+  g_signal_connect(n->search, "changed", G_CALLBACK(search_changed), n);
   g_signal_connect(n->search, "stop-search", G_CALLBACK(search_stopped), n);
   gtk_box_append(GTK_BOX(n->panel), n->search);
 
@@ -818,12 +857,15 @@ void navigator_create(App *a, GtkWidget *host) {
   GtkWidget *tools = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
   n->focus_btn = gtk_button_new_with_label("Focus");
   gtk_widget_set_tooltip_text(n->focus_btn, "Center canvas on selection");
+  nav_set_acc_name(n->focus_btn, "Focus selected");
   g_signal_connect(n->focus_btn, "clicked", G_CALLBACK(focus_clicked), n);
   n->start_btn = gtk_button_new_with_label("Make starting screen");
   gtk_widget_set_tooltip_text(n->start_btn, "Make selected screen start");
+  nav_set_acc_name(n->start_btn, "Make starting screen");
   g_signal_connect(n->start_btn, "clicked", G_CALLBACK(start_clicked), n);
   n->add_btn = gtk_menu_button_new();
   gtk_menu_button_set_label(GTK_MENU_BUTTON(n->add_btn), "+ Add screen");
+  nav_set_acc_name(n->add_btn, "Add screen");
   n->add_popover = gtk_popover_new();
   gtk_popover_set_child(GTK_POPOVER(n->add_popover),
                         frame_ui_build_menu_box(a, n->add_popover));
@@ -845,6 +887,7 @@ void navigator_create(App *a, GtkWidget *host) {
   g_signal_connect(factory, "bind", G_CALLBACK(on_item_bind), NULL);
   g_signal_connect(factory, "unbind", G_CALLBACK(on_item_unbind), NULL);
   n->list_view = gtk_list_view_new(NULL, factory);
+  gtk_widget_set_name(n->list_view, "object-tree");
   gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(n->list_view), FALSE);
   g_signal_connect(n->list_view, "activate", G_CALLBACK(on_list_activated), n);
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(n->scroll), n->list_view);
@@ -869,7 +912,7 @@ void navigator_toggle(App *a, gboolean search) {
   if (!a || !a->navigator || a->playing)
     return;
   if (search)
-    ui_shell_set_objects(a, TRUE, TRUE, TRUE);
+    ui_shell_set_objects(a, TRUE, TRUE, FALSE);
   else
     ui_shell_toggle_objects(a, TRUE, FALSE);
   if (search && a->navigator->search && ui_shell_objects_visible(a))

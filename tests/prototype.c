@@ -2,10 +2,10 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-static gboolean paint(GtkWidget *w, cairo_t *c, gpointer unused) {
+static void paint(GtkDrawingArea *area, cairo_t *c, int width, int height,
+                  gpointer unused) {
+  (void)area;
   (void)unused;
-  int width = gtk_widget_get_allocated_width(w),
-      height = gtk_widget_get_allocated_height(w);
   cairo_set_source_rgb(c, .098, .118, .149);
   cairo_paint(c);
   cairo_set_source_rgba(c, .5, .6, .7, .16);
@@ -31,21 +31,30 @@ static gboolean paint(GtkWidget *w, cairo_t *c, gpointer unused) {
   cairo_move_to(c, 175, 45);
   pango_cairo_show_layout(c, layout);
   g_object_unref(layout);
+}
+static gboolean on_close_req(GtkWindow *w, gpointer data) {
+  (void)w;
+  GMainLoop *loop = data;
+  g_main_loop_quit(loop);
   return FALSE;
 }
 int main(int argc, char **argv) {
-  gtk_init(&argc, &argv);
-  GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL),
+  (void)argc;
+  (void)argv;
+  gtk_init();
+  GMainLoop *loop = g_main_loop_new(NULL, FALSE);
+  GtkWidget *window = gtk_window_new(),
             *area = gtk_drawing_area_new();
   gtk_window_set_title(GTK_WINDOW(window),
                        "SideSketch — resource prototype");
   gtk_window_set_default_size(GTK_WINDOW(window), 1280, 800);
-  gtk_container_add(GTK_CONTAINER(window), area);
-  g_signal_connect(area, "draw", G_CALLBACK(paint), NULL);
-  g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+  gtk_window_set_child(GTK_WINDOW(window), area);
+  gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), paint, NULL, NULL);
+  g_signal_connect(window, "close-request", G_CALLBACK(on_close_req), loop);
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  gtk_widget_show_all(window);
-  gtk_main();
+  gtk_window_present(GTK_WINDOW(window));
+  g_main_loop_run(loop);
+  g_main_loop_unref(loop);
   close(fd);
   return 0;
 }

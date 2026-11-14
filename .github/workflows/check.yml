@@ -8,21 +8,27 @@ permissions:
 jobs:
   headless:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    container:
+      image: docker.io/library/archlinux@sha256:97119fd9e21219b02b3c14ba256c9d3c0d031d07fc26c836c41ed793beeb5b74
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    timeout-minutes: 15
     env:
-      CC: gcc
+      CC: ${{ matrix.cc }}
       XDG_RUNTIME_DIR: ${{ runner.temp }}/sidesketch-runtime
     steps:
       # actions/checkout v7; pin the reviewed upstream revision.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install build dependencies
+      - name: Install pinned C23 and GTK 4 build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends build-essential pkg-config libgtk-3-dev libjson-glib-dev libxml2-dev fonts-dejavu-core
+          printf 'Server = https://archive.archlinux.org/repos/2026/11/14/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist
+          pacman -Syy --noconfirm --needed gcc clang make pkgconf python gtk4 json-glib libxml2 ttf-dejavu
       - name: Build and run headless regressions
         run: |
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-          make -j2 all
-          make check-headless
+          make CC="$CC" -j2 all
+          make CC="$CC" check-headless

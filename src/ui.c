@@ -313,6 +313,7 @@ static void chrome_controls(App *a) {
                         : kind == 3 ? "Minimize"
                                     : "Maximize or restore";
       gtk_widget_set_tooltip_text(b, tip);
+      g_object_set_data_full(G_OBJECT(b), "ld-acc-name", g_strdup(tip), g_free);
       gtk_accessible_update_property(GTK_ACCESSIBLE(b),
                                      GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
       g_object_set_data(G_OBJECT(b), "chrome-kind", GINT_TO_POINTER(kind));
@@ -1799,8 +1800,7 @@ static void open_doc(App *a, const char *path) {
     char *bak = g_strconcat(path, ".bak", NULL);
     gboolean locked_err =
         error && error->message && strstr(error->message, "already open");
-    if (!locked_err && g_file_test(bak, G_FILE_TEST_IS_REGULAR) && a->window &&
-        !g_test_initialized()) {
+    if (!locked_err && g_file_test(bak, G_FILE_TEST_IS_REGULAR) && a->window) {
       const char *buttons[] = {"Cancel", "Recover", NULL};
       ui_async_alert(
           a, 0,
@@ -3793,6 +3793,10 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
   gtk_widget_add_css_class(trow, "quiet-seg");
   GtkWidget *dark_btn = gtk_button_new_with_label("Dark");
   GtkWidget *light_btn = gtk_button_new_with_label("Light");
+  g_object_set_data_full(G_OBJECT(dark_btn), "ld-acc-name",
+                         g_strdup("Dark theme"), g_free);
+  g_object_set_data_full(G_OBJECT(light_btn), "ld-acc-name",
+                         g_strdup("Light theme"), g_free);
   gtk_accessible_update_property(GTK_ACCESSIBLE(dark_btn),
                                  GTK_ACCESSIBLE_PROPERTY_LABEL, "Dark theme",
                                  -1);
@@ -4687,14 +4691,20 @@ static void hook_zoom_step(App *a, int delta) {
 
 static void responsive_legacy(App *a, int width, int height) {
   (void)height;
-  static int last = 1280;
-  if (!a || !a->toolbar_toggle || width <= 0)
+  if (!a || !a->toolbar || width <= 0)
     return;
-  if (width < 740 && last >= 740 && !a->toolbar_hidden) {
-    ui_shell_sync_dock(a);
-    toolbar_sync(a);
-  }
-  last = width;
+  int available = width - 128;
+  int mode = width < 650      ? 3
+             : available < 820  ? 2
+             : available < 1080 ? 1
+                                : 0;
+  if (a->compact == mode)
+    return;
+  a->compact = mode;
+  if (mode)
+    gtk_widget_add_css_class(a->toolbar, "compact");
+  else
+    gtk_widget_remove_css_class(a->toolbar, "compact");
 }
 
 static void on_area_resize(GtkDrawingArea *area, int width, int height,

@@ -14,7 +14,7 @@ static gboolean size_window(gpointer full) {
       gtk_window_fullscreen(GTK_WINDOW(a->window));
     else {
       gtk_window_unfullscreen(GTK_WINDOW(a->window));
-      gtk_window_resize(GTK_WINDOW(a->window), 764, 800);
+      gtk_window_set_default_size(GTK_WINDOW(a->window), 764, 800);
     }
     break;
   }
