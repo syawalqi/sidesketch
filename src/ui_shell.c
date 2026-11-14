@@ -24,6 +24,8 @@ struct UiShell {
   gboolean play_saved;
   gboolean play_had_interface_hidden;
   gboolean play_had_toolbar_hidden;
+  gboolean play_saved_have_area;
+  int play_saved_area_w, play_saved_area_h;
 
   /* Re-entrancy and layout/camera preservation state. */
   gboolean syncing;
@@ -154,9 +156,19 @@ static void apply_effective_state(UiShell *s) {
     g_list_free(children);
     if (nav_panel && nav_panel != s->overlay) {
       gtk_widget_set_size_request(nav_panel, left_w, -1);
-      gtk_widget_set_visible(nav_panel, want_obj);
-      if (want_obj)
+      if (want_obj) {
+        gtk_widget_set_visible(nav_panel, TRUE);
         navigator_refresh(a);
+      } else {
+        GtkWidget *focus =
+            a->window ? gtk_window_get_focus(GTK_WINDOW(a->window)) : NULL;
+        gboolean had_focus =
+            focus &&
+            (focus == nav_panel || gtk_widget_is_ancestor(focus, nav_panel));
+        navigator_close_cleanup(a);
+        if (had_focus && a->area && !a->playing)
+          gtk_widget_grab_focus(a->area);
+      }
     }
   }
   if (s->objects_btn) {
@@ -1081,6 +1093,9 @@ void ui_shell_prototype_enter(App *a) {
     s->play_saved = TRUE;
     s->play_had_interface_hidden = s->interface_hidden;
     s->play_had_toolbar_hidden = a->toolbar_hidden;
+    s->play_saved_have_area = s->have_area_alloc;
+    s->play_saved_area_w = s->prev_area_w;
+    s->play_saved_area_h = s->prev_area_h;
   }
   a->toolbar_hidden = TRUE;
   apply_effective_state(s);
@@ -1093,6 +1108,9 @@ void ui_shell_prototype_exit(App *a) {
   if (s->play_saved) {
     s->interface_hidden = s->play_had_interface_hidden;
     a->toolbar_hidden = s->play_had_toolbar_hidden;
+    s->have_area_alloc = s->play_saved_have_area;
+    s->prev_area_w = s->play_saved_area_w;
+    s->prev_area_h = s->play_saved_area_h;
     s->play_saved = FALSE;
   }
   apply_effective_state(s);

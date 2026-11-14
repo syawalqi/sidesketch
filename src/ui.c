@@ -3161,6 +3161,7 @@ static int app_run_full(int argc, char **argv, const char *path,
       .build_chrome = chrome_controls,
       .zoom_step = hook_zoom_step,
       .responsive_legacy = responsive_legacy,
+      .sync_inspector = style_sync,
   };
   GtkWidget *workspace = NULL, *overlay = NULL;
   ui_shell_create(&a, &hooks, &workspace, &overlay);

@@ -15,6 +15,7 @@ typedef struct {
   void (*build_chrome)(App *a);
   void (*zoom_step)(App *a, int delta);
   void (*responsive_legacy)(App *a, GtkAllocation *alloc);
+  void (*sync_inspector)(App *a);
 } UiHooks;
 
 typedef enum {
@@ -81,6 +82,7 @@ void ui_shell_on_window_allocate(App *a, GtkAllocation *alloc);
 void ui_shell_on_area_allocate(App *a, GtkAllocation *alloc);
 void ui_shell_on_navigator_changed(App *a, gboolean open,
                                    gboolean explicit_user);
+void navigator_close_cleanup(App *a);
 
 /* Widget accessors for focus, integration, and tests. */
 GtkWidget *ui_shell_app_menu_button(App *a);

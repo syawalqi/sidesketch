@@ -612,6 +612,67 @@ static void pump_gtk(void) {
     gtk_main_iteration();
 }
 
+static GtkWidget *find_named_widget(GtkWidget *root, const char *name) {
+  if (!root || !name)
+    return NULL;
+  GQueue q = G_QUEUE_INIT;
+  g_queue_push_tail(&q, root);
+  GtkWidget *found = NULL;
+  while (!g_queue_is_empty(&q)) {
+    GtkWidget *w = g_queue_pop_head(&q);
+    if (!g_strcmp0(gtk_widget_get_name(w), name)) {
+      found = w;
+      break;
+    }
+    if (GTK_IS_CONTAINER(w)) {
+      GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+      for (GList *l = children; l; l = l->next)
+        g_queue_push_tail(&q, l->data);
+      g_list_free(children);
+    }
+  }
+  g_queue_clear(&q);
+  return found;
+}
+
+static int count_active_style_buttons(GtkWidget *appearance) {
+  if (!appearance)
+    return 0;
+  int active = 0;
+  GList *rows = gtk_container_get_children(GTK_CONTAINER(appearance));
+  for (GList *l = rows; l; l = l->next) {
+    if (!GTK_IS_BOX(l->data))
+      continue;
+    GList *btns = gtk_container_get_children(GTK_CONTAINER(l->data));
+    for (GList *k = btns; k; k = k->next)
+      if (gtk_style_context_has_class(gtk_widget_get_style_context(k->data),
+                                      "active"))
+        active++;
+    g_list_free(btns);
+  }
+  g_list_free(rows);
+  return active;
+}
+
+static void settle_layout_until(App *a, int expected_w) {
+  gint64 deadline = g_get_monotonic_time() + 400000;
+  int win_w = gtk_widget_get_allocated_width(a->window);
+  while (g_get_monotonic_time() < deadline) {
+    while (gtk_events_pending())
+      gtk_main_iteration();
+    if (expected_w < 0 ? (a->width > 0 && a->width < win_w)
+                       : (a->width == expected_w && a->width > 0))
+      break;
+    g_usleep(2000);
+  }
+  gint64 tail = g_get_monotonic_time() + 50000;
+  while (g_get_monotonic_time() < tail) {
+    while (gtk_events_pending())
+      gtk_main_iteration();
+    g_usleep(2000);
+  }
+}
+
 static void cp1_shell_interactions(App *a, const char *target_id) {
   ui_shell_set_objects(a, FALSE, TRUE, FALSE);
   ui_shell_set_properties(a, FALSE, TRUE);
@@ -632,13 +693,15 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   g_assert_false(ui_shell_properties_visible(a));
   g_assert_true(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
 
-  /* Clicking status Properties pill opens Properties explicitly & lazily. */
+  /* Clicking status Properties pill opens Properties lazily AND immediately
+   * synchronizes active style controls for the current selection. */
   gtk_button_clicked(GTK_BUTTON(ui_shell_status_properties_button(a)));
   pump_gtk();
   g_assert_true(ui_shell_properties_visible(a));
   g_assert_true(ui_inspector_is_built(a));
   g_assert_nonnull(a->appearance);
   g_assert_true(gtk_widget_get_visible(a->appearance));
+  g_assert_cmpint(count_active_style_buttons(a->appearance), ==, 4);
   g_assert_false(gtk_widget_get_visible(ui_shell_status_properties_button(a)));
 
   /* 2. Camera center invariance & pointer hit accuracy when opening Objects via F2. */
@@ -656,6 +719,20 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   g_assert_cmpfloat_with_epsilon(a->zoom, z0, 1e-9);
   g_assert_cmpfloat_with_epsilon(cx1, cx0, 1.0);
   g_assert_cmpfloat_with_epsilon(cy1, cy0, 1.0);
+
+  /* Closing Objects through the shell must clear navigator tree rows. */
+  GtkWidget *nav_tree = find_named_widget(a->window, "object-tree");
+  g_assert_nonnull(nav_tree);
+  GtkTreeModel *nav_model = gtk_tree_view_get_model(GTK_TREE_VIEW(nav_tree));
+  g_assert_cmpint(gtk_tree_model_iter_n_children(nav_model, NULL), >, 0);
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  pump_gtk();
+  g_assert_false(ui_shell_objects_visible(a));
+  g_assert_false(navigator_visible(a));
+  g_assert_cmpint(gtk_tree_model_iter_n_children(nav_model, NULL), ==, 0);
+  ui_shell_set_objects(a, TRUE, TRUE, FALSE);
+  pump_gtk();
+  g_assert_cmpint(gtk_tree_model_iter_n_children(nav_model, NULL), >, 0);
 
   Shape *target = doc_find(a->doc, target_id);
   g_assert_nonnull(target);
@@ -757,17 +834,41 @@ static void cp1_shell_interactions(App *a, const char *target_id) {
   gtk_button_clicked(GTK_BUTTON(ui_shell_restore_button(a)));
   g_assert_false(ui_shell_interface_hidden(a));
 
-  /* 5. Prototype Play hides shell chrome/panels and restores exact state on Exit. */
+  /* 5. Prototype Play hides shell chrome/panels and restores exact panels AND
+   * exact pre-Play camera even after real GTK layout events settle. */
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  ui_shell_set_properties(a, TRUE, TRUE);
+  int win_w = gtk_widget_get_allocated_width(a->window);
+  settle_layout_until(a, -1);
+  int before_play_area_w = a->width;
+  int before_play_area_h = a->height;
+  g_assert_cmpint(before_play_area_w, <, win_w);
+  a->pan_x = 123.0;
+  a->pan_y = 87.0;
+  a->zoom = 0.75;
+  app_navigation_changed(a);
+
   g_assert_true(prototype_play(a));
   g_assert_true(a->playing);
   g_assert_false(ui_shell_objects_visible(a));
   g_assert_false(ui_shell_properties_visible(a));
   g_assert_false(gtk_widget_get_visible(ui_shell_restore_button(a)));
   g_assert_false(key_press(a->window, &tab, a));
+  settle_layout_until(a, win_w);
+  g_assert_cmpint(a->width, >, before_play_area_w);
+
   prototype_exit(a);
-  pump_gtk();
   g_assert_false(a->playing);
-  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_cmpfloat_with_epsilon(a->pan_x, 123.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->pan_y, 87.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->zoom, 0.75, 1e-9);
+  settle_layout_until(a, before_play_area_w);
+  g_assert_cmpint(a->width, ==, before_play_area_w);
+  g_assert_cmpint(a->height, ==, before_play_area_h);
+  g_assert_cmpfloat_with_epsilon(a->pan_x, 123.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->pan_y, 87.0, 1e-6);
+  g_assert_cmpfloat_with_epsilon(a->zoom, 0.75, 1e-9);
+  g_assert_false(ui_shell_objects_visible(a));
   g_assert_true(ui_shell_properties_visible(a));
 
   /* 6. Save failure visibility badge in header & status bar. */

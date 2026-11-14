@@ -184,13 +184,17 @@ void ui_inspector_set_visible(App *a, gboolean visible, int drawer_width) {
   if (!a || !a->inspector || !a->inspector->panel)
     return;
   UiInspector *insp = a->inspector;
+  gboolean was_visible = gtk_widget_get_visible(insp->panel);
   if (visible)
     ensure_built(insp);
   if (drawer_width > 0)
     gtk_widget_set_size_request(insp->panel, drawer_width, -1);
   gtk_widget_set_visible(insp->panel, visible);
-  if (visible)
+  if (visible) {
     ui_inspector_refresh(a);
+    if (!was_visible && insp->hooks.sync_inspector)
+      insp->hooks.sync_inspector(a);
+  }
 }
 
 void ui_inspector_refresh(App *a) {

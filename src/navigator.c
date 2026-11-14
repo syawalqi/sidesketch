@@ -225,6 +225,22 @@ void navigator_refresh(App *a) {
     gtk_tree_model_foreach(GTK_TREE_MODEL(n->store), sync_row, n);
   n->syncing = FALSE;
 }
+void navigator_close_cleanup(App *a) {
+  Navigator *n = a ? a->navigator : NULL;
+  if (!n)
+    return;
+  gtk_widget_hide(n->panel);
+  if (n->timer) {
+    g_source_remove(n->timer);
+    n->timer = 0;
+  }
+  n->syncing = TRUE;
+  gtk_tree_store_clear(n->store);
+  g_clear_pointer(&n->document, g_free);
+  g_clear_pointer(&n->selected, g_free);
+  n->selected_valid = FALSE;
+  n->syncing = FALSE;
+}
 void navigator_toggle(App *a, gboolean search) {
   if (a->playing)
     return;
@@ -232,17 +248,7 @@ void navigator_toggle(App *a, gboolean search) {
   if (!n)
     return;
   if (!search && navigator_visible(a)) {
-    gtk_widget_hide(n->panel);
-    if (n->timer) {
-      g_source_remove(n->timer);
-      n->timer = 0;
-    }
-    n->syncing = TRUE;
-    gtk_tree_store_clear(n->store);
-    g_clear_pointer(&n->document, g_free);
-    g_clear_pointer(&n->selected, g_free);
-    n->selected_valid = FALSE;
-    n->syncing = FALSE;
+    navigator_close_cleanup(a);
     gtk_widget_grab_focus(a->area);
     ui_shell_on_navigator_changed(a, FALSE, TRUE);
   } else {
