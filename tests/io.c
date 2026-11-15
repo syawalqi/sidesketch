@@ -1,5 +1,6 @@
 #include "ld.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <glib/gstdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -821,6 +822,233 @@ static void draft_replacement_during_cleanup(void) {
   g_free(root_dir);
 }
 
+typedef struct {
+  int mode;
+  const char *id;
+  const char *original;
+  guint deletes;
+  gboolean fired;
+} RepairCtx;
+
+static void repair_hook(const char *stage, const char *dir, const char *name,
+                        gpointer user_data) {
+  RepairCtx *ctx = user_data;
+  if (!strcmp(stage, "before-claim") && ctx->mode <= 3) {
+    char *target = g_build_filename(dir, name, NULL);
+    if (ctx->mode == 1 || ctx->mode == 2) {
+      char *sibling =
+          g_strconcat(target, ctx->mode == 1 ? ".bak" : ".draft", NULL);
+      g_free(target);
+      target = sibling;
+    }
+    char *replacement =
+        ctx->mode == 2 ? contents(target)
+                       : g_strdup_printf("{\"version\":5,\"id\":\"%s\","
+                                         "\"name\":\"newer external revision\","
+                                         "\"revision\":99,\"objects\":[]}",
+                                         ctx->id);
+    if (ctx->mode == 3) {
+      int fd = open(target, O_WRONLY | O_TRUNC | O_CLOEXEC);
+      g_assert_cmpint(fd, >=, 0);
+      g_assert_cmpint(write(fd, replacement, strlen(replacement)), ==,
+                      (ssize_t)strlen(replacement));
+      close(fd);
+    } else {
+      GStatBuf before, after;
+      g_assert_cmpint(g_stat(target, &before), ==, 0);
+      g_assert_true(g_file_set_contents(target, replacement, -1, NULL));
+      g_assert_cmpint(g_stat(target, &after), ==, 0);
+      g_assert_true(before.st_ino != after.st_ino);
+    }
+    ctx->fired = TRUE;
+    g_free(replacement);
+    g_free(target);
+  } else if (!strcmp(stage, "before-unlink") && ctx->mode == 4) {
+    g_assert_cmpint(chmod(dir, 0500), ==, 0);
+    ctx->fired = TRUE;
+  } else if (!strcmp(stage, "before-unlink") && ctx->mode == 5) {
+    char *claim = g_build_filename(dir, name, NULL);
+    g_assert_true(g_file_set_contents(
+        claim, "{\"id\":\"claimed replacement\",\"objects\":[]}", -1, NULL));
+    g_assert_true(g_file_set_contents(
+        ctx->original, "{\"id\":\"new owner at original\",\"objects\":[]}", -1,
+        NULL));
+    g_free(claim);
+    ctx->fired = TRUE;
+  } else if (!strcmp(stage, "unlink-entry") && ctx->mode == 6 &&
+             ++ctx->deletes == 2) {
+    /* Backup removal succeeded; fail removal and restoration of the rest. */
+    g_assert_cmpint(chmod(dir, 0500), ==, 0);
+    ctx->fired = TRUE;
+  }
+}
+
+static void draft_preclaim_identity(void) {
+  char *dir = root();
+  char *saved_xdg = g_strdup(g_getenv("XDG_DATA_HOME"));
+  g_setenv("XDG_DATA_HOME", dir, TRUE);
+  char *drawings = g_build_filename(dir, LD_STORAGE_ID, "drawings", NULL);
+  for (int mode = 0; mode < 4; mode++) {
+    char *id = NULL, *path = make_owned_draft(drawings, &id);
+    char *bak = g_strconcat(path, ".bak", NULL);
+    char *marker = g_strconcat(path, ".draft", NULL);
+    char *dest = g_strdup_printf("%s/destination-%d.ldv.json", dir, mode);
+    Doc *active = doc_new("Promotion");
+    g_assert_true(doc_load(active, path, NULL));
+    g_assert_true(doc_save_as(active, dest, NULL));
+    RepairCtx ctx = {.mode = mode, .id = id};
+    doc_cleanup_set_test_hook(repair_hook, &ctx);
+    GError *error = NULL;
+    g_assert_false(doc_remove_owned_draft(path, id, dest, &error));
+    doc_cleanup_set_test_hook(NULL, NULL);
+    g_assert_true(ctx.fired);
+    g_assert_nonnull(error);
+    g_clear_error(&error);
+    expect_exists(path, TRUE);
+    expect_exists(bak, TRUE);
+    expect_exists(marker, TRUE);
+    if (mode != 2) {
+      char *newer = contents(mode == 1 ? bak : path);
+      g_assert_nonnull(strstr(newer, "newer external revision"));
+      g_free(newer);
+    }
+    char *destination = contents(dest);
+    g_assert_null(strstr(destination, "newer external revision"));
+    g_free(destination);
+    g_assert_cmpstr(active->path, ==, dest);
+    g_assert_false(active->dirty);
+    doc_free(active);
+    g_free(path);
+    g_free(id);
+    g_free(bak);
+    g_free(marker);
+    g_free(dest);
+  }
+  g_free(drawings);
+  if (saved_xdg)
+    g_setenv("XDG_DATA_HOME", saved_xdg, TRUE);
+  else
+    g_unsetenv("XDG_DATA_HOME");
+  g_free(saved_xdg);
+  remove_tree(dir);
+  g_free(dir);
+}
+
+static void draft_rollback_recovery(void) {
+  char *dir = root();
+  char *saved_xdg = g_strdup(g_getenv("XDG_DATA_HOME"));
+  g_setenv("XDG_DATA_HOME", dir, TRUE);
+  char *drawings = g_build_filename(dir, LD_STORAGE_ID, "drawings", NULL);
+  for (int mode = 4; mode <= 6; mode++) {
+    if (geteuid() == 0 && mode != 5)
+      continue; /* root bypasses the permission-loss injection. */
+    char *id = NULL, *path = make_owned_draft(drawings, &id);
+    char *bak = g_strconcat(path, ".bak", NULL);
+    char *marker = g_strconcat(path, ".draft", NULL);
+    char *dest = g_strdup_printf("%s/destination-%d.ldv.json", dir, mode);
+    Doc *active = doc_new("Promotion");
+    g_assert_true(doc_load(active, path, NULL));
+    g_assert_true(doc_save_as(active, dest, NULL));
+    RepairCtx ctx = {.mode = mode, .original = path};
+    doc_cleanup_set_test_hook(repair_hook, &ctx);
+    GError *error = NULL;
+    g_assert_false(doc_remove_owned_draft(path, id, dest, &error));
+    doc_cleanup_set_test_hook(NULL, NULL);
+    g_assert_true(ctx.fired);
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "Recovery file:"));
+    g_assert_cmpint(chmod(drawings, 0700), ==, 0);
+    guint claims = 0;
+    GDir *scan = g_dir_open(drawings, 0, NULL);
+    const char *name;
+    while ((name = g_dir_read_name(scan))) {
+      if (!g_str_has_prefix(name, ".sidesketch-claim-"))
+        continue;
+      claims++;
+      g_assert_true(g_str_has_suffix(name, ".held"));
+      g_assert_false(g_str_has_suffix(name, ".ldv.json"));
+      const char *original_name = strstr(name, "--");
+      g_assert_nonnull(original_name);
+      original_name += 2;
+      char *original_base = g_strndup(original_name, strlen(original_name) - 5);
+      char *original = g_build_filename(drawings, original_base, NULL);
+      char *retained = g_build_filename(drawings, name, NULL);
+      char *mapping = g_strdup_printf("Original: %s\nRecovery file: %s",
+                                      original, retained);
+      g_assert_nonnull(strstr(error->message, mapping));
+      char *data = contents(retained);
+      if (mode == 5) {
+        g_assert_cmpstr(original, ==, path);
+        g_assert_nonnull(strstr(data, "claimed replacement"));
+        char *new_owner = contents(path);
+        g_assert_nonnull(strstr(new_owner, "new owner at original"));
+        g_free(new_owner);
+        g_unlink(
+            retained); /* Preserve the new owner; discard test-only claim. */
+      } else {
+        expect_exists(original, FALSE);
+        g_assert_cmpint(g_rename(retained, original), ==, 0);
+      }
+      g_free(data);
+      g_free(original_base);
+      g_free(original);
+      g_free(retained);
+      g_free(mapping);
+    }
+    g_dir_close(scan);
+    g_assert_cmpuint(claims, ==, mode == 4 ? 3 : mode == 5 ? 1 : 2);
+    expect_exists(path, TRUE);
+    expect_exists(marker, TRUE);
+    expect_exists(bak, mode != 6);
+    expect_exists(dest, TRUE);
+    g_assert_cmpstr(active->path, ==, dest);
+    g_assert_false(active->dirty);
+    if (mode != 5)
+      g_assert_true(doc_is_owned_draft(path, id));
+    g_clear_error(&error);
+    doc_free(active);
+    g_free(path);
+    g_free(id);
+    g_free(bak);
+    g_free(marker);
+    g_free(dest);
+  }
+
+  /* A long basename must fail before even the first claim is renamed. */
+  char *long_base = g_strnfill(210, 'a');
+  char *filename = g_strconcat(long_base, ".ldv.json", NULL);
+  char *path = g_build_filename(drawings, filename, NULL);
+  char *marker = g_strconcat(path, ".draft", NULL);
+  Doc *long_doc = doc_new("Long basename");
+  g_assert_true(doc_lock(long_doc, path, NULL));
+  g_assert_true(doc_save(long_doc, NULL));
+  g_assert_true(doc_mark_owned_draft(long_doc, NULL));
+  GError *error = NULL;
+  g_assert_false(doc_remove_owned_draft(path, long_doc->id, NULL, &error));
+  g_assert_nonnull(strstr(error->message, "too long"));
+  g_clear_error(&error);
+  expect_exists(path, TRUE);
+  expect_exists(marker, TRUE);
+  GDir *scan = g_dir_open(drawings, 0, NULL);
+  const char *name;
+  while ((name = g_dir_read_name(scan)))
+    g_assert_false(g_str_has_prefix(name, ".sidesketch-claim-"));
+  g_dir_close(scan);
+  doc_free(long_doc);
+  g_free(filename);
+  g_free(long_base);
+  g_free(path);
+  g_free(marker);
+  g_free(drawings);
+  if (saved_xdg)
+    g_setenv("XDG_DATA_HOME", saved_xdg, TRUE);
+  else
+    g_unsetenv("XDG_DATA_HOME");
+  g_free(saved_xdg);
+  remove_tree(dir);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -835,5 +1063,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/io/draft-fifo-nonblocking", draft_fifo_nonblocking);
   g_test_add_func("/io/draft-replacement-during-cleanup",
                   draft_replacement_during_cleanup);
+  g_test_add_func("/io/draft-preclaim-identity", draft_preclaim_identity);
+  g_test_add_func("/io/draft-rollback-recovery", draft_rollback_recovery);
   return g_test_run();
 }

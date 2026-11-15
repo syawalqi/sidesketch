@@ -239,6 +239,11 @@ Coordinates are world coordinates; zoom and panning never alter them.
   Saving a duplicate (**Duplicate…**), running **Save As** on an existing named
   drawing, or saving over the same path leaves existing source files intact;
   unmarked legacy files, aliases, and replaced files are never removed.
+  If cleanup cannot restore a held file, the nonfatal error dialog lists its
+  original path and recovery location. Retained files use self-describing
+  `.sidesketch-claim-<uuid>--<original filename>.held` names and stay out of Home.
+  After fixing the reported filesystem problem, move a recovery file back only
+  when its original path is free; keep any newer file already at that path.
 - Each save uses a durable temporary file and atomic rename, retaining one
   `.bak` copy of the previous successful JSON save for formats 1–5. File and
   parent-directory synchronization must succeed before a save is reported as

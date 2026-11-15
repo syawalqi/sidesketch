@@ -1952,6 +1952,17 @@ static void on_recover_action_done(App *a, int choice, gpointer user_data) {
   g_free(folder);
 }
 
+static void show_draft_cleanup_warning(App *a, const GError *error) {
+  const char *message =
+      "Drawing saved; the previous draft could not be removed.";
+  if (a->status)
+    gtk_label_set_text(GTK_LABEL(a->status), message);
+  const char *buttons[] = {"OK", NULL};
+  ui_async_alert(a, a->doc ? a->doc->generation : 0, message,
+                 error ? error->message : "The saved destination is safe.",
+                 buttons, 0, 0, NULL, NULL, NULL);
+}
+
 static gboolean save_doc_to_path(App *a, const char *p,
                                  gboolean promote_owned_draft) {
   if (!a || !a->doc || !p || !*p)
@@ -2004,13 +2015,9 @@ static gboolean save_doc_to_path(App *a, const char *p,
     }
     save_settings(a);
     app_refresh(a);
-    if (!cleanup_ok) {
-      g_clear_error(&cleanup_error);
-      if (a->status)
-        gtk_label_set_text(
-            GTK_LABEL(a->status),
-            "Drawing saved; the previous draft could not be removed.");
-    }
+    if (!cleanup_ok)
+      show_draft_cleanup_warning(a, cleanup_error);
+    g_clear_error(&cleanup_error);
     return TRUE;
   }
   if (retained_lock_fd >= 0)

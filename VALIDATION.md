@@ -1990,3 +1990,37 @@ Verified sequentially after focused cleanup-claim and non-blocking FIFO hardenin
 - `python3 tests/recovery.py`: 3 recovery tests passed (named recovery preserves `.bak` without creating `.draft`; damaged internal draft recovery preserves `.draft`).
 - `python3 tests/saved_open.py`: `test_02`–`test_06` (including `test_06_draft_ownership_markers_and_saved_isolation`) passed; `test_01_preserve_file_and_reuse_live_state` hit a tiled-desktop viewport mismatch (`776x748` vs `1536x766`) when opening two windows on the live workspace. Focused `SavedOpenTests.test_06_draft_ownership_markers_and_saved_isolation` passed cleanly.
 - Sanitizer checks (`-fsanitize=address,undefined,float-cast-overflow`, `GSK_RENDERER=cairo`): `test-io-sanitize` (`detect_leaks=1`, 10/10), `test-ui-sanitize` (`CP3`–`CP7`), and `sidesketch-sanitize` on `recovery.py` (3/3), `integration.py` (27/27), and focused `SavedOpenTests.test_06_draft_ownership_markers_and_saved_isolation` passed.
+
+### Codex follow-up to `9bb0cd7`: same-ID identity and rollback recovery
+
+Cleanup now retains the initial marker/draft/matching-backup descriptors and
+requires the claimed entries to match those held inodes, sizes, and mtimes.
+Same-ID atomic replacements and in-place changes fail safely. The cleanup uses
+one exit path to close verification descriptors and restore remaining claims.
+Successful removals clear their claim immediately, so partial deletion does not
+report an already deleted backup as recoverable.
+
+Failed restoration preserves the original basename in
+`.sidesketch-claim-<uuid>--<original filename>.held`, reports every failed
+original-to-recovery mapping in `GError`, and displays those details in a
+nonfatal dialog while keeping the destination saved/active. Claim-name lengths
+are checked before the first rename; no drawing or public MCP format changes.
+
+Fresh post-edit evidence: `build/draft-repair-evidence/README.md` and
+`results.json` record exact commands, environment overrides, exits and logs:
+
+- Warning-free `make -j2 all build/test-ui build/test-io-sanitize build/test-ui-sanitize`.
+- `make check-headless`: 58 core, 9 visual, **12 I/O**, 6 stress, 3 protocol, 8 discovery and 12 HTML checks passed.
+- `ASAN_OPTIONS=detect_leaks=1 ./build/test-io-sanitize`: **12/12 passed**, including same-ID marker/draft/backup replacements, in-place edits, permission loss after claiming, original-path collisions, partial cleanup, recovery mappings, and long-name preservation.
+- `GSK_RENDERER=cairo python3 tests/run-ui.py`: full native suite including CP6/CP7 passed.
+- `ASAN_OPTIONS=detect_leaks=0 GSK_RENDERER=cairo SIDESKETCH_UI_TEST_BIN=build/test-ui-sanitize python3 tests/run-ui.py`: full native suite including CP6/CP7 passed.
+- `python3 tests/integration.py`: **27/27**; `python3 tests/saved_open.py`: **6/6**; `python3 tests/recovery.py`: **3/3**, all passed.
+
+The first native run reproduced the existing CP6 zero-width allocation
+assertion (`ui-initial.log`). The test now waits at most one second for header
+allocation, retaining every original assertion. A subsequent **default-renderer**
+normal run still failed on the GDK frame-clock warning
+`gdk_frame_timings_throttling_hint` / `GDK_FRAME_PREPARING` (`ui.log`, exit 250).
+That result is preserved as failed; passing normal/sanitized Cairo runs do not
+make the default-renderer gate pass. The cause remains uninvestigated here.
+No merge, install, push, release, or new benchmark claim accompanied this repair.

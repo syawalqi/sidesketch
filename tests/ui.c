@@ -2928,6 +2928,15 @@ static void assert_header_usable(App *a, gboolean expect_visible) {
   if (!expect_visible)
     return;
 
+  /* Mapping precedes the frame that allocates a newly revealed header. Wait
+   * for that frame, keeping the original geometry assertions below intact. */
+  gint64 allocation_deadline = g_get_monotonic_time() + 1000000;
+  while ((gtk_widget_get_width(hdr) <= 200 ||
+          gtk_widget_get_height(hdr) < 32) &&
+         g_get_monotonic_time() < allocation_deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
   int hw = gtk_widget_get_width(hdr);
   int hh = gtk_widget_get_height(hdr);
   g_assert_cmpint(hw, >, 200);
@@ -3198,6 +3207,41 @@ static gboolean ptr_array_has_path(const GPtrArray *arr, const char *path) {
   }
   return FALSE;
 }
+static gboolean widget_has_label_text(GtkWidget *root, const char *text) {
+  if (GTK_IS_LABEL(root) && strstr(gtk_label_get_text(GTK_LABEL(root)), text))
+    return TRUE;
+  for (GtkWidget *child = gtk_widget_get_first_child(root); child;
+       child = gtk_widget_get_next_sibling(child))
+    if (widget_has_label_text(child, text))
+      return TRUE;
+  return FALSE;
+}
+
+static void assert_draft_cleanup_details(App *a, const char *text) {
+  gint64 deadline = g_get_monotonic_time() + 3000000;
+  gboolean found = FALSE;
+  while (!found && g_get_monotonic_time() < deadline) {
+    pump_gtk();
+    GList *windows = gtk_window_list_toplevels();
+    for (GList *l = windows; l; l = l->next) {
+      GtkWidget *w = l->data;
+      if (GTK_IS_WINDOW(w) && gtk_widget_get_mapped(w) &&
+          gtk_window_get_transient_for(GTK_WINDOW(w)) ==
+              GTK_WINDOW(a->window) &&
+          widget_has_label_text(w, text)) {
+        found = TRUE;
+        click_button(find_button_by_label(w, "OK"));
+        break;
+      }
+    }
+    g_list_free(windows);
+    if (!found)
+      g_usleep(1000);
+  }
+  g_assert_true(found);
+  wait_until_transient_closed(a, NULL);
+}
+
 static void cp7_draft_save_promotion(App *a) {
   char *saved_before = g_strdup(a->doc->path);
   gboolean saved_ok = app_save(a);
@@ -3348,6 +3392,19 @@ static void cp7_draft_save_promotion(App *a) {
     g_assert_true(g_file_test(draft2, G_FILE_TEST_IS_REGULAR));
     g_assert_true(g_file_test(draft2_bak, G_FILE_TEST_IS_REGULAR));
     g_assert_true(g_file_test(draft2_marker, G_FILE_TEST_IS_REGULAR));
+    assert_draft_cleanup_details(a, "Cannot claim");
+
+    /* Recovery mappings must remain visible after the originating GError is
+     * freed, without making the successfully saved destination dirty. */
+    GError *recovery_error = g_error_new_literal(
+        LD_ERROR, 1, "Original: /original/draft.ldv.json\n"
+                     "Recovery file: /retained/.sidesketch-claim-test--draft.ldv.json.held");
+    show_draft_cleanup_warning(a, recovery_error);
+    g_clear_error(&recovery_error);
+    assert_draft_cleanup_details(
+        a, "Recovery file: /retained/.sidesketch-claim-test--draft.ldv.json.held");
+    g_assert_true(same_doc_path(a->doc->path, fail_dest));
+    g_assert_false(a->doc->dirty);
     g_free(fail_dest);
   }
 

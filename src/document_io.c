@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
+#include <limits.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -386,62 +387,93 @@ gboolean doc_is_owned_draft(const char *path, const char *expected_doc_id) {
   return ok;
 }
 
+/* The original basename remains recoverable even if rollback cannot rename a
+ * claim back, or the process exits. .held keeps it out of Home discovery. */
+static gboolean claim_name_fits(int dir_fd, const char *name, GError **error) {
+  long limit = fpathconf(dir_fd, _PC_NAME_MAX);
+  if (limit < 0)
+    limit = NAME_MAX;
+  gsize length = strlen(".sidesketch-claim-") + 36 + strlen("--") +
+                 strlen(name) + strlen(".held");
+  return length <= (gsize)limit ||
+         fail(error, "Draft filename is too long for safe cleanup: %s", name);
+}
+
 static gboolean claim_dir_entry(int dir_fd, const char *orig_name,
-                                char **out_claim, int *out_errno,
-                                GError **error) {
+                                char **out_claim, GError **error) {
   for (int i = 0; i < 32; i++) {
     char *uuid = g_uuid_string_random();
-    char *tmp = g_strdup_printf(".sidesketch-claim-%s", uuid);
+    char *tmp =
+        g_strdup_printf(".sidesketch-claim-%s--%s.held", uuid, orig_name);
     g_free(uuid);
     if (renameat2(dir_fd, orig_name, dir_fd, tmp, RENAME_NOREPLACE) == 0) {
       *out_claim = tmp;
-      if (out_errno)
-        *out_errno = 0;
       return TRUE;
     }
     int saved = errno;
     g_free(tmp);
     if (saved == EEXIST)
       continue;
-    if (out_errno)
-      *out_errno = saved;
     return fail(error, "Cannot claim %s for removal: %s", orig_name,
                 g_strerror(saved));
   }
-  if (out_errno)
-    *out_errno = EEXIST;
   return fail(error, "Cannot allocate unique claim name for %s", orig_name);
 }
 
-static void restore_claim(int dir_fd, char **claim_name, const char *orig_name) {
+static gboolean restore_claim(int dir_fd, char **claim_name,
+                              const char *orig_name, int *saved_errno) {
   if (!*claim_name)
-    return;
-  /* RENAME_NOREPLACE ensures a newer file at orig_name is never clobbered. */
-  if (renameat2(dir_fd, *claim_name, dir_fd, orig_name, RENAME_NOREPLACE) == 0)
+    return TRUE;
+  /* A newer file at orig_name must never be clobbered. On failure the caller
+   * still owns the claim name and must report its recovery location. */
+  if (renameat2(dir_fd, *claim_name, dir_fd, orig_name, RENAME_NOREPLACE) ==
+      0) {
     g_clear_pointer(claim_name, g_free);
-  else
-    g_clear_pointer(claim_name, g_free);
+    return TRUE;
+  }
+  *saved_errno = errno;
+  return FALSE;
 }
 
-static gboolean stat_matches_at(int dir_fd, const char *name,
-                                const struct stat *expected_st) {
-  struct stat st;
-  return fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
-         same_stat_identity(&st, expected_st) && st.st_nlink == 1;
+typedef struct {
+  const char *name;
+  char *claim;
+  int fd;
+  struct stat verified;
+} DraftCleanupEntry;
+
+static gboolean same_verified_state(const struct stat *a,
+                                    const struct stat *b) {
+  /* Renaming changes ctime, so compare mtime/size as well as the held inode.
+   * Holding the original descriptor prevents inode reuse across verification.
+   */
+  return same_stat_identity(a, b) && S_ISREG(b->st_mode) && b->st_nlink == 1 &&
+         a->st_size == b->st_size && a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+         a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
+}
+
+static gboolean claim_matches_verified(int dir_fd, DraftCleanupEntry *entry) {
+  struct stat at_name, at_fd;
+  return fstatat(dir_fd, entry->claim, &at_name, AT_SYMLINK_NOFOLLOW) == 0 &&
+         fstat(entry->fd, &at_fd) == 0 &&
+         same_verified_state(&entry->verified, &at_name) &&
+         same_verified_state(&entry->verified, &at_fd);
 }
 
 gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
                                 const char *dest_path, GError **error) {
   if (!path_in_internal_drawings_dir(path))
     return fail(error, "Path is not an internal draft");
-  char *parent = g_path_get_dirname(path);
+  char *raw_parent = g_path_get_dirname(path);
+  char *parent = g_canonicalize_filename(raw_parent, NULL);
+  g_free(raw_parent);
   char *base = g_path_get_basename(path);
-  if (!*base || !strcmp(base, ".") || !strcmp(base, "..") || strchr(base, '/')) {
+  if (!*base || !strcmp(base, ".") || !strcmp(base, "..") ||
+      strchr(base, '/')) {
     g_free(parent);
     g_free(base);
     return fail(error, "Invalid draft filename");
   }
-
   int dir_fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (dir_fd < 0) {
     int saved = errno;
@@ -452,8 +484,7 @@ gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
   }
 
   struct stat dest_st = {0}, dest_bak_st = {0};
-  const struct stat *dest_st_ptr = NULL;
-  const struct stat *dest_bak_st_ptr = NULL;
+  const struct stat *dest_st_ptr = NULL, *dest_bak_st_ptr = NULL;
   if (dest_path && *dest_path) {
     if (g_lstat(dest_path, &dest_st) == 0)
       dest_st_ptr = &dest_st;
@@ -463,147 +494,112 @@ gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
     g_free(dest_bak);
   }
 
-  char *doc_id = NULL;
-  if (!verify_owned_draft_at(dir_fd, base, expected_doc_id, dest_st_ptr,
-                             &doc_id)) {
-    close(dir_fd);
-    g_free(parent);
-    g_free(base);
-    return fail(error, "Previous draft could not be verified for removal");
-  }
-
   char *marker_name = draft_marker_path(base);
   char *bak_name = g_strconcat(base, ".bak", NULL);
-  char *bak_id = NULL;
-  gboolean expect_bak = read_document_id_at(dir_fd, bak_name, dest_bak_st_ptr,
-                                            NULL, NULL, &bak_id, NULL) &&
-                        !strcmp(bak_id, doc_id);
-  g_free(bak_id);
+  /* Claim marker first, then draft, then matching backup. Delete in reverse. */
+  DraftCleanupEntry entries[] = {{.name = marker_name, .fd = -1},
+                                 {.name = base, .fd = -1},
+                                 {.name = bak_name, .fd = -1}};
+  char *doc_id = NULL, *draft_id = NULL, *bak_id = NULL;
+  GError *local_error = NULL;
+  gboolean ok = FALSE;
+  guint count = 2;
+
+  if (!verify_marker_at(dir_fd, marker_name, base, expected_doc_id,
+                        &entries[0].fd, &entries[0].verified, &doc_id) ||
+      !read_document_id_at(dir_fd, base, dest_st_ptr, &entries[1].fd,
+                           &entries[1].verified, &draft_id, NULL) ||
+      strcmp(draft_id, doc_id)) {
+    fail(&local_error, "Previous draft could not be verified for removal");
+    goto finish;
+  }
+  if (read_document_id_at(dir_fd, bak_name, dest_bak_st_ptr, &entries[2].fd,
+                          &entries[2].verified, &bak_id, NULL) &&
+      !strcmp(bak_id, doc_id))
+    count = 3;
+
+  /* Check every name before performing any rename. Long names fail closed. */
+  for (guint i = 0; i < count; i++)
+    if (!claim_name_fits(dir_fd, entries[i].name, &local_error))
+      goto finish;
 
   invoke_cleanup_hook("before-claim", parent, base);
+  for (guint i = 0; i < count; i++)
+    if (!claim_dir_entry(dir_fd, entries[i].name, &entries[i].claim,
+                         &local_error))
+      goto finish;
 
-  char *claim_marker = NULL, *claim_draft = NULL, *claim_bak = NULL;
-  int claim_err = 0;
-  gboolean ok = claim_dir_entry(dir_fd, marker_name, &claim_marker, &claim_err,
-                                error) &&
-                claim_dir_entry(dir_fd, base, &claim_draft, &claim_err, error);
-  if (ok && expect_bak) {
-    GError *bak_claim_err = NULL;
-    if (!claim_dir_entry(dir_fd, bak_name, &claim_bak, &claim_err,
-                         &bak_claim_err)) {
-      if (claim_err == ENOENT) {
-        g_clear_error(&bak_claim_err);
-      } else {
-        g_propagate_error(error, bak_claim_err);
-        ok = FALSE;
-      }
+  for (guint i = 0; i < count; i++) {
+    if (!claim_matches_verified(dir_fd, &entries[i])) {
+      fail(&local_error, "Previous draft changed during cleanup");
+      goto finish;
     }
   }
+  invoke_cleanup_hook("before-unlink", parent, entries[1].claim);
+  for (guint i = 0; i < count; i++) {
+    if (!claim_matches_verified(dir_fd, &entries[i])) {
+      fail(&local_error, "Previous draft claim changed before removal");
+      goto finish;
+    }
+  }
+
+  for (guint i = count; i > 0; i--) {
+    DraftCleanupEntry *entry = &entries[i - 1];
+    invoke_cleanup_hook("unlink-entry", parent, entry->claim);
+    if (!claim_matches_verified(dir_fd, entry)) {
+      fail(&local_error, "Previous draft claim changed before removal");
+      goto finish;
+    }
+    if (unlinkat(dir_fd, entry->claim, 0) < 0) {
+      fail(&local_error, "Cannot remove %s: %s", entry->name,
+           g_strerror(errno));
+      goto finish;
+    }
+    g_clear_pointer(&entry->claim, g_free);
+  }
+  ok = TRUE;
+
+finish:
   if (!ok) {
-    restore_claim(dir_fd, &claim_bak, bak_name);
-    restore_claim(dir_fd, &claim_draft, base);
-    restore_claim(dir_fd, &claim_marker, marker_name);
-    close(dir_fd);
-    g_free(doc_id);
-    g_free(bak_name);
-    g_free(marker_name);
-    g_free(parent);
-    g_free(base);
-    return FALSE;
+    GString *restoration_errors = g_string_new(NULL);
+    for (guint i = count; i > 0; i--) {
+      DraftCleanupEntry *entry = &entries[i - 1];
+      int saved_errno = 0;
+      if (!restore_claim(dir_fd, &entry->claim, entry->name, &saved_errno)) {
+        char *original = g_build_filename(parent, entry->name, NULL);
+        char *retained = g_build_filename(parent, entry->claim, NULL);
+        g_string_append_printf(
+            restoration_errors,
+            "\n\nOriginal: %s\nRecovery file: %s\nCould not restore: %s",
+            original, retained, g_strerror(saved_errno));
+        g_free(original);
+        g_free(retained);
+      }
+    }
+    if (restoration_errors->len) {
+      GError *with_recovery = g_error_new(LD_ERROR, 1, "%s%s",
+                                          local_error ? local_error->message
+                                                      : "Draft cleanup failed",
+                                          restoration_errors->str);
+      g_clear_error(&local_error);
+      local_error = with_recovery;
+    }
+    g_string_free(restoration_errors, TRUE);
   }
-
-  int marker_fd = -1, draft_fd = -1, bak_fd = -1;
-  struct stat marker_st = {0}, draft_st = {0}, bak_st = {0};
-  char *claimed_doc_id = NULL, *claimed_draft_id = NULL, *claimed_bak_id = NULL;
-  gboolean verified =
-      verify_marker_at(dir_fd, claim_marker, base, doc_id, &marker_fd,
-                       &marker_st, &claimed_doc_id) &&
-      read_document_id_at(dir_fd, claim_draft, dest_st_ptr, &draft_fd,
-                          &draft_st, &claimed_draft_id, NULL) &&
-      !strcmp(claimed_draft_id, doc_id) &&
-      (!claim_bak ||
-       (read_document_id_at(dir_fd, claim_bak, dest_bak_st_ptr, &bak_fd,
-                            &bak_st, &claimed_bak_id, NULL) &&
-        !strcmp(claimed_bak_id, doc_id)));
-  g_free(claimed_doc_id);
-  g_free(claimed_draft_id);
-  g_free(claimed_bak_id);
-
-  if (!verified) {
-    if (bak_fd >= 0)
-      close(bak_fd);
-    if (draft_fd >= 0)
-      close(draft_fd);
-    if (marker_fd >= 0)
-      close(marker_fd);
-    restore_claim(dir_fd, &claim_bak, bak_name);
-    restore_claim(dir_fd, &claim_draft, base);
-    restore_claim(dir_fd, &claim_marker, marker_name);
-    close(dir_fd);
-    g_free(doc_id);
-    g_free(bak_name);
-    g_free(marker_name);
-    g_free(parent);
-    g_free(base);
-    return fail(error, "Previous draft changed during cleanup");
+  for (guint i = 0; i < G_N_ELEMENTS(entries); i++) {
+    if (entries[i].fd >= 0)
+      close(entries[i].fd);
+    g_free(entries[i].claim);
   }
-
-  invoke_cleanup_hook("before-unlink", parent, claim_draft);
-
-  gboolean same_inodes =
-      (!claim_bak || stat_matches_at(dir_fd, claim_bak, &bak_st)) &&
-      stat_matches_at(dir_fd, claim_draft, &draft_st) &&
-      stat_matches_at(dir_fd, claim_marker, &marker_st);
-  if (!same_inodes) {
-    if (bak_fd >= 0)
-      close(bak_fd);
-    if (draft_fd >= 0)
-      close(draft_fd);
-    if (marker_fd >= 0)
-      close(marker_fd);
-    restore_claim(dir_fd, &claim_bak, bak_name);
-    restore_claim(dir_fd, &claim_draft, base);
-    restore_claim(dir_fd, &claim_marker, marker_name);
-    close(dir_fd);
-    g_free(doc_id);
-    g_free(bak_name);
-    g_free(marker_name);
-    g_free(parent);
-    g_free(base);
-    return fail(error, "Previous draft claim changed before removal");
-  }
-
-  gboolean unlinked = TRUE;
-  if (claim_bak && unlinkat(dir_fd, claim_bak, 0) < 0 && errno != ENOENT) {
-    unlinked = fail(error, "Cannot remove draft backup: %s", g_strerror(errno));
-  }
-  if (unlinked && unlinkat(dir_fd, claim_draft, 0) < 0 && errno != ENOENT) {
-    unlinked = fail(error, "Cannot remove previous draft: %s", g_strerror(errno));
-  }
-  if (unlinked && unlinkat(dir_fd, claim_marker, 0) < 0 && errno != ENOENT) {
-    unlinked = fail(error, "Cannot remove draft marker: %s", g_strerror(errno));
-  }
-
-  if (bak_fd >= 0)
-    close(bak_fd);
-  if (draft_fd >= 0)
-    close(draft_fd);
-  if (marker_fd >= 0)
-    close(marker_fd);
-
-  if (!unlinked) {
-    restore_claim(dir_fd, &claim_bak, bak_name);
-    restore_claim(dir_fd, &claim_draft, base);
-    restore_claim(dir_fd, &claim_marker, marker_name);
-  }
-  g_free(claim_bak);
-  g_free(claim_draft);
-  g_free(claim_marker);
   close(dir_fd);
   g_free(doc_id);
+  g_free(draft_id);
+  g_free(bak_id);
   g_free(bak_name);
   g_free(marker_name);
   g_free(parent);
   g_free(base);
-  return unlinked;
+  if (local_error)
+    g_propagate_error(error, local_error);
+  return ok;
 }
