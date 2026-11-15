@@ -3116,6 +3116,259 @@ static void cp6_fullscreen_toolbar(App *a) {
   assert_header_usable(a, TRUE);
   g_print("CP6 fullscreen toolbar visibility and interactions passed.\n");
 }
+typedef struct {
+  const char *folder;
+  const char *filename;
+  gboolean cancel;
+  gboolean configured;
+  guint attempts;
+  guint settle;
+  gboolean done;
+} SaveAsChooserAuto;
+static gboolean respond_save_as_chooser(gpointer data) {
+  SaveAsChooserAuto *r = data;
+  g_assert_cmpuint(r->attempts++, <, 120);
+  GList *windows = gtk_window_list_toplevels();
+  for (GList *l = windows; l; l = l->next) {
+    GtkWidget *w = l->data;
+    if (!GTK_IS_WINDOW(w) || !gtk_widget_get_visible(w) ||
+        gtk_window_get_transient_for(GTK_WINDOW(w)) == NULL)
+      continue;
+    GtkWidget *fc = NULL;
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    fc = find_type(w, GTK_TYPE_FILE_CHOOSER);
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    if (!fc)
+      continue;
+    if (!gtk_widget_get_mapped(w) || r->settle++ < 4) {
+      g_list_free(windows);
+      return G_SOURCE_CONTINUE;
+    }
+    if (r->cancel) {
+      r->done = TRUE;
+      GtkWidget *cancel_btn = find_button_by_label(w, "Cancel");
+      if (cancel_btn)
+        click_button(cancel_btn);
+      else
+        gtk_window_close(GTK_WINDOW(w));
+      g_list_free(windows);
+      return G_SOURCE_REMOVE;
+    }
+    if (!r->configured) {
+      G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+      if (r->folder && *r->folder) {
+        GFile *gf = g_file_new_for_path(r->folder);
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(fc), gf, NULL);
+        g_object_unref(gf);
+      }
+      if (r->filename && *r->filename)
+        gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(fc), r->filename);
+      G_GNUC_END_IGNORE_DEPRECATIONS
+      r->configured = TRUE;
+      g_list_free(windows);
+      return G_SOURCE_CONTINUE;
+    }
+    GtkWidget *save_btn = find_button_by_label(w, "Save");
+    g_assert_nonnull(save_btn);
+    r->done = TRUE;
+    click_button(save_btn);
+    g_list_free(windows);
+    return G_SOURCE_REMOVE;
+  }
+  g_list_free(windows);
+  return G_SOURCE_CONTINUE;
+}
+static void run_save_as_action(App *a, const char *act, const char *folder,
+                               const char *filename, gboolean cancel) {
+  SaveAsChooserAuto resp = {
+      .folder = folder, .filename = filename, .cancel = cancel};
+  g_timeout_add(25, respond_save_as_chooser, &resp);
+  action(a, act);
+  wait_until_flag(&resp.done);
+  wait_until_transient_closed(a, NULL);
+  pump_gtk();
+}
+static gboolean ptr_array_has_path(const GPtrArray *arr, const char *path) {
+  if (!arr || !path)
+    return FALSE;
+  for (guint i = 0; i < arr->len; i++) {
+    const char *cur = g_ptr_array_index(arr, i);
+    if (!g_strcmp0(cur, path) || same_doc_path(cur, path))
+      return TRUE;
+  }
+  return FALSE;
+}
+static void cp7_draft_save_promotion(App *a) {
+  char *saved_before = g_strdup(a->doc->path);
+  gboolean saved_ok = app_save(a);
+  g_assert_true(saved_ok);
+
+  const char *documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+  g_assert_nonnull(documents);
+  char *dest_dir = g_build_filename(documents, "SideSketch", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(dest_dir, 0700), ==, 0);
+  char *draw_dir =
+      g_build_filename(g_get_user_data_dir(), LD_STORAGE_ID, "drawings", NULL);
+
+  /* 1. New internal draft gets ownership marker; Save As with .bak promotes
+   * to destination and deletes draft + .bak + .draft without touching
+   * removed_recent_paths. */
+  action(a, "new");
+  pump_gtk();
+  g_assert_nonnull(a->doc->path);
+  char *draft1 = g_strdup(a->doc->path);
+  char *draft1_id = g_strdup(a->doc->id);
+  char *draft1_bak = g_strconcat(draft1, ".bak", NULL);
+  char *draft1_marker = g_strconcat(draft1, ".draft", NULL);
+  g_assert_true(doc_is_owned_draft(draft1, draft1_id));
+  g_assert_true(g_file_test(draft1_marker, G_FILE_TEST_IS_REGULAR));
+
+  drag(a, "rectangle", 240, 180, 400, 260, 0);
+  g_assert_cmpuint(a->doc->shapes->len, ==, 1);
+  g_assert_true(app_save(a));
+  g_assert_true(g_file_test(draft1_bak, G_FILE_TEST_IS_REGULAR));
+
+  char *dest1 = g_build_filename(dest_dir, "My Design.ldv.json", NULL);
+  char *dest1_bak = g_strconcat(dest1, ".bak", NULL);
+  g_unlink(dest1);
+  g_unlink(dest1_bak);
+  run_save_as_action(a, "saveas", dest_dir, "My Design.ldv.json", FALSE);
+
+  g_assert_true(same_doc_path(a->doc->path, dest1));
+  g_assert_false(a->doc->dirty);
+  g_assert_true(g_file_test(dest1, G_FILE_TEST_IS_REGULAR));
+  g_assert_false(g_file_test(draft1, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(draft1_bak, G_FILE_TEST_EXISTS));
+  g_assert_false(g_file_test(draft1_marker, G_FILE_TEST_EXISTS));
+
+  /* Subsequent edits and saves target destination and build dest1.bak cleanly. */
+  drag(a, "ellipse", 480, 180, 580, 260, 0);
+  g_assert_true(app_save(a));
+  g_assert_true(g_file_test(dest1_bak, G_FILE_TEST_IS_REGULAR));
+  g_assert_false(g_file_test(draft1, G_FILE_TEST_EXISTS));
+
+  /* Home discovery & settings recents exclude deleted draft without putting it
+   * into user removed_recent_paths. */
+  action(a, "home");
+  pump_gtk();
+  for (int i = 0; i < 400 && ui_start_has_discovery_pending(a); i++) {
+    g_main_context_iteration(NULL, FALSE);
+    g_usleep(1000);
+  }
+  pump_gtk();
+  g_assert_false(ui_start_has_discovery_pending(a));
+  g_assert_true(ptr_array_has_path(ui_start_recent_paths(a), dest1));
+  g_assert_false(ptr_array_has_path(ui_start_recent_paths(a), draft1));
+  g_assert_false(ptr_array_has_path(ui_start_removed_paths(a), draft1));
+  char *settings_json = NULL;
+  g_assert_true(
+      g_file_get_contents(a->settings_path, &settings_json, NULL, NULL));
+  g_assert_nonnull(strstr(settings_json, "My Design.ldv.json"));
+  g_assert_null(strstr(settings_json, draft1));
+  g_free(settings_json);
+  click_button(ui_shell_return_button(a));
+  pump_gtk();
+
+  /* 2. Save As on existing named drawing preserves dest1 and dest1.bak. */
+  char *dest2 = g_build_filename(dest_dir, "My Design Copy.ldv.json", NULL);
+  g_unlink(dest2);
+  g_assert_true(save_doc_to_path(a, dest2, TRUE));
+  pump_gtk();
+  g_assert_true(same_doc_path(a->doc->path, dest2));
+  g_assert_true(g_file_test(dest1, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(dest1_bak, G_FILE_TEST_IS_REGULAR));
+
+  /* 3. Duplicate on an owned draft keeps both original draft and copy. */
+  action(a, "new");
+  pump_gtk();
+  char *draft2 = g_strdup(a->doc->path);
+  char *draft2_bak = g_strconcat(draft2, ".bak", NULL);
+  char *draft2_marker = g_strconcat(draft2, ".draft", NULL);
+  drag(a, "rectangle", 240, 180, 360, 250, 0);
+  g_assert_true(app_save(a));
+  g_assert_true(g_file_test(draft2_bak, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(draft2_marker, G_FILE_TEST_IS_REGULAR));
+
+  char *dup_dest = g_build_filename(dest_dir, "Duplicated Draft.ldv.json", NULL);
+  g_unlink(dup_dest);
+  run_save_as_action(a, "duplicate", dest_dir, "Duplicated Draft.ldv.json",
+                     FALSE);
+  g_assert_true(same_doc_path(a->doc->path, dup_dest));
+  g_assert_true(g_file_test(dup_dest, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(draft2, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(draft2_bak, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(draft2_marker, G_FILE_TEST_IS_REGULAR));
+
+  /* 4. Cancelled Save As preserves owned draft, .bak, and .draft. */
+  open_doc(a, draft2);
+  pump_gtk();
+  g_assert_true(same_doc_path(a->doc->path, draft2));
+  run_save_as_action(a, "saveas", dest_dir, "Never Created.ldv.json", TRUE);
+  g_assert_true(same_doc_path(a->doc->path, draft2));
+  g_assert_true(g_file_test(draft2, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(draft2_bak, G_FILE_TEST_IS_REGULAR));
+  g_assert_true(g_file_test(draft2_marker, G_FILE_TEST_IS_REGULAR));
+
+  /* 5. Unmarked legacy Untitled file in drawings/ stays intact after Save As. */
+  char *legacy = g_build_filename(draw_dir, "untitled-legacy-ui.ldv.json", NULL);
+  g_assert_true(g_file_set_contents(
+      legacy,
+      "{\"version\":5,\"id\":\"legacy-ui-doc\",\"name\":\"Untitled\","
+      "\"revision\":1,\"objects\":[]}\n",
+      -1, NULL));
+  open_doc(a, legacy);
+  pump_gtk();
+  char *legacy_copy = g_build_filename(dest_dir, "Legacy Copy.ldv.json", NULL);
+  g_unlink(legacy_copy);
+  g_assert_true(save_doc_to_path(a, legacy_copy, TRUE));
+  pump_gtk();
+  g_assert_true(same_doc_path(a->doc->path, legacy_copy));
+  g_assert_true(g_file_test(legacy, G_FILE_TEST_IS_REGULAR));
+  g_free(legacy_copy);
+  g_free(legacy);
+
+  /* 6. Cleanup failure after successful Save As keeps destination active and
+   * displays the non-fatal notice. */
+  if (geteuid() != 0) {
+    open_doc(a, draft2);
+    pump_gtk();
+    g_assert_true(doc_is_owned_draft(draft2, a->doc->id));
+    g_assert_cmpint(chmod(draw_dir, 0500), ==, 0);
+    char *fail_dest =
+        g_build_filename(dest_dir, "After Cleanup Fail.ldv.json", NULL);
+    g_unlink(fail_dest);
+    g_assert_true(save_doc_to_path(a, fail_dest, TRUE));
+    pump_gtk();
+    g_assert_true(same_doc_path(a->doc->path, fail_dest));
+    g_assert_true(g_file_test(fail_dest, G_FILE_TEST_IS_REGULAR));
+    g_assert_false(a->doc->dirty);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a->status)), ==,
+                    "Drawing saved; the previous draft could not be removed.");
+    g_assert_cmpint(chmod(draw_dir, 0700), ==, 0);
+    g_assert_true(g_file_test(draft2, G_FILE_TEST_IS_REGULAR));
+    g_assert_true(g_file_test(draft2_bak, G_FILE_TEST_IS_REGULAR));
+    g_assert_true(g_file_test(draft2_marker, G_FILE_TEST_IS_REGULAR));
+    g_free(fail_dest);
+  }
+
+  open_doc(a, saved_before);
+  pump_gtk();
+  g_free(draft2_marker);
+  g_free(draft2_bak);
+  g_free(draft2);
+  g_free(dup_dest);
+  g_free(dest2);
+  g_free(dest1_bak);
+  g_free(dest1);
+  g_free(draft1_marker);
+  g_free(draft1_bak);
+  g_free(draft1_id);
+  g_free(draft1);
+  g_free(draw_dir);
+  g_free(dest_dir);
+  g_free(saved_before);
+  g_print("CP7 draft save promotion and preservation passed.\n");
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   static gboolean verified_initial_home = FALSE;
@@ -3411,6 +3664,7 @@ static gboolean run_scenario(gpointer unused) {
     cp4_themes(a);
     cp5_home_and_recents(a);
     cp6_fullscreen_toolbar(a);
+    cp7_draft_save_promotion(a);
     /* Closing a fullscreen parent must unmap its popup first. GDK warnings
      * are fatal in this native suite, so this also guards teardown ordering. */
     gtk_window_fullscreen(GTK_WINDOW(a->window));

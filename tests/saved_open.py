@@ -231,6 +231,25 @@ class SavedOpenTests(unittest.TestCase):
                         os.kill(pid, signal.SIGTERM)
                     client.close()
 
+    def test_06_draft_ownership_markers_and_saved_isolation(self):
+        draft_state = self.app.state()
+        draft_path = Path(draft_state["path"])
+        self.assertTrue(draft_path.exists())
+        marker_path = Path(str(draft_path) + ".draft")
+        self.assertTrue(marker_path.exists(), "New app-created draft must have .draft marker")
+        marker = json.loads(marker_path.read_text())
+        self.assertEqual(marker["version"], 1)
+        self.assertEqual(marker["kind"], "sidesketch-internal-draft")
+        self.assertEqual(marker["document_id"], draft_state["id"])
+        self.assertEqual(marker["filename"], draft_path.name)
+
+        # Normal saved external files never receive .draft ownership markers.
+        named = self.file("named external")
+        opened = self.opened(named)
+        self.assertFalse(Path(str(named) + ".draft").exists())
+        self.client.data("save_canvas", canvas=opened["canvas"])
+        self.assertFalse(Path(str(named) + ".draft").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

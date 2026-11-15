@@ -306,6 +306,200 @@ static void directory_creation(void) {
   remove_tree(dir);
   g_free(dir);
 }
+static void expect_exists(const char *path, gboolean should_exist) {
+  GStatBuf st;
+  g_assert_true((g_lstat(path, &st) == 0) == should_exist);
+}
+static void draft_ownership_and_promotion(void) {
+  char *root_dir = root();
+  char *xdg = g_build_filename(root_dir, "xdg", NULL);
+  const char *prev_xdg = g_getenv("XDG_DATA_HOME");
+  char *saved_xdg = g_strdup(prev_xdg);
+  g_setenv("XDG_DATA_HOME", xdg, TRUE);
+
+  char *drawings = g_build_filename(xdg, LD_STORAGE_ID, "drawings", NULL);
+  char *external = g_build_filename(root_dir, "external", NULL);
+  g_assert_cmpint(g_mkdir_with_parents(external, 0700), ==, 0);
+
+  /* 1. Owned draft marker creation, JSON fields, and restart recognition. */
+  Doc *draft = doc_new("Untitled");
+  char *orig_id = g_strdup(draft->id);
+  char *draft_path =
+      g_strdup_printf("%s/untitled-%s.ldv.json", drawings, orig_id);
+  g_assert_true(doc_lock(draft, draft_path, NULL));
+  g_assert_true(doc_save(draft, NULL));
+  draft->dirty = TRUE;
+  draft->rev++;
+  g_assert_true(doc_save(draft, NULL)); /* Creates draft.bak */
+  g_assert_true(doc_mark_owned_draft(draft, NULL));
+
+  char *draft_bak = g_strconcat(draft_path, ".bak", NULL);
+  char *draft_marker = g_strconcat(draft_path, ".draft", NULL);
+  char *draft_lock = g_strconcat(draft_path, ".lock", NULL);
+  expect_exists(draft_path, TRUE);
+  expect_exists(draft_bak, TRUE);
+  expect_exists(draft_marker, TRUE);
+  expect_exists(draft_lock, TRUE);
+
+  char *marker_text = contents(draft_marker);
+  JsonNode *mnode = json_parse(marker_text, NULL);
+  g_assert_nonnull(mnode);
+  JsonObject *mo = json_node_get_object(mnode);
+  g_assert_cmpint(json_object_get_int_member(mo, "version"), ==, 1);
+  g_assert_cmpstr(jstr(mo, "kind", ""), ==, "sidesketch-internal-draft");
+  g_assert_cmpstr(jstr(mo, "document_id", ""), ==, orig_id);
+  char *base = g_path_get_basename(draft_path);
+  g_assert_cmpstr(jstr(mo, "filename", ""), ==, base);
+  g_free(base);
+  json_node_free(mnode);
+  g_free(marker_text);
+
+  g_assert_true(doc_is_owned_draft(draft_path, orig_id));
+  doc_free(draft); /* End initial process lock before simulated restart. */
+
+  /* Restart simulation: reload from disk in a fresh Doc. */
+  Doc *reloaded = doc_new("Untitled");
+  g_assert_true(doc_load(reloaded, draft_path, NULL));
+  g_assert_cmpstr(reloaded->id, ==, orig_id);
+  g_assert_true(doc_is_owned_draft(reloaded->path, reloaded->id));
+
+  /* 2. Preserve unmarked legacy files, external files, symlinks, hardlinks,
+   * and replaced files. */
+  char *legacy = g_build_filename(drawings, "untitled-legacy.ldv.json", NULL);
+  char *legacy_bak = g_strconcat(legacy, ".bak", NULL);
+  g_assert_true(g_file_set_contents(
+      legacy, "{\"version\":5,\"id\":\"legacy-1\",\"objects\":[]}", -1, NULL));
+  g_assert_true(g_file_set_contents(
+      legacy_bak, "{\"version\":5,\"id\":\"legacy-1\",\"objects\":[]}", -1,
+      NULL));
+  g_assert_false(doc_is_owned_draft(legacy, NULL));
+  g_assert_true(doc_remove_owned_draft(legacy, NULL, NULL, NULL));
+  expect_exists(legacy, TRUE);
+  expect_exists(legacy_bak, TRUE);
+
+  char *outside = g_build_filename(external, "untitled-outside.ldv.json", NULL);
+  g_assert_true(g_file_set_contents(
+      outside, "{\"version\":5,\"id\":\"out-1\",\"objects\":[]}", -1, NULL));
+  g_assert_false(doc_is_owned_draft(outside, NULL));
+  g_assert_true(doc_remove_owned_draft(outside, NULL, NULL, NULL));
+  expect_exists(outside, TRUE);
+
+  char *symlink_draft = g_build_filename(drawings, "untitled-link.ldv.json", NULL);
+  g_assert_cmpint(symlink(draft_path, symlink_draft), ==, 0);
+  g_assert_false(doc_is_owned_draft(symlink_draft, NULL));
+  g_assert_true(doc_remove_owned_draft(symlink_draft, NULL, NULL, NULL));
+  expect_exists(symlink_draft, TRUE);
+  expect_exists(draft_path, TRUE);
+  g_unlink(symlink_draft);
+  g_free(symlink_draft);
+
+  /* Hardlink alias increases st_nlink > 1, so alias-bearing draft is preserved. */
+  char *hardlink = g_build_filename(external, "hard-alias.ldv.json", NULL);
+  g_assert_cmpint(link(draft_path, hardlink), ==, 0);
+  g_assert_false(doc_is_owned_draft(draft_path, orig_id));
+  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, NULL, NULL));
+  expect_exists(draft_path, TRUE);
+  expect_exists(draft_marker, TRUE);
+  g_unlink(hardlink);
+  g_free(hardlink);
+  g_assert_true(doc_is_owned_draft(draft_path, orig_id));
+
+  /* Replaced draft content on disk (different document ID) is preserved. */
+  char *saved_draft_bytes = contents(draft_path);
+  g_assert_true(g_file_set_contents(
+      draft_path, "{\"version\":5,\"id\":\"foreign-doc\",\"objects\":[]}", -1,
+      NULL));
+  g_assert_false(doc_is_owned_draft(draft_path, NULL));
+  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, NULL, NULL));
+  expect_exists(draft_path, TRUE);
+  expect_exists(draft_marker, TRUE);
+  g_assert_true(g_file_set_contents(draft_path, saved_draft_bytes, -1, NULL));
+  g_free(saved_draft_bytes);
+
+  /* Same-path protection never unlinks when dest == source. */
+  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, draft_path, NULL));
+  expect_exists(draft_path, TRUE);
+  expect_exists(draft_bak, TRUE);
+  expect_exists(draft_marker, TRUE);
+
+  /* 3. Fault-injected marker write recovers cleanly on retry. */
+  Doc *fault_doc = doc_new("Fault");
+  char *fault_path =
+      g_strdup_printf("%s/untitled-%s.ldv.json", drawings, fault_doc->id);
+  g_assert_true(doc_lock(fault_doc, fault_path, NULL));
+  g_assert_true(doc_save(fault_doc, NULL));
+  file_io_test_fail(IO_RENAME, 0);
+  GError *err = NULL;
+  g_assert_false(doc_mark_owned_draft(fault_doc, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  file_io_test_reset();
+  g_assert_false(doc_is_owned_draft(fault_path, fault_doc->id));
+  g_assert_true(doc_mark_owned_draft(fault_doc, &err));
+  g_assert_no_error(err);
+  g_assert_true(doc_is_owned_draft(fault_path, fault_doc->id));
+
+  /* Mismatched .bak beside an owned draft is preserved while draft + marker go. */
+  char *fault_bak = g_strconcat(fault_path, ".bak", NULL);
+  char *fault_marker = g_strconcat(fault_path, ".draft", NULL);
+  g_assert_true(g_file_set_contents(
+      fault_bak, "{\"version\":5,\"id\":\"other-doc\",\"objects\":[]}", -1,
+      NULL));
+  g_assert_true(doc_remove_owned_draft(fault_path, fault_doc->id, NULL, &err));
+  g_assert_no_error(err);
+  expect_exists(fault_path, FALSE);
+  expect_exists(fault_marker, FALSE);
+  expect_exists(fault_bak, TRUE);
+  g_free(fault_bak);
+  g_free(fault_marker);
+  g_free(fault_path);
+  doc_free(fault_doc);
+
+  /* 4. Unwritable drawings directory reports error on cleanup, preserves
+   * destination, and succeeds once writable. */
+  char *dest = g_build_filename(external, "My Design.ldv.json", NULL);
+  g_assert_true(doc_save_as(reloaded, dest, &err));
+  g_assert_no_error(err);
+  if (geteuid() != 0) {
+    g_assert_cmpint(chmod(drawings, 0500), ==, 0);
+    g_assert_false(doc_remove_owned_draft(draft_path, orig_id, dest, &err));
+    g_assert_nonnull(err);
+    g_clear_error(&err);
+    expect_exists(draft_path, TRUE);
+    expect_exists(draft_bak, TRUE);
+    expect_exists(draft_marker, TRUE);
+    expect_exists(dest, TRUE);
+    g_assert_cmpint(chmod(drawings, 0700), ==, 0);
+  }
+  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, dest, &err));
+  g_assert_no_error(err);
+  expect_exists(draft_path, FALSE);
+  expect_exists(draft_bak, FALSE);
+  expect_exists(draft_marker, FALSE);
+  expect_exists(draft_lock, TRUE); /* Lock markers stay consistent with doc_lock. */
+  expect_exists(dest, TRUE);
+
+  doc_free(reloaded);
+  g_free(dest);
+  g_free(outside);
+  g_free(legacy_bak);
+  g_free(legacy);
+  g_free(draft_lock);
+  g_free(draft_marker);
+  g_free(draft_bak);
+  g_free(draft_path);
+  g_free(orig_id);
+  g_free(external);
+  g_free(drawings);
+  if (saved_xdg)
+    g_setenv("XDG_DATA_HOME", saved_xdg, TRUE);
+  else
+    g_unsetenv("XDG_DATA_HOME");
+  g_free(saved_xdg);
+  g_free(xdg);
+  remove_tree(root_dir);
+  g_free(root_dir);
+}
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -315,5 +509,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/io/injected-failures", failures);
   g_test_add_func("/io/recovery-retry-save-as", recovery);
   g_test_add_func("/io/directory-creation-retry", directory_creation);
+  g_test_add_func("/io/draft-ownership-and-promotion",
+                  draft_ownership_and_promotion);
   return g_test_run();
 }

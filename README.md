@@ -232,8 +232,15 @@ Coordinates are world coordinates; zoom and panning never alter them.
 - Edits and saves enforce the same 32 MiB serialized-document limit as the loader.
   Oversized edits leave the drawing and its existing save/backup unchanged.
 - Save as can recover a dirty drawing even when its original location is unwritable.
+  When a newly created internal draft (identified by its sibling `.draft`
+  ownership marker) is first saved to a chosen location with **Save As**,
+  SideSketch removes the leftover internal draft, its matching `.bak`, and
+  its `.draft` marker only after the destination file is durably saved.
+  Saving a duplicate (**Duplicate…**), running **Save As** on an existing named
+  drawing, or saving over the same path leaves existing source files intact;
+  unmarked legacy files, aliases, and replaced files are never removed.
 - Each save uses a durable temporary file and atomic rename, retaining one
-  `.bak` copy of the previous successful JSON save for formats 1–4. File and
+  `.bak` copy of the previous successful JSON save for formats 1–5. File and
   parent-directory synchronization must succeed before a save is reported as
   successful. A failure after replacement reports uncertain durability and
   leaves the document dirty. A recovery attempt is made

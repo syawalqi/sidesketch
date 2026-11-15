@@ -308,11 +308,8 @@ void ui_start_record_recent(App *a, const char *path) {
 
 static void rebuild_rows(App *a);
 
-void ui_start_remove_recent(App *a, const char *path) {
-  if (!a || !a->start || !path || !*path)
-    return;
-  UiStart *st = a->start;
-  char *id = resolve_identity(path);
+static gboolean forget_recent_and_entries(UiStart *st, const char *id,
+                                          const char *path) {
   gboolean changed = FALSE;
   for (guint i = st->recent_paths->len; i > 0; i--) {
     const char *cur = g_ptr_array_index(st->recent_paths, i - 1);
@@ -330,6 +327,26 @@ void ui_start_remove_recent(App *a, const char *path) {
       changed = TRUE;
     }
   }
+  return changed;
+}
+
+void ui_start_forget_recent(App *a, const char *path) {
+  if (!a || !a->start || !path || !*path)
+    return;
+  UiStart *st = a->start;
+  char *id = resolve_identity(path);
+  gboolean changed = forget_recent_and_entries(st, id, path);
+  g_free(id);
+  if (changed && st->visible)
+    rebuild_rows(a);
+}
+
+void ui_start_remove_recent(App *a, const char *path) {
+  if (!a || !a->start || !path || !*path)
+    return;
+  UiStart *st = a->start;
+  char *id = resolve_identity(path);
+  gboolean changed = forget_recent_and_entries(st, id, path);
   if (st->removed_paths) {
     gboolean already_head =
         st->removed_paths->len > 0 &&

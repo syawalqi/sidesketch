@@ -1968,3 +1968,25 @@ Use process CPU and presentation timing for cross-toolkit comparisons. State
 whether CPU covers active stages or the whole process, and whether memory peaks
 are cohort medians or maximum individual runs. Keep process and graphics memory
 separate.
+
+## Draft Save Promotion — 2026-11-15
+
+App-created internal drafts (`untitled-<uuid>.ldv.json`) now write a sibling
+atomic `<path>.draft` ownership marker (`version: 1`,
+`kind: "sidesketch-internal-draft"`, `document_id`, `filename`). The first
+**Save As** to a different location retains the original lock across `doc_save_as`,
+removes the verified draft, matching `.bak`, and `.draft` marker only after
+durable destination write succeeds, forgets the promoted draft from Home/recents
+without populating `removed_recent_paths`, and leaves **Save As** on named files,
+**Duplicate…**, same-path saves, unmarked legacy files, symlinks, hardlinks,
+and replaced files intact. Cleanup failures leave the destination active with
+`"Drawing saved; the previous draft could not be removed."`.
+
+Verified sequentially after all code/test edits on `fix/draft-save-promotion`:
+
+- `make check-headless`: 58 core, 9 visual, 8 IO (`/io/draft-ownership-and-promotion`), 6 stress-fixture, 3 MCP protocol, 8 discovery, and 12 HTML compiler/native tests passed.
+- `make test-ui`: native interactions passed (`CP3`–`CP7`, including `CP7 draft save promotion and preservation`).
+- `python3 tests/integration.py`: 27 bridge/Home tests passed.
+- `python3 tests/saved_open.py`: 6 saved-open/ownership-marker tests passed.
+- `python3 tests/recovery.py`: 3 recovery tests passed (named recovery preserves `.bak` without creating `.draft`; damaged internal draft recovery preserves `.draft`).
+- Sanitizer checks (`-fsanitize=address,undefined,float-cast-overflow`, `GSK_RENDERER=cairo`): `test-io-sanitize` (`detect_leaks=1`, 8/8), `test-ui-sanitize` (`CP3`–`CP7`), and `sidesketch-sanitize` on `saved_open.py` (6/6), `recovery.py` (3/3), and `integration.py` (27/27) passed.

@@ -1,6 +1,7 @@
 #include "ld.h"
 #include "ui_internal.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <glib-unix.h>
 #include <glib/gstdio.h>
 #include <signal.h>
@@ -1873,7 +1874,7 @@ static gboolean switch_new_drawing(App *a, const char *frame_label, double w,
     shape_free(fr);
   }
   d->dirty = TRUE;
-  if (!doc_save(d, &e)) {
+  if (!doc_save(d, &e) || !doc_mark_owned_draft(d, &e)) {
     doc_free(d);
     report_error(a, e);
     return FALSE;
@@ -1951,7 +1952,8 @@ static void on_recover_action_done(App *a, int choice, gpointer user_data) {
   g_free(folder);
 }
 
-static gboolean save_doc_to_path(App *a, const char *p) {
+static gboolean save_doc_to_path(App *a, const char *p,
+                                 gboolean promote_owned_draft) {
   if (!a || !a->doc || !p || !*p)
     return FALSE;
   if (a->doc->path && same_doc_path(a->doc->path, p))
@@ -1963,6 +1965,18 @@ static gboolean save_doc_to_path(App *a, const char *p) {
       g_source_remove(a->saving->timer);
     finish_save(a, TRUE);
   }
+  char *old_path = NULL;
+  char *old_doc_id = NULL;
+  int retained_lock_fd = -1;
+  gboolean cleanup_draft = FALSE;
+  if (promote_owned_draft && a->doc->path && a->doc->id &&
+      doc_is_owned_draft(a->doc->path, a->doc->id)) {
+    old_path = g_strdup(a->doc->path);
+    old_doc_id = g_strdup(a->doc->id);
+    cleanup_draft = TRUE;
+    if (a->doc->lock_fd >= 0)
+      retained_lock_fd = fcntl(a->doc->lock_fd, F_DUPFD_CLOEXEC, 0);
+  }
   GError *e = NULL;
   if (doc_save_as(a->doc, p, &e)) {
     a->doc->generation = ++a->next_generation;
@@ -1972,22 +1986,44 @@ static gboolean save_doc_to_path(App *a, const char *p) {
       a->save_timer = 0;
     }
     bridge_changed(a->bridge, "document_changed", "human");
+    GError *cleanup_error = NULL;
+    gboolean cleanup_ok = TRUE;
+    if (cleanup_draft && a->doc->path && !same_doc_path(old_path, a->doc->path)) {
+      cleanup_ok = doc_remove_owned_draft(old_path, old_doc_id, a->doc->path,
+                                          &cleanup_error);
+      if (cleanup_ok || !g_file_test(old_path, G_FILE_TEST_EXISTS))
+        ui_start_forget_recent(a, old_path);
+    }
+    if (retained_lock_fd >= 0)
+      close(retained_lock_fd);
+    g_free(old_path);
+    g_free(old_doc_id);
     if (a->doc->path) {
       ui_start_unremove_recent(a, a->doc->path);
       ui_start_record_recent(a, a->doc->path);
     }
     save_settings(a);
     app_refresh(a);
+    if (!cleanup_ok) {
+      g_clear_error(&cleanup_error);
+      if (a->status)
+        gtk_label_set_text(
+            GTK_LABEL(a->status),
+            "Drawing saved; the previous draft could not be removed.");
+    }
     return TRUE;
   }
+  if (retained_lock_fd >= 0)
+    close(retained_lock_fd);
+  g_free(old_path);
+  g_free(old_doc_id);
   report_error(a, e);
   return FALSE;
 }
 
 static void on_save_as_file_chosen(App *a, const char *path,
                                    gpointer user_data) {
-  (void)user_data;
-  save_doc_to_path(a, path);
+  save_doc_to_path(a, path, GPOINTER_TO_INT(user_data) != 0);
 }
 
 static gboolean apply_doc_rename(App *a, const char *raw) {
@@ -3562,9 +3598,10 @@ static void action(App *a, const char *name) {
       report_error(a, e);
       return;
     }
+    gboolean promote = !strcmp(name, "saveas");
     ui_async_file_save(a, a->doc->generation, "Save editable drawing", folder,
-                       "drawing.ldv.json", TRUE, on_save_as_file_chosen, NULL,
-                       NULL);
+                       "drawing.ldv.json", TRUE, on_save_as_file_chosen,
+                       GINT_TO_POINTER(promote), NULL);
     g_free(folder);
     return;
   }
@@ -5093,7 +5130,8 @@ static int app_run_full(int argc, char **argv, const char *path,
     GError *e = NULL;
     if (doc_lock(a.doc, p, &e)) {
       a.doc->dirty = TRUE;
-      doc_save(a.doc, &e);
+      if (doc_save(a.doc, &e))
+        doc_mark_owned_draft(a.doc, &e);
     }
     if (e) {
       g_printerr("%s\n", e->message);

@@ -67,6 +67,7 @@ const GPtrArray *ui_start_removed_paths(App *a);
 void ui_start_record_recent(App *a, const char *path);
 void ui_start_unremove_recent(App *a, const char *path);
 void ui_start_remove_recent(App *a, const char *path);
+void ui_start_forget_recent(App *a, const char *path);
 GtkWidget *ui_start_build(App *a, const UiHooks *hooks);
 void ui_start_show(App *a, gboolean initial_startup);
 void ui_start_show_editor(App *a, gboolean explicit_camera);

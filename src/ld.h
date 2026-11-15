@@ -271,6 +271,10 @@ gboolean doc_apply_html(Doc *d, const char *id, HtmlPage *page,
                         JsonArray *objects, const char *actor, gboolean dry_run,
                         GError **error);
 gboolean doc_save_as(Doc *d, const char *path, GError **error);
+gboolean doc_mark_owned_draft(const Doc *d, GError **error);
+gboolean doc_is_owned_draft(const char *path, const char *expected_doc_id);
+gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
+                                const char *dest_path, GError **error);
 JsonNode *command_create(Shape *s);
 JsonNode *command_update(Shape *s);
 JsonArray *commands_new(void);
