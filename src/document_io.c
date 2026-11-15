@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glib/gstdio.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -97,6 +98,29 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
 #define DRAFT_MARKER_KIND "sidesketch-internal-draft"
 #define DRAFT_MARKER_MAX_BYTES 4096u
 
+#ifdef SIDESKETCH_TEST_IO
+static DraftCleanupTestHook cleanup_test_hook = NULL;
+static gpointer cleanup_test_user_data = NULL;
+
+void doc_cleanup_set_test_hook(DraftCleanupTestHook hook, gpointer user_data) {
+  cleanup_test_hook = hook;
+  cleanup_test_user_data = user_data;
+}
+
+static void invoke_cleanup_hook(const char *stage, const char *dir_path,
+                                const char *target_name) {
+  if (cleanup_test_hook)
+    cleanup_test_hook(stage, dir_path, target_name, cleanup_test_user_data);
+}
+#else
+static void invoke_cleanup_hook(const char *stage, const char *dir_path,
+                                const char *target_name) {
+  (void)stage;
+  (void)dir_path;
+  (void)target_name;
+}
+#endif
+
 static char *draft_marker_path(const char *path) {
   return g_strconcat(path, ".draft", NULL);
 }
@@ -122,15 +146,24 @@ static gboolean path_in_internal_drawings_dir(const char *path) {
   return inside;
 }
 
-static gboolean read_verified_regular_bytes(const char *path, gsize max_bytes,
-                                            struct stat *out_st,
-                                            char **out_data) {
-  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0)
+/* Open non-blockingly so named pipes or special devices cannot stall callers,
+ * then verify regular single-link file identity via fstat before reading. */
+static gboolean openat_verified_regular_bytes(int dir_fd, const char *name,
+                                              gsize max_bytes, int *out_fd,
+                                              struct stat *out_st,
+                                              char **out_data,
+                                              int *out_errno) {
+  int fd = openat(dir_fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    if (out_errno)
+      *out_errno = errno;
     return FALSE;
+  }
   struct stat st;
   if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
       st.st_size < 0 || (guint64)st.st_size > max_bytes) {
+    if (out_errno)
+      *out_errno = EINVAL;
     close(fd);
     return FALSE;
   }
@@ -142,6 +175,8 @@ static gboolean read_verified_regular_bytes(const char *path, gsize max_bytes,
     if (n < 0) {
       if (errno == EINTR)
         continue;
+      if (out_errno)
+        *out_errno = errno;
       g_free(buf);
       close(fd);
       return FALSE;
@@ -150,32 +185,60 @@ static gboolean read_verified_regular_bytes(const char *path, gsize max_bytes,
       break;
     total += (gsize)n;
   }
-  close(fd);
   if (total > max_bytes || total == 0) {
+    if (out_errno)
+      *out_errno = EINVAL;
     g_free(buf);
+    close(fd);
     return FALSE;
   }
   buf[total] = '\0';
   if (strlen(buf) != total) {
+    if (out_errno)
+      *out_errno = EINVAL;
     g_free(buf);
+    close(fd);
     return FALSE;
   }
   if (out_st)
     *out_st = st;
+  if (out_fd)
+    *out_fd = fd;
+  else
+    close(fd);
   *out_data = buf;
   return TRUE;
 }
 
-static gboolean read_document_id_strict(const char *path, struct stat *out_st,
-                                        char **out_id) {
+static gboolean same_stat_identity(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static gboolean read_document_id_at(int dir_fd, const char *name,
+                                    const struct stat *forbidden_st,
+                                    int *out_fd, struct stat *out_st,
+                                    char **out_id, int *out_errno) {
   char *text = NULL;
-  if (!read_verified_regular_bytes(path, LD_MAX_DOCUMENT, out_st, &text))
+  int fd = -1;
+  struct stat st;
+  if (!openat_verified_regular_bytes(dir_fd, name, LD_MAX_DOCUMENT, &fd, &st,
+                                     &text, out_errno))
     return FALSE;
+  if (forbidden_st && same_stat_identity(&st, forbidden_st)) {
+    close(fd);
+    g_free(text);
+    if (out_errno)
+      *out_errno = EINVAL;
+    return FALSE;
+  }
   JsonNode *meta = json_parse_metadata(text, NULL, NULL);
   g_free(text);
   if (!meta || !JSON_NODE_HOLDS_OBJECT(meta)) {
     if (meta)
       json_node_free(meta);
+    close(fd);
+    if (out_errno)
+      *out_errno = EINVAL;
     return FALSE;
   }
   const char *id = jstr(json_node_get_object(meta), "id", NULL);
@@ -183,21 +246,31 @@ static gboolean read_document_id_strict(const char *path, struct stat *out_st,
   if (ok && out_id)
     *out_id = g_strdup(id);
   json_node_free(meta);
-  return ok;
+  if (!ok) {
+    close(fd);
+    if (out_errno)
+      *out_errno = EINVAL;
+    return FALSE;
+  }
+  if (out_st)
+    *out_st = st;
+  if (out_fd)
+    *out_fd = fd;
+  else
+    close(fd);
+  return TRUE;
 }
 
-static gboolean verify_owned_draft_internal(const char *path,
-                                            const char *expected_doc_id,
-                                            const char *dest_path,
-                                            char **out_doc_id) {
-  if (!path_in_internal_drawings_dir(path))
-    return FALSE;
-  char *marker_path = draft_marker_path(path);
+static gboolean verify_marker_at(int dir_fd, const char *marker_name,
+                                 const char *expected_filename,
+                                 const char *expected_doc_id, int *out_fd,
+                                 struct stat *out_st, char **out_doc_id) {
   char *marker_text = NULL;
-  gboolean got_marker = read_verified_regular_bytes(
-      marker_path, DRAFT_MARKER_MAX_BYTES, NULL, &marker_text);
-  g_free(marker_path);
-  if (!got_marker)
+  int fd = -1;
+  struct stat st;
+  if (!openat_verified_regular_bytes(dir_fd, marker_name,
+                                     DRAFT_MARKER_MAX_BYTES, &fd, &st,
+                                     &marker_text, NULL))
     return FALSE;
 
   JsonNode *marker = json_parse(marker_text, NULL);
@@ -205,6 +278,7 @@ static gboolean verify_owned_draft_internal(const char *path,
   if (!marker || !JSON_NODE_HOLDS_OBJECT(marker)) {
     if (marker)
       json_node_free(marker);
+    close(fd);
     return FALSE;
   }
   JsonObject *mo = json_node_get_object(marker);
@@ -218,40 +292,56 @@ static gboolean verify_owned_draft_internal(const char *path,
   const char *kind = jstr(mo, "kind", NULL);
   const char *doc_id = jstr(mo, "document_id", NULL);
   const char *fname = jstr(mo, "filename", NULL);
-  char *base = g_path_get_basename(path);
   gboolean valid = valid_ver && kind && !strcmp(kind, DRAFT_MARKER_KIND) &&
                    doc_id && *doc_id && fname && *fname &&
                    !strchr(fname, '/') && strcmp(fname, ".") != 0 &&
-                   strcmp(fname, "..") != 0 && !strcmp(fname, base) &&
+                   strcmp(fname, "..") != 0 &&
+                   !strcmp(fname, expected_filename) &&
                    (!expected_doc_id || !strcmp(doc_id, expected_doc_id));
-  g_free(base);
   if (!valid) {
     json_node_free(marker);
+    close(fd);
     return FALSE;
   }
-
-  struct stat draft_st;
-  char *file_id = NULL;
-  gboolean match_file = read_document_id_strict(path, &draft_st, &file_id) &&
-                        !strcmp(file_id, doc_id);
-  g_free(file_id);
-  if (!match_file) {
-    json_node_free(marker);
-    return FALSE;
-  }
-
-  if (dest_path && *dest_path) {
-    struct stat dest_st;
-    if (g_lstat(dest_path, &dest_st) == 0 &&
-        dest_st.st_dev == draft_st.st_dev && dest_st.st_ino == draft_st.st_ino) {
-      json_node_free(marker);
-      return FALSE;
-    }
-  }
-
   if (out_doc_id)
     *out_doc_id = g_strdup(doc_id);
   json_node_free(marker);
+  if (out_st)
+    *out_st = st;
+  if (out_fd)
+    *out_fd = fd;
+  else
+    close(fd);
+  return TRUE;
+}
+
+static gboolean verify_owned_draft_at(int dir_fd, const char *base,
+                                      const char *expected_doc_id,
+                                      const struct stat *dest_st,
+                                      char **out_doc_id) {
+  char *marker_name = draft_marker_path(base);
+  char *doc_id = NULL;
+  gboolean ok =
+      verify_marker_at(dir_fd, marker_name, base, expected_doc_id, NULL, NULL,
+                       &doc_id);
+  g_free(marker_name);
+  if (!ok) {
+    g_free(doc_id);
+    return FALSE;
+  }
+
+  char *file_id = NULL;
+  ok = read_document_id_at(dir_fd, base, dest_st, NULL, NULL, &file_id, NULL) &&
+       !strcmp(file_id, doc_id);
+  g_free(file_id);
+  if (!ok) {
+    g_free(doc_id);
+    return FALSE;
+  }
+  if (out_doc_id)
+    *out_doc_id = doc_id;
+  else
+    g_free(doc_id);
   return TRUE;
 }
 
@@ -278,50 +368,242 @@ gboolean doc_mark_owned_draft(const Doc *d, GError **error) {
 }
 
 gboolean doc_is_owned_draft(const char *path, const char *expected_doc_id) {
-  return verify_owned_draft_internal(path, expected_doc_id, NULL, NULL);
+  if (!path_in_internal_drawings_dir(path))
+    return FALSE;
+  char *parent = g_path_get_dirname(path);
+  char *base = g_path_get_basename(path);
+  int dir_fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  g_free(parent);
+  if (dir_fd < 0) {
+    g_free(base);
+    return FALSE;
+  }
+  gboolean ok =
+      strcmp(base, ".") != 0 && strcmp(base, "..") != 0 && !strchr(base, '/') &&
+      verify_owned_draft_at(dir_fd, base, expected_doc_id, NULL, NULL);
+  close(dir_fd);
+  g_free(base);
+  return ok;
+}
+
+static gboolean claim_dir_entry(int dir_fd, const char *orig_name,
+                                char **out_claim, int *out_errno,
+                                GError **error) {
+  for (int i = 0; i < 32; i++) {
+    char *uuid = g_uuid_string_random();
+    char *tmp = g_strdup_printf(".sidesketch-claim-%s", uuid);
+    g_free(uuid);
+    if (renameat2(dir_fd, orig_name, dir_fd, tmp, RENAME_NOREPLACE) == 0) {
+      *out_claim = tmp;
+      if (out_errno)
+        *out_errno = 0;
+      return TRUE;
+    }
+    int saved = errno;
+    g_free(tmp);
+    if (saved == EEXIST)
+      continue;
+    if (out_errno)
+      *out_errno = saved;
+    return fail(error, "Cannot claim %s for removal: %s", orig_name,
+                g_strerror(saved));
+  }
+  if (out_errno)
+    *out_errno = EEXIST;
+  return fail(error, "Cannot allocate unique claim name for %s", orig_name);
+}
+
+static void restore_claim(int dir_fd, char **claim_name, const char *orig_name) {
+  if (!*claim_name)
+    return;
+  /* RENAME_NOREPLACE ensures a newer file at orig_name is never clobbered. */
+  if (renameat2(dir_fd, *claim_name, dir_fd, orig_name, RENAME_NOREPLACE) == 0)
+    g_clear_pointer(claim_name, g_free);
+  else
+    g_clear_pointer(claim_name, g_free);
+}
+
+static gboolean stat_matches_at(int dir_fd, const char *name,
+                                const struct stat *expected_st) {
+  struct stat st;
+  return fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+         same_stat_identity(&st, expected_st) && st.st_nlink == 1;
 }
 
 gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
                                 const char *dest_path, GError **error) {
-  char *doc_id = NULL;
-  if (!verify_owned_draft_internal(path, expected_doc_id, dest_path, &doc_id))
-    return TRUE;
+  if (!path_in_internal_drawings_dir(path))
+    return fail(error, "Path is not an internal draft");
+  char *parent = g_path_get_dirname(path);
+  char *base = g_path_get_basename(path);
+  if (!*base || !strcmp(base, ".") || !strcmp(base, "..") || strchr(base, '/')) {
+    g_free(parent);
+    g_free(base);
+    return fail(error, "Invalid draft filename");
+  }
 
-  char *bak = g_strconcat(path, ".bak", NULL);
-  char *bak_id = NULL;
-  struct stat bak_st;
-  gboolean owned_bak = read_document_id_strict(bak, &bak_st, &bak_id) &&
-                       !strcmp(bak_id, doc_id);
-  g_free(bak_id);
-  if (owned_bak && dest_path && *dest_path) {
+  int dir_fd = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dir_fd < 0) {
+    int saved = errno;
+    g_free(parent);
+    g_free(base);
+    return fail(error, "Cannot open internal drawings directory: %s",
+                g_strerror(saved));
+  }
+
+  struct stat dest_st = {0}, dest_bak_st = {0};
+  const struct stat *dest_st_ptr = NULL;
+  const struct stat *dest_bak_st_ptr = NULL;
+  if (dest_path && *dest_path) {
+    if (g_lstat(dest_path, &dest_st) == 0)
+      dest_st_ptr = &dest_st;
     char *dest_bak = g_strconcat(dest_path, ".bak", NULL);
-    struct stat dest_bak_st;
-    if (g_lstat(dest_bak, &dest_bak_st) == 0 &&
-        dest_bak_st.st_dev == bak_st.st_dev &&
-        dest_bak_st.st_ino == bak_st.st_ino)
-      owned_bak = FALSE;
+    if (g_lstat(dest_bak, &dest_bak_st) == 0)
+      dest_bak_st_ptr = &dest_bak_st;
     g_free(dest_bak);
   }
-  if (owned_bak && g_unlink(bak) < 0 && errno != ENOENT) {
-    int saved_errno = errno;
-    g_free(bak);
+
+  char *doc_id = NULL;
+  if (!verify_owned_draft_at(dir_fd, base, expected_doc_id, dest_st_ptr,
+                             &doc_id)) {
+    close(dir_fd);
+    g_free(parent);
+    g_free(base);
+    return fail(error, "Previous draft could not be verified for removal");
+  }
+
+  char *marker_name = draft_marker_path(base);
+  char *bak_name = g_strconcat(base, ".bak", NULL);
+  char *bak_id = NULL;
+  gboolean expect_bak = read_document_id_at(dir_fd, bak_name, dest_bak_st_ptr,
+                                            NULL, NULL, &bak_id, NULL) &&
+                        !strcmp(bak_id, doc_id);
+  g_free(bak_id);
+
+  invoke_cleanup_hook("before-claim", parent, base);
+
+  char *claim_marker = NULL, *claim_draft = NULL, *claim_bak = NULL;
+  int claim_err = 0;
+  gboolean ok = claim_dir_entry(dir_fd, marker_name, &claim_marker, &claim_err,
+                                error) &&
+                claim_dir_entry(dir_fd, base, &claim_draft, &claim_err, error);
+  if (ok && expect_bak) {
+    GError *bak_claim_err = NULL;
+    if (!claim_dir_entry(dir_fd, bak_name, &claim_bak, &claim_err,
+                         &bak_claim_err)) {
+      if (claim_err == ENOENT) {
+        g_clear_error(&bak_claim_err);
+      } else {
+        g_propagate_error(error, bak_claim_err);
+        ok = FALSE;
+      }
+    }
+  }
+  if (!ok) {
+    restore_claim(dir_fd, &claim_bak, bak_name);
+    restore_claim(dir_fd, &claim_draft, base);
+    restore_claim(dir_fd, &claim_marker, marker_name);
+    close(dir_fd);
     g_free(doc_id);
-    return fail(error, "Cannot remove draft backup: %s",
-                g_strerror(saved_errno));
+    g_free(bak_name);
+    g_free(marker_name);
+    g_free(parent);
+    g_free(base);
+    return FALSE;
   }
-  g_free(bak);
+
+  int marker_fd = -1, draft_fd = -1, bak_fd = -1;
+  struct stat marker_st = {0}, draft_st = {0}, bak_st = {0};
+  char *claimed_doc_id = NULL, *claimed_draft_id = NULL, *claimed_bak_id = NULL;
+  gboolean verified =
+      verify_marker_at(dir_fd, claim_marker, base, doc_id, &marker_fd,
+                       &marker_st, &claimed_doc_id) &&
+      read_document_id_at(dir_fd, claim_draft, dest_st_ptr, &draft_fd,
+                          &draft_st, &claimed_draft_id, NULL) &&
+      !strcmp(claimed_draft_id, doc_id) &&
+      (!claim_bak ||
+       (read_document_id_at(dir_fd, claim_bak, dest_bak_st_ptr, &bak_fd,
+                            &bak_st, &claimed_bak_id, NULL) &&
+        !strcmp(claimed_bak_id, doc_id)));
+  g_free(claimed_doc_id);
+  g_free(claimed_draft_id);
+  g_free(claimed_bak_id);
+
+  if (!verified) {
+    if (bak_fd >= 0)
+      close(bak_fd);
+    if (draft_fd >= 0)
+      close(draft_fd);
+    if (marker_fd >= 0)
+      close(marker_fd);
+    restore_claim(dir_fd, &claim_bak, bak_name);
+    restore_claim(dir_fd, &claim_draft, base);
+    restore_claim(dir_fd, &claim_marker, marker_name);
+    close(dir_fd);
+    g_free(doc_id);
+    g_free(bak_name);
+    g_free(marker_name);
+    g_free(parent);
+    g_free(base);
+    return fail(error, "Previous draft changed during cleanup");
+  }
+
+  invoke_cleanup_hook("before-unlink", parent, claim_draft);
+
+  gboolean same_inodes =
+      (!claim_bak || stat_matches_at(dir_fd, claim_bak, &bak_st)) &&
+      stat_matches_at(dir_fd, claim_draft, &draft_st) &&
+      stat_matches_at(dir_fd, claim_marker, &marker_st);
+  if (!same_inodes) {
+    if (bak_fd >= 0)
+      close(bak_fd);
+    if (draft_fd >= 0)
+      close(draft_fd);
+    if (marker_fd >= 0)
+      close(marker_fd);
+    restore_claim(dir_fd, &claim_bak, bak_name);
+    restore_claim(dir_fd, &claim_draft, base);
+    restore_claim(dir_fd, &claim_marker, marker_name);
+    close(dir_fd);
+    g_free(doc_id);
+    g_free(bak_name);
+    g_free(marker_name);
+    g_free(parent);
+    g_free(base);
+    return fail(error, "Previous draft claim changed before removal");
+  }
+
+  gboolean unlinked = TRUE;
+  if (claim_bak && unlinkat(dir_fd, claim_bak, 0) < 0 && errno != ENOENT) {
+    unlinked = fail(error, "Cannot remove draft backup: %s", g_strerror(errno));
+  }
+  if (unlinked && unlinkat(dir_fd, claim_draft, 0) < 0 && errno != ENOENT) {
+    unlinked = fail(error, "Cannot remove previous draft: %s", g_strerror(errno));
+  }
+  if (unlinked && unlinkat(dir_fd, claim_marker, 0) < 0 && errno != ENOENT) {
+    unlinked = fail(error, "Cannot remove draft marker: %s", g_strerror(errno));
+  }
+
+  if (bak_fd >= 0)
+    close(bak_fd);
+  if (draft_fd >= 0)
+    close(draft_fd);
+  if (marker_fd >= 0)
+    close(marker_fd);
+
+  if (!unlinked) {
+    restore_claim(dir_fd, &claim_bak, bak_name);
+    restore_claim(dir_fd, &claim_draft, base);
+    restore_claim(dir_fd, &claim_marker, marker_name);
+  }
+  g_free(claim_bak);
+  g_free(claim_draft);
+  g_free(claim_marker);
+  close(dir_fd);
   g_free(doc_id);
-
-  if (g_unlink(path) < 0 && errno != ENOENT)
-    return fail(error, "Cannot remove previous draft: %s", g_strerror(errno));
-
-  char *marker = draft_marker_path(path);
-  if (g_unlink(marker) < 0 && errno != ENOENT) {
-    int saved_errno = errno;
-    g_free(marker);
-    return fail(error, "Cannot remove draft marker: %s",
-                g_strerror(saved_errno));
-  }
-  g_free(marker);
-  return TRUE;
+  g_free(bak_name);
+  g_free(marker_name);
+  g_free(parent);
+  g_free(base);
+  return unlinked;
 }

@@ -275,6 +275,12 @@ gboolean doc_mark_owned_draft(const Doc *d, GError **error);
 gboolean doc_is_owned_draft(const char *path, const char *expected_doc_id);
 gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
                                 const char *dest_path, GError **error);
+#ifdef SIDESKETCH_TEST_IO
+typedef void (*DraftCleanupTestHook)(const char *stage, const char *dir_path,
+                                     const char *target_name,
+                                     gpointer user_data);
+void doc_cleanup_set_test_hook(DraftCleanupTestHook hook, gpointer user_data);
+#endif
 JsonNode *command_create(Shape *s);
 JsonNode *command_update(Shape *s);
 JsonArray *commands_new(void);

@@ -372,8 +372,11 @@ static void draft_ownership_and_promotion(void) {
   g_assert_true(g_file_set_contents(
       legacy_bak, "{\"version\":5,\"id\":\"legacy-1\",\"objects\":[]}", -1,
       NULL));
+  GError *err = NULL;
   g_assert_false(doc_is_owned_draft(legacy, NULL));
-  g_assert_true(doc_remove_owned_draft(legacy, NULL, NULL, NULL));
+  g_assert_false(doc_remove_owned_draft(legacy, NULL, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
   expect_exists(legacy, TRUE);
   expect_exists(legacy_bak, TRUE);
 
@@ -381,13 +384,17 @@ static void draft_ownership_and_promotion(void) {
   g_assert_true(g_file_set_contents(
       outside, "{\"version\":5,\"id\":\"out-1\",\"objects\":[]}", -1, NULL));
   g_assert_false(doc_is_owned_draft(outside, NULL));
-  g_assert_true(doc_remove_owned_draft(outside, NULL, NULL, NULL));
+  g_assert_false(doc_remove_owned_draft(outside, NULL, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
   expect_exists(outside, TRUE);
 
   char *symlink_draft = g_build_filename(drawings, "untitled-link.ldv.json", NULL);
   g_assert_cmpint(symlink(draft_path, symlink_draft), ==, 0);
   g_assert_false(doc_is_owned_draft(symlink_draft, NULL));
-  g_assert_true(doc_remove_owned_draft(symlink_draft, NULL, NULL, NULL));
+  g_assert_false(doc_remove_owned_draft(symlink_draft, NULL, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
   expect_exists(symlink_draft, TRUE);
   expect_exists(draft_path, TRUE);
   g_unlink(symlink_draft);
@@ -397,7 +404,9 @@ static void draft_ownership_and_promotion(void) {
   char *hardlink = g_build_filename(external, "hard-alias.ldv.json", NULL);
   g_assert_cmpint(link(draft_path, hardlink), ==, 0);
   g_assert_false(doc_is_owned_draft(draft_path, orig_id));
-  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, NULL, NULL));
+  g_assert_false(doc_remove_owned_draft(draft_path, orig_id, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
   expect_exists(draft_path, TRUE);
   expect_exists(draft_marker, TRUE);
   g_unlink(hardlink);
@@ -410,14 +419,19 @@ static void draft_ownership_and_promotion(void) {
       draft_path, "{\"version\":5,\"id\":\"foreign-doc\",\"objects\":[]}", -1,
       NULL));
   g_assert_false(doc_is_owned_draft(draft_path, NULL));
-  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, NULL, NULL));
+  g_assert_false(doc_remove_owned_draft(draft_path, orig_id, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
   expect_exists(draft_path, TRUE);
   expect_exists(draft_marker, TRUE);
   g_assert_true(g_file_set_contents(draft_path, saved_draft_bytes, -1, NULL));
   g_free(saved_draft_bytes);
 
   /* Same-path protection never unlinks when dest == source. */
-  g_assert_true(doc_remove_owned_draft(draft_path, orig_id, draft_path, NULL));
+  g_assert_false(
+      doc_remove_owned_draft(draft_path, orig_id, draft_path, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
   expect_exists(draft_path, TRUE);
   expect_exists(draft_bak, TRUE);
   expect_exists(draft_marker, TRUE);
@@ -429,7 +443,6 @@ static void draft_ownership_and_promotion(void) {
   g_assert_true(doc_lock(fault_doc, fault_path, NULL));
   g_assert_true(doc_save(fault_doc, NULL));
   file_io_test_fail(IO_RENAME, 0);
-  GError *err = NULL;
   g_assert_false(doc_mark_owned_draft(fault_doc, &err));
   g_assert_nonnull(err);
   g_clear_error(&err);
@@ -500,6 +513,314 @@ static void draft_ownership_and_promotion(void) {
   remove_tree(root_dir);
   g_free(root_dir);
 }
+
+static char *make_owned_draft(const char *drawings, char **out_id) {
+  Doc *doc = doc_new("Untitled");
+  char *id = g_strdup(doc->id);
+  char *path = g_strdup_printf("%s/untitled-%s.ldv.json", drawings, id);
+  g_assert_true(doc_lock(doc, path, NULL));
+  g_assert_true(doc_save(doc, NULL));
+  doc->dirty = TRUE;
+  doc->rev++;
+  g_assert_true(doc_save(doc, NULL)); /* Creates .bak */
+  g_assert_true(doc_mark_owned_draft(doc, NULL));
+  doc_free(doc);
+  if (out_id)
+    *out_id = id;
+  else
+    g_free(id);
+  return path;
+}
+
+static void draft_fifo_nonblocking(void) {
+  char *root_dir = root();
+  char *xdg = g_build_filename(root_dir, "xdg", NULL);
+  const char *prev_xdg = g_getenv("XDG_DATA_HOME");
+  char *saved_xdg = g_strdup(prev_xdg);
+  g_setenv("XDG_DATA_HOME", xdg, TRUE);
+  char *drawings = g_build_filename(xdg, LD_STORAGE_ID, "drawings", NULL);
+
+  /* 1. FIFO at .draft marker must never block doc_is_owned_draft or cleanup. */
+  char *id1 = NULL;
+  char *p1 = make_owned_draft(drawings, &id1);
+  char *m1 = g_strconcat(p1, ".draft", NULL);
+  g_assert_cmpint(g_unlink(m1), ==, 0);
+  g_assert_cmpint(mkfifo(m1, 0600), ==, 0);
+  g_assert_false(doc_is_owned_draft(p1, id1));
+  GError *err = NULL;
+  g_assert_false(doc_remove_owned_draft(p1, id1, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  GStatBuf st;
+  g_assert_cmpint(g_lstat(m1, &st), ==, 0);
+  g_assert_true(S_ISFIFO(st.st_mode));
+  expect_exists(p1, TRUE);
+  g_free(m1);
+  g_free(p1);
+  g_free(id1);
+
+  /* 2. FIFO at .bak must never block verification or cleanup; removes draft +
+   * marker while preserving unrelated FIFO .bak. */
+  char *id2 = NULL;
+  char *p2 = make_owned_draft(drawings, &id2);
+  char *b2 = g_strconcat(p2, ".bak", NULL);
+  char *m2 = g_strconcat(p2, ".draft", NULL);
+  g_assert_cmpint(g_unlink(b2), ==, 0);
+  g_assert_cmpint(mkfifo(b2, 0600), ==, 0);
+  g_assert_true(doc_is_owned_draft(p2, id2));
+  g_assert_true(doc_remove_owned_draft(p2, id2, NULL, &err));
+  g_assert_no_error(err);
+  expect_exists(p2, FALSE);
+  expect_exists(m2, FALSE);
+  g_assert_cmpint(g_lstat(b2, &st), ==, 0);
+  g_assert_true(S_ISFIFO(st.st_mode));
+  g_free(m2);
+  g_free(b2);
+  g_free(p2);
+  g_free(id2);
+
+  /* 3. FIFO at draft path itself must never block. */
+  char *id3 = NULL;
+  char *p3 = make_owned_draft(drawings, &id3);
+  char *m3 = g_strconcat(p3, ".draft", NULL);
+  g_assert_cmpint(g_unlink(p3), ==, 0);
+  g_assert_cmpint(mkfifo(p3, 0600), ==, 0);
+  g_assert_false(doc_is_owned_draft(p3, id3));
+  g_assert_false(doc_remove_owned_draft(p3, id3, NULL, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  g_assert_cmpint(g_lstat(p3, &st), ==, 0);
+  g_assert_true(S_ISFIFO(st.st_mode));
+  expect_exists(m3, TRUE);
+  g_free(m3);
+  g_free(p3);
+  g_free(id3);
+
+  g_free(drawings);
+  if (saved_xdg)
+    g_setenv("XDG_DATA_HOME", saved_xdg, TRUE);
+  else
+    g_unsetenv("XDG_DATA_HOME");
+  g_free(saved_xdg);
+  g_free(xdg);
+  remove_tree(root_dir);
+  g_free(root_dir);
+}
+
+typedef enum {
+  TAMPER_DRAFT_REPLACE_BEFORE_CLAIM = 1,
+  TAMPER_BAK_REPLACE_BEFORE_CLAIM,
+  TAMPER_BAK_FIFO_BEFORE_CLAIM,
+  TAMPER_MARKER_REPLACE_BEFORE_CLAIM,
+  TAMPER_MARKER_FIFO_BEFORE_CLAIM,
+  TAMPER_CLAIMED_DRAFT_BEFORE_UNLINK,
+} TamperMode;
+
+typedef struct {
+  TamperMode mode;
+  int fired;
+} TamperCtx;
+
+static void cleanup_tamper_hook(const char *stage, const char *dir_path,
+                                const char *target_name, gpointer user_data) {
+  TamperCtx *ctx = user_data;
+  char *target = g_build_filename(dir_path, target_name, NULL);
+  if (!strcmp(stage, "before-claim")) {
+    if (ctx->mode == TAMPER_DRAFT_REPLACE_BEFORE_CLAIM) {
+      ctx->fired++;
+      g_assert_true(g_file_set_contents(
+          target, "{\"version\":5,\"id\":\"foreign-draft\",\"objects\":[]}",
+          -1, NULL));
+    } else if (ctx->mode == TAMPER_BAK_REPLACE_BEFORE_CLAIM) {
+      ctx->fired++;
+      char *bak = g_strconcat(target, ".bak", NULL);
+      g_assert_true(g_file_set_contents(
+          bak, "{\"version\":5,\"id\":\"foreign-bak\",\"objects\":[]}", -1,
+          NULL));
+      g_free(bak);
+    } else if (ctx->mode == TAMPER_BAK_FIFO_BEFORE_CLAIM) {
+      ctx->fired++;
+      char *bak = g_strconcat(target, ".bak", NULL);
+      g_assert_cmpint(g_unlink(bak), ==, 0);
+      g_assert_cmpint(mkfifo(bak, 0600), ==, 0);
+      g_free(bak);
+    } else if (ctx->mode == TAMPER_MARKER_REPLACE_BEFORE_CLAIM) {
+      ctx->fired++;
+      char *marker = g_strconcat(target, ".draft", NULL);
+      g_assert_true(g_file_set_contents(
+          marker,
+          "{\"version\":1,\"kind\":\"sidesketch-internal-draft\","
+          "\"document_id\":\"foreign-marker\"}",
+          -1, NULL));
+      g_free(marker);
+    } else if (ctx->mode == TAMPER_MARKER_FIFO_BEFORE_CLAIM) {
+      ctx->fired++;
+      char *marker = g_strconcat(target, ".draft", NULL);
+      g_assert_cmpint(g_unlink(marker), ==, 0);
+      g_assert_cmpint(mkfifo(marker, 0600), ==, 0);
+      g_free(marker);
+    }
+  } else if (!strcmp(stage, "before-unlink") &&
+             ctx->mode == TAMPER_CLAIMED_DRAFT_BEFORE_UNLINK) {
+    ctx->fired++;
+    g_assert_true(g_file_set_contents(
+        target, "{\"version\":5,\"id\":\"tampered-claim\",\"objects\":[]}", -1,
+        NULL));
+  }
+  g_free(target);
+}
+
+static void draft_replacement_during_cleanup(void) {
+  char *root_dir = root();
+  char *xdg = g_build_filename(root_dir, "xdg", NULL);
+  const char *prev_xdg = g_getenv("XDG_DATA_HOME");
+  char *saved_xdg = g_strdup(prev_xdg);
+  g_setenv("XDG_DATA_HOME", xdg, TRUE);
+  char *drawings = g_build_filename(xdg, LD_STORAGE_ID, "drawings", NULL);
+  GError *err = NULL;
+
+  /* 1. Replacing verified draft before claim fails cleanup and preserves file. */
+  char *id1 = NULL;
+  char *p1 = make_owned_draft(drawings, &id1);
+  char *b1 = g_strconcat(p1, ".bak", NULL);
+  char *m1 = g_strconcat(p1, ".draft", NULL);
+  TamperCtx ctx = {.mode = TAMPER_DRAFT_REPLACE_BEFORE_CLAIM, .fired = 0};
+  doc_cleanup_set_test_hook(cleanup_tamper_hook, &ctx);
+  g_assert_false(doc_remove_owned_draft(p1, id1, NULL, &err));
+  doc_cleanup_set_test_hook(NULL, NULL);
+  g_assert_cmpint(ctx.fired, ==, 1);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  char *c1 = contents(p1);
+  g_assert_nonnull(strstr(c1, "foreign-draft"));
+  g_free(c1);
+  expect_exists(b1, TRUE);
+  expect_exists(m1, TRUE);
+  g_free(m1);
+  g_free(b1);
+  g_free(p1);
+  g_free(id1);
+
+  /* 2. Replacing verified .bak before claim fails cleanup and restores all. */
+  char *id2 = NULL;
+  char *p2 = make_owned_draft(drawings, &id2);
+  char *b2 = g_strconcat(p2, ".bak", NULL);
+  char *m2 = g_strconcat(p2, ".draft", NULL);
+  ctx = (TamperCtx){.mode = TAMPER_BAK_REPLACE_BEFORE_CLAIM, .fired = 0};
+  doc_cleanup_set_test_hook(cleanup_tamper_hook, &ctx);
+  g_assert_false(doc_remove_owned_draft(p2, id2, NULL, &err));
+  doc_cleanup_set_test_hook(NULL, NULL);
+  g_assert_cmpint(ctx.fired, ==, 1);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  char *c2 = contents(b2);
+  g_assert_nonnull(strstr(c2, "foreign-bak"));
+  g_free(c2);
+  expect_exists(p2, TRUE);
+  expect_exists(m2, TRUE);
+  g_free(m2);
+  g_free(b2);
+  g_free(p2);
+  g_free(id2);
+
+  /* 3. Swapping verified .bak to a FIFO before claim fails without blocking. */
+  char *id3 = NULL;
+  char *p3 = make_owned_draft(drawings, &id3);
+  char *b3 = g_strconcat(p3, ".bak", NULL);
+  char *m3 = g_strconcat(p3, ".draft", NULL);
+  ctx = (TamperCtx){.mode = TAMPER_BAK_FIFO_BEFORE_CLAIM, .fired = 0};
+  doc_cleanup_set_test_hook(cleanup_tamper_hook, &ctx);
+  g_assert_false(doc_remove_owned_draft(p3, id3, NULL, &err));
+  doc_cleanup_set_test_hook(NULL, NULL);
+  g_assert_cmpint(ctx.fired, ==, 1);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  GStatBuf st;
+  g_assert_cmpint(g_lstat(b3, &st), ==, 0);
+  g_assert_true(S_ISFIFO(st.st_mode));
+  expect_exists(p3, TRUE);
+  expect_exists(m3, TRUE);
+  g_free(m3);
+  g_free(b3);
+  g_free(p3);
+  g_free(id3);
+
+  /* 4. Replacing verified .draft marker before claim fails and restores all. */
+  char *id4 = NULL;
+  char *p4 = make_owned_draft(drawings, &id4);
+  char *b4 = g_strconcat(p4, ".bak", NULL);
+  char *m4 = g_strconcat(p4, ".draft", NULL);
+  ctx = (TamperCtx){.mode = TAMPER_MARKER_REPLACE_BEFORE_CLAIM, .fired = 0};
+  doc_cleanup_set_test_hook(cleanup_tamper_hook, &ctx);
+  g_assert_false(doc_remove_owned_draft(p4, id4, NULL, &err));
+  doc_cleanup_set_test_hook(NULL, NULL);
+  g_assert_cmpint(ctx.fired, ==, 1);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  char *c4 = contents(m4);
+  g_assert_nonnull(strstr(c4, "foreign-marker"));
+  g_free(c4);
+  expect_exists(p4, TRUE);
+  expect_exists(b4, TRUE);
+  g_free(m4);
+  g_free(b4);
+  g_free(p4);
+  g_free(id4);
+
+  /* 5. Swapping verified .draft marker to a FIFO before claim fails cleanly. */
+  char *id5 = NULL;
+  char *p5 = make_owned_draft(drawings, &id5);
+  char *b5 = g_strconcat(p5, ".bak", NULL);
+  char *m5 = g_strconcat(p5, ".draft", NULL);
+  ctx = (TamperCtx){.mode = TAMPER_MARKER_FIFO_BEFORE_CLAIM, .fired = 0};
+  doc_cleanup_set_test_hook(cleanup_tamper_hook, &ctx);
+  g_assert_false(doc_remove_owned_draft(p5, id5, NULL, &err));
+  doc_cleanup_set_test_hook(NULL, NULL);
+  g_assert_cmpint(ctx.fired, ==, 1);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  g_assert_cmpint(g_lstat(m5, &st), ==, 0);
+  g_assert_true(S_ISFIFO(st.st_mode));
+  expect_exists(p5, TRUE);
+  expect_exists(b5, TRUE);
+  g_free(m5);
+  g_free(b5);
+  g_free(p5);
+  g_free(id5);
+
+  /* 6. Replacing the claimed entry before unlink is caught by inode check. */
+  char *id6 = NULL;
+  char *p6 = make_owned_draft(drawings, &id6);
+  char *b6 = g_strconcat(p6, ".bak", NULL);
+  char *m6 = g_strconcat(p6, ".draft", NULL);
+  ctx = (TamperCtx){.mode = TAMPER_CLAIMED_DRAFT_BEFORE_UNLINK, .fired = 0};
+  doc_cleanup_set_test_hook(cleanup_tamper_hook, &ctx);
+  g_assert_false(doc_remove_owned_draft(p6, id6, NULL, &err));
+  doc_cleanup_set_test_hook(NULL, NULL);
+  g_assert_cmpint(ctx.fired, ==, 1);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  char *c6 = contents(p6);
+  g_assert_nonnull(strstr(c6, "tampered-claim"));
+  g_free(c6);
+  expect_exists(b6, TRUE);
+  expect_exists(m6, TRUE);
+  g_free(m6);
+  g_free(b6);
+  g_free(p6);
+  g_free(id6);
+
+  g_free(drawings);
+  if (saved_xdg)
+    g_setenv("XDG_DATA_HOME", saved_xdg, TRUE);
+  else
+    g_unsetenv("XDG_DATA_HOME");
+  g_free(saved_xdg);
+  g_free(xdg);
+  remove_tree(root_dir);
+  g_free(root_dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -511,5 +832,8 @@ int main(int argc, char **argv) {
   g_test_add_func("/io/directory-creation-retry", directory_creation);
   g_test_add_func("/io/draft-ownership-and-promotion",
                   draft_ownership_and_promotion);
+  g_test_add_func("/io/draft-fifo-nonblocking", draft_fifo_nonblocking);
+  g_test_add_func("/io/draft-replacement-during-cleanup",
+                  draft_replacement_during_cleanup);
   return g_test_run();
 }

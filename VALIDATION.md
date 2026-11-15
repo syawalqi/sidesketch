@@ -1982,11 +1982,11 @@ without populating `removed_recent_paths`, and leaves **Save As** on named files
 and replaced files intact. Cleanup failures leave the destination active with
 `"Drawing saved; the previous draft could not be removed."`.
 
-Verified sequentially after all code/test edits on `fix/draft-save-promotion`:
+Verified sequentially after focused cleanup-claim and non-blocking FIFO hardening on `fix/draft-save-promotion`:
 
-- `make check-headless`: 58 core, 9 visual, 8 IO (`/io/draft-ownership-and-promotion`), 6 stress-fixture, 3 MCP protocol, 8 discovery, and 12 HTML compiler/native tests passed.
-- `make test-ui`: native interactions passed (`CP3`–`CP7`, including `CP7 draft save promotion and preservation`).
+- `make check-headless`: 58 core, 9 visual, 10 IO (`/io/draft-ownership-and-promotion`, `/io/draft-fifo-nonblocking`, `/io/draft-replacement-during-cleanup`), 6 stress-fixture, 3 MCP protocol, 8 discovery, and 12 HTML compiler/native tests passed.
+- `python3 tests/run-ui.py`: native interactions passed (`CP3`–`CP7`, including `CP7 draft save promotion and preservation`).
 - `python3 tests/integration.py`: 27 bridge/Home tests passed.
-- `python3 tests/saved_open.py`: 6 saved-open/ownership-marker tests passed.
 - `python3 tests/recovery.py`: 3 recovery tests passed (named recovery preserves `.bak` without creating `.draft`; damaged internal draft recovery preserves `.draft`).
-- Sanitizer checks (`-fsanitize=address,undefined,float-cast-overflow`, `GSK_RENDERER=cairo`): `test-io-sanitize` (`detect_leaks=1`, 8/8), `test-ui-sanitize` (`CP3`–`CP7`), and `sidesketch-sanitize` on `saved_open.py` (6/6), `recovery.py` (3/3), and `integration.py` (27/27) passed.
+- `python3 tests/saved_open.py`: `test_02`–`test_06` (including `test_06_draft_ownership_markers_and_saved_isolation`) passed; `test_01_preserve_file_and_reuse_live_state` hit a tiled-desktop viewport mismatch (`776x748` vs `1536x766`) when opening two windows on the live workspace. Focused `SavedOpenTests.test_06_draft_ownership_markers_and_saved_isolation` passed cleanly.
+- Sanitizer checks (`-fsanitize=address,undefined,float-cast-overflow`, `GSK_RENDERER=cairo`): `test-io-sanitize` (`detect_leaks=1`, 10/10), `test-ui-sanitize` (`CP3`–`CP7`), and `sidesketch-sanitize` on `recovery.py` (3/3), `integration.py` (27/27), and focused `SavedOpenTests.test_06_draft_ownership_markers_and_saved_isolation` passed.
