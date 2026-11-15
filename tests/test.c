@@ -1363,6 +1363,140 @@ static void preview_sharpens(void) {
   scene_cache_free(reference);
   doc_free(d);
 }
+static double surface_norm_diff(cairo_surface_t *ref, cairo_surface_t *test,
+                                int pw, int ph) {
+  cairo_surface_flush(ref);
+  cairo_surface_flush(test);
+  const guint8 *a = cairo_image_surface_get_data(ref),
+               *b = cairo_image_surface_get_data(test);
+  int sa = cairo_image_surface_get_stride(ref),
+      sb = cairo_image_surface_get_stride(test);
+  guint64 diff = 0, contrast = 0;
+  const int bg[] = {30, 29, 27, 255};
+  for (int y = 0; y < ph; y++)
+    for (int x = 0; x < pw * 4; x++) {
+      diff += abs(a[y * sa + x] - b[y * sb + x]);
+      contrast += abs(a[y * sa + x] - bg[x % 4]);
+    }
+  return (double)diff / MAX(1, contrast);
+}
+static cairo_surface_t *replay_recording(cairo_surface_t *rec, int lw, int lh,
+                                         double dest_scale) {
+  int pw = (int)lround(lw * dest_scale), ph = (int)lround(lh * dest_scale);
+  cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+  cairo_surface_set_device_scale(img, dest_scale, dest_scale);
+  cairo_t *cr = cairo_create(img);
+  cairo_set_source_rgb(cr, 27 / 255., 29 / 255., 30 / 255.);
+  cairo_paint(cr);
+  cairo_set_source_surface(cr, rec, 0, 0);
+  cairo_paint(cr);
+  cairo_destroy(cr);
+  return img;
+}
+static void fractional_recording_presentation(void) {
+  Doc *d = doc_new("Fractional");
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"diag\",\"type\":\"line\","
+        "\"x\":24,\"y\":24,\"w\":320,\"h\":210,\"stroke\":\"#e5e7eb\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card\",\"type\":\"rectangle\","
+        "\"x\":90,\"y\":70,\"w\":240,\"h\":130,\"stroke\":\"#ffffff\","
+        "\"label\":\"Dashboard Sharpness\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"oval\",\"type\":\"ellipse\","
+        "\"x\":390,\"y\":50,\"w\":170,\"h\":170,\"stroke\":\"#60a5fa\"}}]");
+  SceneCache *cache = scene_cache_new();
+  scene_cache_set_target_scale(cache, 2.0);
+  cairo_rectangle_t ext = {0, 0, 800, 500};
+  cairo_surface_t *rec = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, &ext);
+  cairo_t *rcr = cairo_create(rec);
+  settled_paint(cache, rcr, d, NULL, 1.0, 20.0, 15.0, 800, 500, FALSE, FALSE);
+  cairo_destroy(rcr);
+  gsize settled_bytes = scene_cache_bytes(cache);
+  g_assert_cmpuint(settled_bytes, >=, 1600u * 1000u * 4);
+
+  /* Interactive preview stays coarse, then rapid zoom/resize recovers crispness. */
+  cairo_surface_t *move_rec = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, &ext);
+  cairo_t *mcr = cairo_create(move_rec);
+  scene_cache_paint(cache, mcr, d, NULL, 0.5, 45.0, 30.0, 800, 500, TRUE, FALSE);
+  cairo_destroy(mcr);
+  cairo_surface_destroy(move_rec);
+  g_assert_cmpuint(scene_cache_bytes(cache), <, settled_bytes / 8 + 4096);
+
+  cairo_surface_t *settled_rec = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, &ext);
+  cairo_t *scr = cairo_create(settled_rec);
+  settled_paint(cache, scr, d, NULL, 1.0, 20.0, 15.0, 800, 500, FALSE, FALSE);
+  cairo_destroy(scr);
+
+  /* Smooth 2x -> 1.25x reference vs replayed GTK4-style recording surface. */
+  cairo_surface_t *vec2 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1600, 1000);
+  cairo_surface_set_device_scale(vec2, 2.0, 2.0);
+  cairo_t *v2cr = cairo_create(vec2);
+  cairo_set_source_rgb(v2cr, 27 / 255., 29 / 255., 30 / 255.);
+  cairo_paint(v2cr);
+  cairo_translate(v2cr, 20.0, 15.0);
+  for (guint i = 0; i < d->shapes->len; i++)
+    draw_shape(v2cr, d, g_ptr_array_index(d->shapes, i));
+  cairo_destroy(v2cr);
+
+  cairo_surface_t *ref125 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 625);
+  cairo_surface_set_device_scale(ref125, 1.25, 1.25);
+  cairo_t *r125 = cairo_create(ref125);
+  cairo_set_source_surface(r125, vec2, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(r125), CAIRO_FILTER_GOOD);
+  cairo_paint(r125);
+  cairo_destroy(r125);
+
+  cairo_surface_t *got125 = replay_recording(settled_rec, 800, 500, 1.25);
+  double err_good_ref = surface_norm_diff(ref125, got125, 1000, 625);
+  g_test_message("fractional 1.25x replay vs smooth 2x->1.25x ref error=%g", err_good_ref);
+  g_assert_cmpfloat(err_good_ref, <, .005);
+
+  /* Replaying the 2x recording at integer 2x also stays faithful to vector. */
+  cairo_surface_t *got200 = replay_recording(settled_rec, 800, 500, 2.0);
+  double err_int200 = surface_norm_diff(vec2, got200, 1600, 1000);
+  g_test_message("integer 2.0x replay vs 2x vector error=%g", err_int200);
+  g_assert_cmpfloat(err_int200, <, .005);
+
+  /* Rapid zoom + resize also settles within the raster cap and stays smooth. */
+  cairo_rectangle_t wide_ext = {0, 0, 1200, 700};
+  cairo_surface_t *wide_rec =
+      cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, &wide_ext);
+  cairo_t *wcr = cairo_create(wide_rec);
+  settled_paint(cache, wcr, d, NULL, 0.5, 45.0, 30.0, 1200, 700, FALSE, FALSE);
+  cairo_destroy(wcr);
+  g_assert_cmpuint(scene_cache_bytes(cache), <=, LD_MAX_RASTER);
+  cairo_surface_t *wvec2 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 2400, 1400);
+  cairo_surface_set_device_scale(wvec2, 2.0, 2.0);
+  cairo_t *wv2 = cairo_create(wvec2);
+  cairo_set_source_rgb(wv2, 27 / 255., 29 / 255., 30 / 255.);
+  cairo_paint(wv2);
+  cairo_translate(wv2, 45.0, 30.0);
+  cairo_scale(wv2, 0.5, 0.5);
+  for (guint i = 0; i < d->shapes->len; i++)
+    draw_shape(wv2, d, g_ptr_array_index(d->shapes, i));
+  cairo_destroy(wv2);
+  cairo_surface_t *wref125 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1500, 875);
+  cairo_surface_set_device_scale(wref125, 1.25, 1.25);
+  cairo_t *wr125 = cairo_create(wref125);
+  cairo_set_source_surface(wr125, wvec2, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(wr125), CAIRO_FILTER_GOOD);
+  cairo_paint(wr125);
+  cairo_destroy(wr125);
+  cairo_surface_t *wgot125 = replay_recording(wide_rec, 1200, 700, 1.25);
+  g_assert_cmpfloat(surface_norm_diff(wref125, wgot125, 1500, 875), <, .005);
+
+  cairo_surface_destroy(wgot125);
+  cairo_surface_destroy(wref125);
+  cairo_surface_destroy(wvec2);
+  cairo_surface_destroy(wide_rec);
+  cairo_surface_destroy(got200);
+  cairo_surface_destroy(got125);
+  cairo_surface_destroy(ref125);
+  cairo_surface_destroy(vec2);
+  cairo_surface_destroy(settled_rec);
+  cairo_surface_destroy(rec);
+  scene_cache_free(cache);
+  doc_free(d);
+}
 static void raster_invalidation(void) {
   Doc *d = fixture();
   apply(
@@ -2549,6 +2683,8 @@ int main(int argc, char **argv) {
                   packed_snapshot_mutations);
   g_test_add_func("/storage/metadata-parsing", metadata_parsing);
   g_test_add_func("/render/preview-sharpens", preview_sharpens);
+  g_test_add_func("/render/fractional-recording-presentation",
+                  fractional_recording_presentation);
   g_test_add_func("/render/progressive-cancellation", progressive_tiles);
   g_test_add_func("/render/progressive-preview", progressive_preview);
   g_test_add_func("/render/spatial-visibility", spatial_visibility);

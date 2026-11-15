@@ -551,19 +551,33 @@ static void clip_valid(cairo_t *cr, View *v) {
   cairo_set_antialias(cr, CAIRO_ANTIALIAS_NONE);
   cairo_clip(cr);
 }
+static gboolean view_needs_resample(cairo_t *cr, View *v, double ratio) {
+  cairo_surface_t *target = cairo_get_target(cr);
+  if (cairo_surface_get_type(target) == CAIRO_SURFACE_TYPE_RECORDING)
+    return TRUE;
+  double sx = 1, sy = 1;
+  cairo_surface_get_device_scale(target, &sx, &sy);
+  return fabs(ratio - 1.0) > 1e-6 || fabs(sx - v->scale) > 1e-6 ||
+         fabs(sy - v->scale) > 1e-6;
+}
 static void paint_view(cairo_t *cr, View *v, double zoom, double px,
-                       double py) {
+                       double py, gboolean allow_smooth) {
   if (!v || cairo_region_is_empty(v->valid))
     return;
   double ratio = zoom / v->zoom;
+  gboolean smooth = allow_smooth && !v->coarse &&
+                    view_needs_resample(cr, v, ratio);
   cairo_save(cr);
   cairo_translate(cr, px + (v->left - v->px) * ratio,
                   py + (v->top - v->py) * ratio);
   cairo_scale(cr, ratio / v->scale, ratio / v->scale);
   clip_valid(cr, v);
-  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+  cairo_set_operator(cr, smooth ? CAIRO_OPERATOR_OVER : CAIRO_OPERATOR_SOURCE);
   cairo_set_source_surface(cr, v->image, 0, 0);
-  cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+  if (smooth)
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+  cairo_pattern_set_filter(cairo_get_source(cr),
+                           smooth ? CAIRO_FILTER_GOOD : CAIRO_FILTER_NEAREST);
   cairo_paint(cr);
   cairo_restore(cr);
 }
@@ -599,7 +613,7 @@ static View *coarsen(SceneCache *c, View *source) {
   cairo_t *cr = cairo_create(v->image);
   cairo_scale(cr, v->scale, v->scale);
   cairo_translate(cr, -v->left, -v->top);
-  paint_view(cr, source, v->zoom, v->px, v->py);
+  paint_view(cr, source, v->zoom, v->px, v->py, FALSE);
   cairo_destroy(cr);
   double factor = v->scale / source->scale;
   for (int i = 0; i < cairo_region_num_rectangles(source->valid); i++) {
@@ -768,9 +782,9 @@ void scene_cache_paint(SceneCache *c, cairo_t *cr, Doc *d, GHashTable *hidden,
   cairo_restore(cr);
   cairo_save(cr);
   exclude_view(cr, c->current, zoom, px, py, w, h);
-  paint_view(cr, c->preview, zoom, px, py);
+  paint_view(cr, c->preview, zoom, px, py, TRUE);
   cairo_restore(cr);
-  paint_view(cr, c->current, zoom, px, py);
+  paint_view(cr, c->current, zoom, px, py, TRUE);
 }
 static gboolean begin_patch(SceneCache *c, Doc *d) {
   View *v = c->current;
