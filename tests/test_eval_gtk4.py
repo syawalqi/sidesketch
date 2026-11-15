@@ -24,7 +24,7 @@ def _make_canonical_job(case_name, zoom, variant, run_idx, started_at,
     s0_w, s0_h = eval_gtk4.STAGE0_CANVAS
     stages = []
     for idx, scenario in enumerate(eval_gtk4.EXPECTED_SCENARIOS):
-        cur_w, cur_h = (s0_w, s0_h) if idx == 0 else eval_gtk4.FS_CANVAS
+        cur_w, cur_h = (s0_w, s0_h) if idx == 0 else eval_gtk4.expected_fs_canvas(variant)
         sz, spx, spy = eval_gtk4.expected_canonical_camera(
             idx, zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, 0.0)
         ez, epx, epy = eval_gtk4.expected_canonical_camera(
@@ -345,6 +345,24 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
             st['objects'] = 1
         with self.assertRaisesRegex(AssertionError, 'Object count mismatch'):
             eval_gtk4.evaluate_before_after_reports(before, after, min_runs=3)
+
+    def test_fullscreen_canvas_dimensions_match_editor_header(self):
+        editor_job = self._with_metrics(
+            _make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', 1, 10.0))
+        eval_gtk4.validate_single_run(editor_job, enforce_strict=True)
+        self.assertEqual(editor_job['stages'][1]['width'], 1536)
+        self.assertEqual(editor_job['stages'][1]['height'], 766)
+
+        stale_editor = self._with_metrics(
+            _make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', 1, 10.0))
+        stale_editor['stages'][1]['height'] = 827
+        with self.assertRaisesRegex(AssertionError, r'expected canvas 1536x766, got 1536x827'):
+            eval_gtk4.validate_single_run(stale_editor, enforce_strict=True)
+
+        viewer_job = self._with_metrics(
+            _make_canonical_job('fixture-10000', 0.5, 'gtk4_vulkan', 1, 20.0))
+        eval_gtk4.validate_single_run(viewer_job, enforce_strict=True)
+        self.assertEqual(viewer_job['stages'][1]['height'], 827)
 
 
 if __name__ == '__main__':

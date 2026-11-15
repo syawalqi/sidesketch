@@ -125,6 +125,9 @@ static char *theme_build_css(const ThemePalette *p) {
       p->border, p->surface, p->text, p->border, p->accent, p->border);
   g_string_append_printf(
       g,
+      "box.quiet-titlebar-scaffold,box.quiet-titlebar-scaffold.titlebar{"
+      "min-height:0;min-width:0;padding:0;margin:0;border:none;"
+      "background:transparent;box-shadow:none;}"
       "headerbar,headerbar.quiet-header{min-height:48px;padding:4px 10px;"
       "background:%s;color:%s;border-bottom:1px solid %s;box-shadow:none;}"
       "headerbar label{color:%s;}"

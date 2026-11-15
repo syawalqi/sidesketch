@@ -684,7 +684,14 @@ void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
   gtk_box_append(GTK_BOX(left), undo);
   gtk_box_append(GTK_BOX(left), redo);
   gtk_header_bar_pack_start(GTK_HEADER_BAR(hbar), left);
-  gtk_window_set_titlebar(GTK_WINDOW(a->window), hbar);
+
+  /* Empty, non-height-reserving titlebar scaffold preserves GTK CSD resizing
+   * without letting GTK auto-hide app controls in fullscreen or spawn a
+   * duplicate default headerbar. */
+  GtkWidget *titlebar_scaffold = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_widget_add_css_class(titlebar_scaffold, "quiet-titlebar-scaffold");
+  gtk_widget_set_size_request(titlebar_scaffold, 0, 0);
+  gtk_window_set_titlebar(GTK_WINDOW(a->window), titlebar_scaffold);
 
   s->header_left = left;
   s->app_menu_btn = app_menu;
@@ -696,11 +703,17 @@ void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
   s->undo_btn = undo;
   s->redo_btn = redo;
 
-  /* 2. Root Stack (`home` + `editor`), VBox, horizontal workspace, overlay */
+  /* 2. Persistent vertical window-content container (`hbar` above `stack`) */
+  GtkWidget *shell_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand(shell_box, TRUE);
+  gtk_widget_set_vexpand(shell_box, TRUE);
+
   GtkWidget *stack = gtk_stack_new();
   gtk_stack_set_transition_type(GTK_STACK(stack), GTK_STACK_TRANSITION_TYPE_NONE);
   gtk_stack_set_hhomogeneous(GTK_STACK(stack), FALSE);
   gtk_stack_set_vhomogeneous(GTK_STACK(stack), FALSE);
+  gtk_widget_set_hexpand(stack, TRUE);
+  gtk_widget_set_vexpand(stack, TRUE);
   GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   GtkWidget *workspace = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_set_hexpand(workspace, TRUE);
@@ -709,7 +722,9 @@ void ui_shell_create(App *a, const UiHooks *hooks, GtkWidget **out_workspace,
   gtk_widget_set_hexpand(overlay, TRUE);
   gtk_widget_set_vexpand(overlay, TRUE);
 
-  gtk_window_set_child(GTK_WINDOW(a->window), stack);
+  gtk_box_append(GTK_BOX(shell_box), hbar);
+  gtk_box_append(GTK_BOX(shell_box), stack);
+  gtk_window_set_child(GTK_WINDOW(a->window), shell_box);
   gtk_stack_add_named(GTK_STACK(stack), root, "editor");
   GtkWidget *home_page = ui_start_build(a, &s->hooks);
   if (home_page)

@@ -2900,6 +2900,222 @@ static void cp5_home_and_recents(App *a) {
   g_free(orig_path);
   g_print("CP5 Home, recents, templates, recovery, and dirty safety passed.\n");
 }
+static void wait_fullscreen_state(App *a, gboolean want_fs) {
+  GtkWindow *win = GTK_WINDOW(a->window);
+  gint64 deadline = g_get_monotonic_time() + 3000000;
+  while (gtk_window_is_fullscreen(win) != want_fs &&
+         g_get_monotonic_time() < deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  g_assert_true(gtk_window_is_fullscreen(win) == want_fs);
+  pump_gtk();
+  ui_shell_flush_layout(a);
+  pump_gtk();
+}
+
+static void assert_header_usable(App *a, gboolean expect_visible) {
+  GtkWidget *hdr = a->title_label;
+  g_assert_nonnull(hdr);
+  g_assert_true(gtk_widget_get_visible(hdr) == expect_visible);
+  if (expect_visible)
+    g_assert_true(gtk_widget_get_child_visible(hdr));
+  g_assert_true(gtk_widget_get_mapped(hdr) == expect_visible);
+  GtkWidget *titlebar = gtk_window_get_titlebar(GTK_WINDOW(a->window));
+  g_assert_nonnull(titlebar);
+  g_assert_cmpint(gtk_widget_get_height(titlebar), ==, 0);
+  g_assert_true(gtk_window_get_resizable(GTK_WINDOW(a->window)));
+  if (!expect_visible)
+    return;
+
+  int hw = gtk_widget_get_width(hdr);
+  int hh = gtk_widget_get_height(hdr);
+  g_assert_cmpint(hw, >, 200);
+  g_assert_cmpint(hh, >=, 32);
+
+  graphene_rect_t hb = {0}, ab = {0};
+  g_assert_true(gtk_widget_compute_bounds(hdr, a->window, &hb));
+  g_assert_cmpfloat(hb.size.width, >, 200.0f);
+  g_assert_cmpfloat(hb.size.height, >=, 32.0f);
+  g_assert_cmpfloat(hb.origin.y, >=, -0.5f);
+
+  if (!ui_start_is_visible(a)) {
+    g_assert_true(gtk_widget_compute_bounds(a->area, a->window, &ab));
+    g_assert_cmpfloat(ab.origin.y, >=, hb.origin.y + hb.size.height - 1.0f);
+  }
+
+  /* Verify header retains internal GtkWindowHandle for CSD dragging and has an
+   * unobscured pick target in its empty center area. */
+  g_assert_nonnull(find_type(hdr, GTK_TYPE_WINDOW_HANDLE));
+  GtkWidget *picked =
+      gtk_widget_pick(hdr, hw * 0.5, hh * 0.5, GTK_PICK_DEFAULT);
+  g_assert_nonnull(picked);
+  g_assert_true(picked == hdr || gtk_widget_is_ancestor(picked, hdr));
+  g_assert_null(gtk_widget_get_ancestor(picked, GTK_TYPE_BUTTON));
+}
+
+static void assert_window_buttons_configured(App *a) {
+  char *layout = NULL;
+  g_object_get(gtk_settings_get_default(), "gtk-decoration-layout", &layout,
+               NULL);
+  g_assert_nonnull(find_accessible(a->title_label, "Close"));
+  if (layout && strstr(layout, "minimize"))
+    g_assert_nonnull(find_accessible(a->title_label, "Minimize"));
+  if (layout && strstr(layout, "maximize"))
+    g_assert_nonnull(find_accessible(a->title_label, "Maximize or restore"));
+  g_free(layout);
+}
+
+static void assert_popover_opens_unobscured(App *a, GtkWidget *btn) {
+  g_assert_nonnull(btn);
+  g_assert_true(gtk_widget_get_visible(btn));
+  g_assert_true(gtk_widget_get_child_visible(btn));
+  g_assert_true(gtk_widget_get_mapped(btn));
+  graphene_rect_t bb = {0};
+  g_assert_true(gtk_widget_compute_bounds(btn, a->window, &bb));
+  g_assert_cmpfloat(bb.size.width, >, 8.0f);
+  g_assert_cmpfloat(bb.size.height, >, 8.0f);
+  GtkWidget *picked = gtk_widget_pick(a->window, bb.origin.x + bb.size.width * 0.5,
+                                      bb.origin.y + bb.size.height * 0.5,
+                                      GTK_PICK_DEFAULT);
+  g_assert_nonnull(picked);
+  g_assert_true(picked == btn || gtk_widget_is_ancestor(picked, btn));
+
+  menu_set_open(btn, TRUE);
+  pump_gtk();
+  GtkWidget *pop =
+      GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(btn)));
+  g_assert_nonnull(pop);
+  g_assert_true(gtk_widget_get_mapped(pop));
+  menu_set_open(btn, FALSE);
+  pump_gtk();
+  g_assert_false(gtk_widget_get_mapped(pop));
+}
+
+static void cp6_fullscreen_toolbar(App *a) {
+  GtkWindow *win = GTK_WINDOW(a->window);
+  ui_start_show_editor(a, FALSE);
+  ui_shell_set_interface_hidden(a, FALSE);
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  ui_shell_set_properties(a, FALSE, TRUE);
+  pump_gtk();
+
+  assert_header_usable(a, TRUE);
+  assert_window_buttons_configured(a);
+
+  /* Repeated half-screen -> fullscreen -> half-screen -> fullscreen cycles. */
+  gtk_window_fullscreen(win);
+  wait_fullscreen_state(a, TRUE);
+  g_assert_false(ui_shell_interface_hidden(a));
+  assert_header_usable(a, TRUE);
+
+  gtk_window_unfullscreen(win);
+  wait_fullscreen_state(a, FALSE);
+  g_assert_false(ui_shell_interface_hidden(a));
+  assert_header_usable(a, TRUE);
+
+  gtk_window_fullscreen(win);
+  wait_fullscreen_state(a, TRUE);
+  g_assert_false(ui_shell_interface_hidden(a));
+  assert_header_usable(a, TRUE);
+  g_assert_cmpint(gtk_widget_get_width(a->title_label), >=, a->width - 32);
+
+  /* Header and dock menus open cleanly through visible fullscreen controls. */
+  assert_popover_opens_unobscured(a, ui_shell_app_menu_button(a));
+  assert_popover_opens_unobscured(a, find_accessible(a->window, "Screens"));
+  assert_popover_opens_unobscured(a, ui_shell_more_button(a));
+
+  /* Objects and Properties toggles work in fullscreen and preserve camera
+   * world center & zoom across panel allocation changes. */
+  double zoom_before = a->zoom;
+  double cx_before = (a->width * 0.5 - a->pan_x) / a->zoom;
+  double cy_before = (a->height * 0.5 - a->pan_y) / a->zoom;
+
+  click_button(ui_shell_objects_button(a));
+  pump_gtk();
+  ui_shell_flush_layout(a);
+  pump_gtk();
+  g_assert_true(ui_shell_objects_visible(a));
+  assert_header_usable(a, TRUE);
+
+  click_button(ui_shell_properties_button(a));
+  pump_gtk();
+  ui_shell_flush_layout(a);
+  pump_gtk();
+  g_assert_true(ui_shell_properties_visible(a));
+  assert_header_usable(a, TRUE);
+
+  double cx_after = (a->width * 0.5 - a->pan_x) / a->zoom;
+  double cy_after = (a->height * 0.5 - a->pan_y) / a->zoom;
+  g_assert_cmpfloat_with_epsilon(a->zoom, zoom_before, 1e-6);
+  g_assert_cmpfloat(fabs(cx_after - cx_before), <=, 2.0 / a->zoom);
+  g_assert_cmpfloat(fabs(cy_after - cy_before), <=, 2.0 / a->zoom);
+
+  /* Play enter/exit in fullscreen preserves header & restores panels/camera. */
+  g_assert_true(prototype_play(a));
+  pump_gtk();
+  g_assert_true(a->playing);
+  assert_header_usable(a, TRUE);
+  prototype_exit(a);
+  pump_gtk();
+  g_assert_false(a->playing);
+  assert_header_usable(a, TRUE);
+  g_assert_true(ui_shell_objects_visible(a));
+  g_assert_true(ui_shell_properties_visible(a));
+
+  /* Home <-> Editor transitions in fullscreen keep the single header mapped. */
+  action(a, "home");
+  pump_gtk();
+  g_assert_true(ui_start_is_visible(a));
+  assert_header_usable(a, TRUE);
+  g_assert_true(gtk_widget_get_mapped(ui_shell_return_button(a)));
+  g_assert_true(gtk_widget_get_mapped(ui_shell_home_theme_button(a)));
+  click_button(ui_shell_return_button(a));
+  pump_gtk();
+  g_assert_false(ui_start_is_visible(a));
+  assert_header_usable(a, TRUE);
+
+  /* Deliberate Hide interface / restore in fullscreen, and preserve
+   * interface_hidden across fullscreen transitions. */
+  gtk_widget_grab_focus(a->area);
+  pump_gtk();
+  g_assert_true(press_key(a, GDK_KEY_Tab, 0));
+  pump_gtk();
+  g_assert_true(ui_shell_interface_hidden(a));
+  assert_header_usable(a, FALSE);
+  g_assert_true(gtk_widget_get_mapped(ui_shell_restore_button(a)));
+
+  gtk_window_unfullscreen(win);
+  wait_fullscreen_state(a, FALSE);
+  g_assert_true(ui_shell_interface_hidden(a));
+  assert_header_usable(a, FALSE);
+
+  gtk_window_fullscreen(win);
+  wait_fullscreen_state(a, TRUE);
+  g_assert_true(ui_shell_interface_hidden(a));
+  assert_header_usable(a, FALSE);
+
+  click_button(ui_shell_restore_button(a));
+  pump_gtk();
+  ui_shell_flush_layout(a);
+  gint64 restore_deadline = g_get_monotonic_time() + 1000000;
+  while (gtk_widget_get_width(a->title_label) <= 0 &&
+         g_get_monotonic_time() < restore_deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  pump_gtk();
+  g_assert_false(ui_shell_interface_hidden(a));
+  assert_header_usable(a, TRUE);
+
+  /* Cleanly restore half-screen state for downstream teardown test. */
+  ui_shell_set_objects(a, FALSE, TRUE, FALSE);
+  ui_shell_set_properties(a, FALSE, TRUE);
+  gtk_window_unfullscreen(win);
+  wait_fullscreen_state(a, FALSE);
+  assert_header_usable(a, TRUE);
+  g_print("CP6 fullscreen toolbar visibility and interactions passed.\n");
+}
 static gboolean run_scenario(gpointer unused) {
   App *a = test_app();
   static gboolean verified_initial_home = FALSE;
@@ -3194,6 +3410,7 @@ static gboolean run_scenario(gpointer unused) {
     cp3_properties_inspector(a);
     cp4_themes(a);
     cp5_home_and_recents(a);
+    cp6_fullscreen_toolbar(a);
     /* Closing a fullscreen parent must unmap its popup first. GDK warnings
      * are fatal in this native suite, so this also guards teardown ordering. */
     gtk_window_fullscreen(GTK_WINDOW(a->window));

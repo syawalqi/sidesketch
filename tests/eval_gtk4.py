@@ -22,7 +22,8 @@ EXPECTED_SCENARIOS = [
 ]
 
 STAGE0_CANVAS = (764, 736)
-FS_CANVAS = (1536, 827)
+FS_CANVAS = (1536, 766)
+VIEWER_FS_CANVAS = (1536, 827)
 EXPECTED_SCALE = 2
 BENCH_CHECKPOINTS = (0.0, 0.25, 0.50, 0.75, 1.0)
 LD_MIN_ZOOM = 0.00001
@@ -393,7 +394,7 @@ DEFAULT_VARIANTS = {
             'GSK_RENDERER': 'vulkan',
             'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
-            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{VIEWER_FS_CANVAS[0]}x{VIEWER_FS_CANVAS[1]}',
         },
         'scope': 'minimal_viewer_gtk4',
     },
@@ -403,7 +404,7 @@ DEFAULT_VARIANTS = {
             'GSK_RENDERER': 'gl',
             'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
-            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{VIEWER_FS_CANVAS[0]}x{VIEWER_FS_CANVAS[1]}',
         },
         'scope': 'minimal_viewer_gtk4',
     },
@@ -413,7 +414,7 @@ DEFAULT_VARIANTS = {
             'GSK_RENDERER': 'cairo',
             'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
-            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{VIEWER_FS_CANVAS[0]}x{VIEWER_FS_CANVAS[1]}',
         },
         'scope': 'minimal_viewer_gtk4',
     },
@@ -424,7 +425,7 @@ DEFAULT_VARIANTS = {
             'SIDESKETCH_GTK4_IGNORE_SCALE': '1',
             'SIDESKETCH_BENCH_CANONICAL': '1',
             'SIDESKETCH_BENCH_CANVAS_STAGE0': f'{STAGE0_CANVAS[0]}x{STAGE0_CANVAS[1]}',
-            'SIDESKETCH_BENCH_CANVAS_FS': f'{FS_CANVAS[0]}x{FS_CANVAS[1]}',
+            'SIDESKETCH_BENCH_CANVAS_FS': f'{VIEWER_FS_CANVAS[0]}x{VIEWER_FS_CANVAS[1]}',
         },
         'scope': 'minimal_viewer_gtk4',
     },
@@ -520,6 +521,15 @@ def validate_renderer(job, allow_legacy_metadata=False):
             raise AssertionError(f'{job["variant"]}: incorrect draw_callback_role metadata')
 
 
+def expected_fs_canvas(variant):
+    """Return expected logical fullscreen canvas dimensions for variant."""
+    base_name = variant.removesuffix('_before')
+    cfg = DEFAULT_VARIANTS.get(base_name, {})
+    if cfg.get('scope') == 'full_editor_gtk4':
+        return FS_CANVAS
+    return VIEWER_FS_CANVAS
+
+
 def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
     """Assert single-run canvas dimensions, HiDPI scale, zoom trajectory, and idle stability."""
     stages = job.get('stages', [])
@@ -532,8 +542,9 @@ def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
     if not enforce_strict:
         return
 
+    fs_canvas = expected_fs_canvas(job['variant'])
     for idx, st in enumerate(stages):
-        exp_w, exp_h = STAGE0_CANVAS if idx == 0 else FS_CANVAS
+        exp_w, exp_h = STAGE0_CANVAS if idx == 0 else fs_canvas
         if st.get('width') != exp_w or st.get('height') != exp_h:
             raise AssertionError(
                 f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
@@ -636,9 +647,34 @@ def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
 
 def _validate_paired_runs(case, zoom, variant, run_id, jb, jv):
     """Verify two paired runs executed on the same workload, camera, and visibility."""
-    for sb, sv in zip(jb['stages'], jv['stages']):
+    s0_w, s0_h = STAGE0_CANVAS
+    cfg = DEFAULT_CASES.get(case)
+    fs_b = expected_fs_canvas(jb['variant'])
+    fs_v = expected_fs_canvas(jv['variant'])
+    for idx, (sb, sv) in enumerate(zip(jb['stages'], jv['stages'])):
         if sb['objects'] != sv['objects']:
             raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={run_id})')
+        cur_b = STAGE0_CANVAS if idx == 0 else fs_b
+        cur_v = STAGE0_CANVAS if idx == 0 else fs_v
+        exp_delta = {
+            'stage_start_zoom': 0.0, 'stage_end_zoom': 0.0,
+            'stage_start_pan_x': 0.0, 'stage_start_pan_y': 0.0,
+            'stage_end_pan_x': 0.0, 'stage_end_pan_y': 0.0,
+        }
+        if cur_b != cur_v and cfg is not None:
+            ox, oy = cfg['x'], cfg['y']
+            bz0, bpx0, bpy0 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_b[0], cur_b[1], 0.0)
+            bz1, bpx1, bpy1 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_b[0], cur_b[1], 1.0)
+            vz0, vpx0, vpy0 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_v[0], cur_v[1], 0.0)
+            vz1, vpx1, vpy1 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_v[0], cur_v[1], 1.0)
+            exp_delta = {
+                'stage_start_zoom': vz0 - bz0,
+                'stage_end_zoom': vz1 - bz1,
+                'stage_start_pan_x': vpx0 - bpx0,
+                'stage_start_pan_y': vpy0 - bpy0,
+                'stage_end_pan_x': vpx1 - bpx1,
+                'stage_end_pan_y': vpy1 - bpy1,
+            }
         for key, tol in (
             ('stage_start_zoom', 1e-6),
             ('stage_end_zoom', 1e-6),
@@ -647,10 +683,10 @@ def _validate_paired_runs(case, zoom, variant, run_id, jb, jv):
             ('stage_end_pan_x', 1e-2),
             ('stage_end_pan_y', 1e-2),
         ):
-            if abs(sb[key] - sv[key]) > tol:
+            if abs((sv[key] - sb[key]) - exp_delta[key]) > tol:
                 raise AssertionError(
                     f'Camera mismatch ({case}, z={zoom}, {variant} run={run_id} {sb["scenario"]} {key}): '
-                    f'base={sb[key]} vs var={sv[key]}'
+                    f'base={sb[key]} vs var={sv[key]} (expected_delta={exp_delta[key]})'
                 )
         if sb['scenario'] in ('half-pan', 'fullscreen-pan', 'fullscreen-pan-repeat'):
             vb = sb['visible_candidates_max_sampled']
