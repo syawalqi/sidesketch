@@ -1437,18 +1437,42 @@ static void fractional_recording_presentation(void) {
     draw_shape(v2cr, d, g_ptr_array_index(d->shapes, i));
   cairo_destroy(v2cr);
 
+  cairo_surface_t *vec125 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 625);
+  cairo_surface_set_device_scale(vec125, 1.25, 1.25);
+  cairo_t *v125 = cairo_create(vec125);
+  cairo_set_source_rgb(v125, 27 / 255., 29 / 255., 30 / 255.);
+  cairo_paint(v125);
+  cairo_translate(v125, 20.0, 15.0);
+  for (guint i = 0; i < d->shapes->len; i++)
+    draw_shape(v125, d, g_ptr_array_index(d->shapes, i));
+  cairo_destroy(v125);
+
+  cairo_surface_t *nearest125 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 625);
+  cairo_surface_set_device_scale(nearest125, 1.25, 1.25);
+  cairo_t *n125 = cairo_create(nearest125);
+  cairo_set_source_surface(n125, vec2, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(n125), CAIRO_FILTER_NEAREST);
+  cairo_paint(n125);
+  cairo_destroy(n125);
+
   cairo_surface_t *ref125 = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1000, 625);
   cairo_surface_set_device_scale(ref125, 1.25, 1.25);
   cairo_t *r125 = cairo_create(ref125);
   cairo_set_source_surface(r125, vec2, 0, 0);
-  cairo_pattern_set_filter(cairo_get_source(r125), CAIRO_FILTER_GOOD);
+  cairo_pattern_set_filter(cairo_get_source(r125), CAIRO_FILTER_BILINEAR);
   cairo_paint(r125);
   cairo_destroy(r125);
 
   cairo_surface_t *got125 = replay_recording(settled_rec, 800, 500, 1.25);
-  double err_good_ref = surface_norm_diff(ref125, got125, 1000, 625);
-  g_test_message("fractional 1.25x replay vs smooth 2x->1.25x ref error=%g", err_good_ref);
-  g_assert_cmpfloat(err_good_ref, <, .005);
+  double err_smooth_ref = surface_norm_diff(ref125, got125, 1000, 625);
+  double err_vec125 = surface_norm_diff(vec125, got125, 1000, 625);
+  double err_nearest_vec125 = surface_norm_diff(vec125, nearest125, 1000, 625);
+  double err_vs_nearest = surface_norm_diff(nearest125, got125, 1000, 625);
+  g_test_message("fractional 1.25x: vs smooth ref=%g, vs direct vec=%g (nearest=%g), diff from nearest=%g",
+                 err_smooth_ref, err_vec125, err_nearest_vec125, err_vs_nearest);
+  g_assert_cmpfloat(err_smooth_ref, <, .005);
+  g_assert_cmpfloat(err_vec125, <, err_nearest_vec125 * 0.7);
+  g_assert_cmpfloat(err_vs_nearest, >, .02);
 
   /* Replaying the 2x recording at integer 2x also stays faithful to vector. */
   cairo_surface_t *got200 = replay_recording(settled_rec, 800, 500, 2.0);
@@ -1478,7 +1502,7 @@ static void fractional_recording_presentation(void) {
   cairo_surface_set_device_scale(wref125, 1.25, 1.25);
   cairo_t *wr125 = cairo_create(wref125);
   cairo_set_source_surface(wr125, wvec2, 0, 0);
-  cairo_pattern_set_filter(cairo_get_source(wr125), CAIRO_FILTER_GOOD);
+  cairo_pattern_set_filter(cairo_get_source(wr125), CAIRO_FILTER_BILINEAR);
   cairo_paint(wr125);
   cairo_destroy(wr125);
   cairo_surface_t *wgot125 = replay_recording(wide_rec, 1200, 700, 1.25);
@@ -1491,6 +1515,8 @@ static void fractional_recording_presentation(void) {
   cairo_surface_destroy(got200);
   cairo_surface_destroy(got125);
   cairo_surface_destroy(ref125);
+  cairo_surface_destroy(nearest125);
+  cairo_surface_destroy(vec125);
   cairo_surface_destroy(vec2);
   cairo_surface_destroy(settled_rec);
   cairo_surface_destroy(rec);

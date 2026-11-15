@@ -577,7 +577,7 @@ static void paint_view(cairo_t *cr, View *v, double zoom, double px,
   if (smooth)
     cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
   cairo_pattern_set_filter(cairo_get_source(cr),
-                           smooth ? CAIRO_FILTER_GOOD : CAIRO_FILTER_NEAREST);
+                           smooth ? CAIRO_FILTER_BILINEAR : CAIRO_FILTER_NEAREST);
   cairo_paint(cr);
   cairo_restore(cr);
 }

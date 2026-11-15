@@ -501,7 +501,8 @@ def expected_canonical_camera(stage_idx, initial_zoom, ox, oy, s0_w, s0_h, cur_w
 def validate_renderer(job, allow_legacy_metadata=False):
     if not job['variant'].startswith('gtk4_'):
         return
-    requested = DEFAULT_VARIANTS[job['variant']]['env']['GSK_RENDERER']
+    base_name = job['variant'].removesuffix('_before')
+    requested = DEFAULT_VARIANTS[base_name]['env']['GSK_RENDERER']
     expected = {'vulkan': 'GskVulkanRenderer', 'gl': 'GskGLRenderer',
                 'cairo': 'GskCairoRenderer'}[requested]
     fields = ('toolkit', 'gsk_renderer', 'draw_callback_role')
@@ -701,6 +702,174 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical',
     return summary
 
 
+MAX_PROCESS_BYTES = 250 * 1000 * 1000
+MAX_RASTER_MIB = 32.0
+MAX_FRAME_P95_MS = 18.5
+MAX_PRES_P95_MS = 20.0
+MIN_SHARPEN_GATE_MS = 500.0
+MAX_CPU_REGRESSION_PCT = 5.0
+MAX_IDLE_CPU_PCT = 1.0
+
+
+def _job_process_cpu(job):
+    stages = job.get('stages', [])
+    if stages and stages[-1].get('process_cpu_seconds') is not None:
+        return float(stages[-1]['process_cpu_seconds'])
+    mem = job.get('memory', {})
+    if mem.get('sampled_cpu_seconds') is not None:
+        return float(mem['sampled_cpu_seconds'])
+    return sum(float(s.get('cpu_ms', 0.0)) for s in stages) / 1000.0
+
+
+def _evaluate_cohort_metrics(case, zoom, baseline_name, variant_name, b_jobs, v_jobs,
+                             rel_settle_factor=1.1):
+    """Evaluate all resource, pacing, settle, idle, active CPU, and whole-process CPU gates."""
+    failures = []
+    max_cons_bytes = max(int(j['memory']['conservative_peak_bytes']) for j in v_jobs)
+    if max_cons_bytes > MAX_PROCESS_BYTES:
+        failures.append(f'conservative_peak_bytes={max_cons_bytes} > {MAX_PROCESS_BYTES}')
+
+    max_raster = max(
+        max(float(s.get('raster_MiB', 0.0)), float(s.get('settled_raster_MiB', 0.0)))
+        for j in v_jobs for s in j['stages']
+    )
+    if max_raster > MAX_RASTER_MIB:
+        failures.append(f'max_raster_MiB={max_raster:.2f} > {MAX_RASTER_MIB}')
+
+    idle_draws = max(int(j['stages'][-1].get('idle_draws', -1)) for j in v_jobs)
+    idle_cpu = max(float(j['stages'][-1].get('idle_cpu_percent_one_core', 0.0)) for j in v_jobs)
+    if idle_draws != 0 or idle_cpu >= MAX_IDLE_CPU_PCT:
+        failures.append(f'idle_draws={idle_draws}, idle_cpu={idle_cpu:.3f}%')
+
+    base_whole_cpu = statistics.median(_job_process_cpu(j) for j in b_jobs)
+    var_whole_cpu = statistics.median(_job_process_cpu(j) for j in v_jobs)
+    whole_cpu_pct = ((var_whole_cpu - base_whole_cpu) / base_whole_cpu * 100.0) if base_whole_cpu > 0 else 0.0
+    if whole_cpu_pct > MAX_CPU_REGRESSION_PCT:
+        failures.append(
+            f'whole_process_cpu +{whole_cpu_pct:.1f}% ({var_whole_cpu:.2f}s vs {base_whole_cpu:.2f}s) > +{MAX_CPU_REGRESSION_PCT:.1f}%'
+        )
+
+    stage_lines = []
+    for idx, scenario in enumerate(EXPECTED_SCENARIOS):
+        b_cpu = statistics.median(float(j['stages'][idx]['cpu_percent_one_core']) for j in b_jobs)
+        v_cpu = statistics.median(float(j['stages'][idx]['cpu_percent_one_core']) for j in v_jobs)
+        active_pct = ((v_cpu - b_cpu) / b_cpu * 100.0) if b_cpu > 0 else 0.0
+
+        b_settle = statistics.median(float(j['stages'][idx].get('settle_ms', 0.0)) for j in b_jobs)
+        v_settle = statistics.median(float(j['stages'][idx].get('settle_ms', 0.0)) for j in v_jobs)
+        settle_limit = max(MIN_SHARPEN_GATE_MS, rel_settle_factor * b_settle) if rel_settle_factor else MIN_SHARPEN_GATE_MS
+
+        v_frame_p95 = statistics.median(float(j['stages'][idx].get('frame_interval_p95_ms', 0.0)) for j in v_jobs)
+        v_pres_p95 = statistics.median(float(j['stages'][idx].get('presentation_interval_p95_ms', 0.0)) for j in v_jobs)
+
+        if active_pct > MAX_CPU_REGRESSION_PCT:
+            failures.append(f'{scenario} active_stage_cpu +{active_pct:.1f}% > +{MAX_CPU_REGRESSION_PCT:.1f}%')
+        if v_settle > settle_limit:
+            failures.append(f'{scenario} settle_ms={v_settle:.1f}ms > limit={settle_limit:.1f}ms')
+        if v_frame_p95 > MAX_FRAME_P95_MS:
+            failures.append(f'{scenario} frame_p95={v_frame_p95:.2f}ms > {MAX_FRAME_P95_MS}')
+        if v_pres_p95 > MAX_PRES_P95_MS:
+            failures.append(f'{scenario} pres_p95={v_pres_p95:.2f}ms > {MAX_PRES_P95_MS}')
+
+        stage_lines.append({
+            'scenario': scenario,
+            'active_cpu_base_pct': b_cpu,
+            'active_cpu_var_pct': v_cpu,
+            'active_cpu_delta_pct': active_pct,
+            'settle_base_ms': b_settle,
+            'settle_var_ms': v_settle,
+            'settle_limit_ms': settle_limit,
+            'frame_p95_ms': v_frame_p95,
+            'pres_p95_ms': v_pres_p95,
+        })
+
+    return {
+        'case': case,
+        'zoom': zoom,
+        'baseline': baseline_name,
+        'variant': variant_name,
+        'runs': len(v_jobs),
+        'passed': not failures,
+        'failures': failures,
+        'max_conservative_bytes': max_cons_bytes,
+        'max_raster_MiB': max_raster,
+        'idle_draws': idle_draws,
+        'idle_cpu_percent': idle_cpu,
+        'whole_process_cpu_base_s': base_whole_cpu,
+        'whole_process_cpu_var_s': var_whole_cpu,
+        'whole_process_cpu_delta_pct': whole_cpu_pct,
+        'stages': stage_lines,
+    }
+
+
+def evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                               allow_legacy_metadata=False):
+    """Evaluate resource, pacing, settle, active-stage CPU, and whole-process CPU gates."""
+    validate_paired_cohorts(jobs, min_runs=min_runs, baseline_variant=baseline_variant,
+                            allow_legacy_metadata=allow_legacy_metadata)
+    by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
+    combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
+
+    reports = []
+    for case, zoom, variant in combos:
+        base_runs = {j['run'] for j in jobs if j['case'] == case and j['zoom'] == zoom and j['variant'] == baseline_variant}
+        var_runs = {j['run'] for j in jobs if j['case'] == case and j['zoom'] == zoom and j['variant'] == variant}
+        shared = sorted(base_runs & var_runs)
+        b_jobs = [by_key[(case, zoom, baseline_variant, r)] for r in shared]
+        v_jobs = [by_key[(case, zoom, variant, r)] for r in shared]
+        rel = None if baseline_variant.endswith('_before') else 1.1
+        reports.append(_evaluate_cohort_metrics(case, zoom, baseline_variant, variant, b_jobs, v_jobs, rel))
+
+    all_failures = [f'{r["case"]} z={r["zoom"]} {r["variant"]}: {msg}' for r in reports for msg in r['failures']]
+    if all_failures:
+        raise AssertionError('Performance gates FAILED: ' + '; '.join(all_failures))
+    return reports
+
+
+def evaluate_before_after_reports(before_jobs, after_jobs, min_runs=1):
+    """Evaluate two single/multi-run reports as paired before/after candidates."""
+    by_b = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in before_jobs}
+    by_a = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in after_jobs}
+    grouped = {}
+    for key in sorted(set(by_b) & set(by_a)):
+        grouped.setdefault(key[:3], []).append(key[3])
+    if not grouped:
+        raise AssertionError('No overlapping before/after runs found')
+
+    reports = []
+    for (case, zoom, variant), runs in sorted(grouped.items()):
+        if len(runs) < min_runs:
+            raise AssertionError(f'Before/after ({case}, z={zoom}, {variant}) has {len(runs)} runs, need >= {min_runs}')
+        b_jobs = [by_b[(case, zoom, variant, r)] for r in sorted(runs)]
+        a_jobs = [by_a[(case, zoom, variant, r)] for r in sorted(runs)]
+        for jb, ja in zip(b_jobs, a_jobs):
+            validate_single_run(jb, enforce_strict=True)
+            validate_single_run(ja, enforce_strict=True)
+        reports.append(_evaluate_cohort_metrics(case, zoom, f'{variant}_before', variant, b_jobs, a_jobs, None))
+
+    all_failures = [f'{r["case"]} z={r["zoom"]} {r["variant"]}: {msg}' for r in reports for msg in r['failures']]
+    if all_failures:
+        raise AssertionError('Before/after gates FAILED: ' + '; '.join(all_failures))
+    return reports
+
+
+def _print_gate_reports(reports):
+    for r in reports:
+        print(
+            f'[gates ] {r["case"]} z={r["zoom"]} {r["variant"]} vs {r["baseline"]} ({r["runs"]} runs): '
+            f'whole_process_cpu={r["whole_process_cpu_var_s"]:.2f}s vs {r["whole_process_cpu_base_s"]:.2f}s '
+            f'({r["whole_process_cpu_delta_pct"]:+.1f}%) cons={r["max_conservative_bytes"]/1e6:.2f}MB '
+            f'raster={r["max_raster_MiB"]:.2f}MiB idle_draws={r["idle_draws"]}'
+        )
+        for s in r['stages']:
+            print(
+                f'         {s["scenario"]:22s} active_cpu={s["active_cpu_var_pct"]:.1f}% '
+                f'({s["active_cpu_delta_pct"]:+.1f}% vs {s["active_cpu_base_pct"]:.1f}%) '
+                f'settle={s["settle_var_ms"]:.1f}ms (base={s["settle_base_ms"]:.1f}, lim={s["settle_limit_ms"]:.1f}) '
+                f'f95={s["frame_p95_ms"]:.2f}ms p95={s["pres_p95_ms"]:.2f}ms'
+            )
+
+
 def _cleanup_child(proc):
     if proc.poll() is None:
         proc.kill()
@@ -840,24 +1009,57 @@ def main():
     parser.add_argument('--allow-legacy-metadata', action='store_true',
                         help='Offline validation only: allow historical reports without renderer metadata')
     parser.add_argument('--check-cohorts', action='store_true', help='Require >= 3 alternating paired cohorts at exit')
+    parser.add_argument('--check-gates', action='store_true',
+                        help='Evaluate sharpening, pacing, memory, raster, idle, active CPU, and whole-process CPU gates')
+    parser.add_argument('--validate-before-after', nargs=2, type=Path, metavar=('BEFORE', 'AFTER'),
+                        help='Evaluate two single/multi-run reports as paired before/after candidates')
+    parser.add_argument('--before-binary', type=Path,
+                        help='Alternate binary for paired alternating before/after runs of --variants')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
 
     if args.allow_legacy_metadata and not args.validate:
         parser.error('--allow-legacy-metadata is only valid with --validate')
 
+    if args.validate_before_after:
+        b_jobs = json.loads(args.validate_before_after[0].read_text()).get('jobs', [])
+        a_jobs = json.loads(args.validate_before_after[1].read_text()).get('jobs', [])
+        reports = evaluate_before_after_reports(b_jobs, a_jobs, min_runs=args.runs)
+        _print_gate_reports(reports)
+        return
+
     if args.validate:
         if args.allow_legacy_metadata:
             print('[legacy] Missing renderer metadata allowed: backend identity is unconfirmed; '
                   'only camera/resource evidence is validated.')
         data = json.loads(args.validate.read_text())
-        for line in validate_paired_cohorts(data.get('jobs', []), baseline_variant=args.baseline,
+        jobs = data.get('jobs', [])
+        for line in validate_paired_cohorts(jobs, baseline_variant=args.baseline,
                                             allow_legacy_metadata=args.allow_legacy_metadata):
             print('[valid]', line)
+        if args.check_gates:
+            reports = evaluate_performance_gates(jobs, baseline_variant=args.baseline,
+                                                 allow_legacy_metadata=args.allow_legacy_metadata)
+            _print_gate_reports(reports)
         return
 
     if not args.output:
         parser.error('--output is required unless --validate is used')
+
+    variant_cfgs = dict(DEFAULT_VARIANTS)
+    run_variants = list(args.variants)
+    baseline = args.baseline
+    if args.before_binary:
+        if len(args.variants) != 1:
+            parser.error('--before-binary requires exactly one target variant in --variants')
+        target_v = args.variants[0]
+        before_v = f'{target_v}_before'
+        variant_cfgs[before_v] = {
+            **DEFAULT_VARIANTS[target_v],
+            'binary': str(args.before_binary),
+        }
+        run_variants = [before_v, target_v]
+        baseline = before_v
 
     jobs = []
     seen = set()
@@ -870,7 +1072,7 @@ def main():
     for run_idx in range(1, args.runs + 1):
         for case_name in args.cases:
             for zoom in args.zooms:
-                order = list(args.variants)
+                order = list(run_variants)
                 if run_idx % 2 == 0:
                     order.reverse()
                 for variant_name in order:
@@ -881,7 +1083,7 @@ def main():
                     print(f'[run ] {case_name} zoom={zoom} variant={variant_name} run={run_idx}',
                           flush=True)
                     job = run_job(case_name, DEFAULT_CASES[case_name], zoom,
-                                  variant_name, DEFAULT_VARIANTS[variant_name],
+                                  variant_name, variant_cfgs[variant_name],
                                   run_idx, args.idle_seconds,
                                   not args.full_frames,
                                   enforce_strict=not args.no_strict)
@@ -903,8 +1105,11 @@ def main():
                     )
 
     if args.check_cohorts:
-        for line in validate_paired_cohorts(jobs, min_runs=args.runs, baseline_variant=args.baseline):
+        for line in validate_paired_cohorts(jobs, min_runs=args.runs, baseline_variant=baseline):
             print('[valid]', line)
+    if args.check_gates:
+        reports = evaluate_performance_gates(jobs, min_runs=args.runs, baseline_variant=baseline)
+        _print_gate_reports(reports)
 
 
 if __name__ == '__main__':

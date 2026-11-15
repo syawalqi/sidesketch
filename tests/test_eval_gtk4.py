@@ -236,5 +236,75 @@ class TestCanonicalCohortValidation(unittest.TestCase):
             eval_gtk4.validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
 
 
+class TestPerformanceGateEvaluation(unittest.TestCase):
+    @staticmethod
+    def _with_metrics(job, settle_ms=120.0, active_cpu_pct=10.0, proc_cpu_s=6.0,
+                      peak_bytes=160_000_000, raster_mib=12.0, idle_draws=0,
+                      idle_cpu_pct=0.0, frame_p95=16.6, pres_p95=16.6):
+        job['memory'] = {
+            'conservative_peak_bytes': peak_bytes,
+            'sampled_cpu_seconds': proc_cpu_s,
+        }
+        for idx, st in enumerate(job['stages']):
+            st['settle_ms'] = settle_ms
+            st['cpu_percent_one_core'] = active_cpu_pct
+            st['frame_interval_p95_ms'] = frame_p95
+            st['presentation_interval_p95_ms'] = pres_p95
+            st['raster_MiB'] = raster_mib
+            st['settled_raster_MiB'] = raster_mib
+            st['idle_draws'] = idle_draws
+            st['idle_cpu_percent_one_core'] = idle_cpu_pct
+            st['process_cpu_seconds'] = proc_cpu_s if idx == len(job['stages']) - 1 else proc_cpu_s * 0.5
+        return job
+
+    def _build_perf_cohort(self, **gtk4_overrides):
+        jobs = []
+        t = 100.0
+        for run_idx in range(1, 4):
+            order = ('gtk3_canonical', 'gtk4_editor_vulkan') if run_idx % 2 == 1 else ('gtk4_editor_vulkan', 'gtk3_canonical')
+            for variant in order:
+                job = _make_canonical_job('fixture-10000', 0.5, variant, run_idx, t)
+                t += 30.0
+                if variant == 'gtk3_canonical':
+                    self._with_metrics(job)
+                else:
+                    self._with_metrics(job, **gtk4_overrides)
+                jobs.append(job)
+        return jobs
+
+    def test_passes_when_all_gates_satisfied(self):
+        jobs = self._build_perf_cohort(settle_ms=180.0, active_cpu_pct=9.0, proc_cpu_s=5.9)
+        reports = eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(reports[0]['variant'], 'gtk4_editor_vulkan')
+        before = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i))
+                  for i in range(1, 4)]
+        after = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i + 5.0))
+                 for i in range(1, 4)]
+        ba_reports = eval_gtk4.evaluate_before_after_reports(before, after, min_runs=3)
+        self.assertEqual(len(ba_reports), 1)
+
+    def test_rejects_settle_regression_over_500ms(self):
+        jobs = self._build_perf_cohort(settle_ms=650.0)
+        with self.assertRaisesRegex(AssertionError, 'settle_ms'):
+            eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+
+    def test_rejects_whole_process_cpu_regression_when_active_cpu_passes(self):
+        jobs = self._build_perf_cohort(active_cpu_pct=9.5, proc_cpu_s=6.8)
+        with self.assertRaisesRegex(AssertionError, 'whole_process_cpu'):
+            eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+
+    def test_rejects_memory_raster_and_idle_regressions(self):
+        for field_kwargs in (
+            {'peak_bytes': 260_000_000},
+            {'raster_mib': 33.5},
+            {'idle_draws': 2},
+        ):
+            with self.subTest(**field_kwargs):
+                jobs = self._build_perf_cohort(**field_kwargs)
+                with self.assertRaises(AssertionError):
+                    eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
