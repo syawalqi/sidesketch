@@ -634,6 +634,35 @@ def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
                 )
 
 
+def _validate_paired_runs(case, zoom, variant, run_id, jb, jv):
+    """Verify two paired runs executed on the same workload, camera, and visibility."""
+    for sb, sv in zip(jb['stages'], jv['stages']):
+        if sb['objects'] != sv['objects']:
+            raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={run_id})')
+        for key, tol in (
+            ('stage_start_zoom', 1e-6),
+            ('stage_end_zoom', 1e-6),
+            ('stage_start_pan_x', 1e-2),
+            ('stage_start_pan_y', 1e-2),
+            ('stage_end_pan_x', 1e-2),
+            ('stage_end_pan_y', 1e-2),
+        ):
+            if abs(sb[key] - sv[key]) > tol:
+                raise AssertionError(
+                    f'Camera mismatch ({case}, z={zoom}, {variant} run={run_id} {sb["scenario"]} {key}): '
+                    f'base={sb[key]} vs var={sv[key]}'
+                )
+        if sb['scenario'] in ('half-pan', 'fullscreen-pan', 'fullscreen-pan-repeat'):
+            vb = sb['visible_candidates_max_sampled']
+            vv = sv['visible_candidates_max_sampled']
+            tol = max(5, int(0.15 * max(1, vb)))
+            if abs(vb - vv) > tol:
+                raise AssertionError(
+                    f'Visibility divergence ({case}, z={zoom}, {variant} run={run_id} {sb["scenario"]}): '
+                    f'base={vb} vs var={vv} (tol={tol})'
+                )
+
+
 def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical',
                             allow_legacy_metadata=False):
     """Verify >= min_runs alternating pairs and exact canonical camera parity against baseline."""
@@ -665,31 +694,7 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical',
                     seen_base_first += 1
                 else:
                     seen_var_first += 1
-            for sb, sv in zip(jb['stages'], jv['stages']):
-                if sb['objects'] != sv['objects']:
-                    raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={r})')
-                for key, tol in (
-                    ('stage_start_zoom', 1e-6),
-                    ('stage_end_zoom', 1e-6),
-                    ('stage_start_pan_x', 1e-2),
-                    ('stage_start_pan_y', 1e-2),
-                    ('stage_end_pan_x', 1e-2),
-                    ('stage_end_pan_y', 1e-2),
-                ):
-                    if abs(sb[key] - sv[key]) > tol:
-                        raise AssertionError(
-                            f'Camera mismatch ({case}, z={zoom}, {variant} run={r} {sb["scenario"]} {key}): '
-                            f'base={sb[key]} vs var={sv[key]}'
-                        )
-                if sb['scenario'] in ('half-pan', 'fullscreen-pan', 'fullscreen-pan-repeat'):
-                    vb = sb['visible_candidates_max_sampled']
-                    vv = sv['visible_candidates_max_sampled']
-                    tol = max(5, int(0.15 * max(1, vb)))
-                    if abs(vb - vv) > tol:
-                        raise AssertionError(
-                            f'Visibility divergence ({case}, z={zoom}, {variant} run={r} {sb["scenario"]}): '
-                            f'base={vb} vs var={vv} (tol={tol})'
-                        )
+            _validate_paired_runs(case, zoom, variant, r, jb, jv)
         if seen_base_first + seen_var_first == len(shared) and (seen_base_first == 0 or seen_var_first == 0):
             raise AssertionError(
                 f'Cohort ({case}, z={zoom}, {variant}) did not alternate order across runs: '
@@ -711,39 +716,98 @@ MAX_CPU_REGRESSION_PCT = 5.0
 MAX_IDLE_CPU_PCT = 1.0
 
 
+def _require_finite_number(mapping, key, ctx, *, min_value=None, positive=False):
+    if not isinstance(mapping, dict) or key not in mapping:
+        raise AssertionError(f'{ctx}: missing measurement {key}')
+    val = mapping[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise AssertionError(f'{ctx}: invalid measurement {key}={val!r}')
+    num = float(val)
+    if not math.isfinite(num):
+        raise AssertionError(f'{ctx}: non-finite measurement {key}={val!r}')
+    if positive and num <= 0.0:
+        raise AssertionError(f'{ctx}: non-positive measurement {key}={num}')
+    if min_value is not None and num < min_value:
+        raise AssertionError(f'{ctx}: out-of-range measurement {key}={num} < {min_value}')
+    return num
+
+
+def _job_ctx(job, stage=None):
+    base = f'{job.get("case")} z={job.get("zoom")} {job.get("variant")} run={job.get("run")}'
+    return f'{base} {stage["scenario"]}' if stage is not None else base
+
+
 def _job_process_cpu(job):
-    stages = job.get('stages', [])
-    if stages and stages[-1].get('process_cpu_seconds') is not None:
-        return float(stages[-1]['process_cpu_seconds'])
-    mem = job.get('memory', {})
-    if mem.get('sampled_cpu_seconds') is not None:
-        return float(mem['sampled_cpu_seconds'])
-    return sum(float(s.get('cpu_ms', 0.0)) for s in stages) / 1000.0
+    ctx = _job_ctx(job)
+    stages = job.get('stages') or []
+    mem = job.get('memory')
+    if stages and 'process_cpu_seconds' in stages[-1]:
+        return _require_finite_number(stages[-1], 'process_cpu_seconds', ctx, positive=True)
+    if isinstance(mem, dict) and 'sampled_cpu_seconds' in mem:
+        return _require_finite_number(mem, 'sampled_cpu_seconds', ctx, positive=True)
+    raise AssertionError(f'{ctx}: missing whole-process CPU measurement')
+
+
+def _validate_job_telemetry(job):
+    ctx = _job_ctx(job)
+    mem = job.get('memory')
+    _require_finite_number(mem, 'conservative_peak_bytes', ctx, positive=True)
+    _job_process_cpu(job)
+    stages = job.get('stages') or []
+    if len(stages) != len(EXPECTED_SCENARIOS):
+        raise AssertionError(f'{ctx}: expected {len(EXPECTED_SCENARIOS)} stages, got {len(stages)}')
+    last = stages[-1]
+    last_ctx = _job_ctx(job, last)
+    idle_draws = _require_finite_number(last, 'idle_draws', last_ctx, min_value=0.0)
+    if not idle_draws.is_integer():
+        raise AssertionError(f'{last_ctx}: non-integer measurement idle_draws={idle_draws}')
+    _require_finite_number(last, 'idle_cpu_percent_one_core', last_ctx, min_value=0.0)
+    _require_finite_number(last, 'settled_raster_MiB', last_ctx, min_value=0.0)
+    for st in stages:
+        st_ctx = _job_ctx(job, st)
+        _require_finite_number(st, 'raster_MiB', st_ctx, min_value=0.0)
+        if 'settled_raster_MiB' in st:
+            _require_finite_number(st, 'settled_raster_MiB', st_ctx, min_value=0.0)
+        for key in (
+            'cpu_percent_one_core',
+            'settle_ms',
+            'frame_interval_p95_ms',
+            'presentation_interval_p95_ms',
+        ):
+            _require_finite_number(st, key, st_ctx, positive=True)
 
 
 def _evaluate_cohort_metrics(case, zoom, baseline_name, variant_name, b_jobs, v_jobs,
                              rel_settle_factor=1.1):
     """Evaluate all resource, pacing, settle, idle, active CPU, and whole-process CPU gates."""
+    for j in b_jobs:
+        _validate_job_telemetry(j)
+    for j in v_jobs:
+        _validate_job_telemetry(j)
+
     failures = []
     max_cons_bytes = max(int(j['memory']['conservative_peak_bytes']) for j in v_jobs)
     if max_cons_bytes > MAX_PROCESS_BYTES:
         failures.append(f'conservative_peak_bytes={max_cons_bytes} > {MAX_PROCESS_BYTES}')
 
     max_raster = max(
-        max(float(s.get('raster_MiB', 0.0)), float(s.get('settled_raster_MiB', 0.0)))
+        max(
+            float(s['raster_MiB']),
+            float(s['settled_raster_MiB']) if 'settled_raster_MiB' in s else 0.0,
+        )
         for j in v_jobs for s in j['stages']
     )
     if max_raster > MAX_RASTER_MIB:
         failures.append(f'max_raster_MiB={max_raster:.2f} > {MAX_RASTER_MIB}')
 
-    idle_draws = max(int(j['stages'][-1].get('idle_draws', -1)) for j in v_jobs)
-    idle_cpu = max(float(j['stages'][-1].get('idle_cpu_percent_one_core', 0.0)) for j in v_jobs)
+    idle_draws = max(int(j['stages'][-1]['idle_draws']) for j in v_jobs)
+    idle_cpu = max(float(j['stages'][-1]['idle_cpu_percent_one_core']) for j in v_jobs)
     if idle_draws != 0 or idle_cpu >= MAX_IDLE_CPU_PCT:
         failures.append(f'idle_draws={idle_draws}, idle_cpu={idle_cpu:.3f}%')
 
     base_whole_cpu = statistics.median(_job_process_cpu(j) for j in b_jobs)
     var_whole_cpu = statistics.median(_job_process_cpu(j) for j in v_jobs)
-    whole_cpu_pct = ((var_whole_cpu - base_whole_cpu) / base_whole_cpu * 100.0) if base_whole_cpu > 0 else 0.0
+    whole_cpu_pct = (var_whole_cpu - base_whole_cpu) / base_whole_cpu * 100.0
     if whole_cpu_pct > MAX_CPU_REGRESSION_PCT:
         failures.append(
             f'whole_process_cpu +{whole_cpu_pct:.1f}% ({var_whole_cpu:.2f}s vs {base_whole_cpu:.2f}s) > +{MAX_CPU_REGRESSION_PCT:.1f}%'
@@ -753,14 +817,14 @@ def _evaluate_cohort_metrics(case, zoom, baseline_name, variant_name, b_jobs, v_
     for idx, scenario in enumerate(EXPECTED_SCENARIOS):
         b_cpu = statistics.median(float(j['stages'][idx]['cpu_percent_one_core']) for j in b_jobs)
         v_cpu = statistics.median(float(j['stages'][idx]['cpu_percent_one_core']) for j in v_jobs)
-        active_pct = ((v_cpu - b_cpu) / b_cpu * 100.0) if b_cpu > 0 else 0.0
+        active_pct = (v_cpu - b_cpu) / b_cpu * 100.0
 
-        b_settle = statistics.median(float(j['stages'][idx].get('settle_ms', 0.0)) for j in b_jobs)
-        v_settle = statistics.median(float(j['stages'][idx].get('settle_ms', 0.0)) for j in v_jobs)
+        b_settle = statistics.median(float(j['stages'][idx]['settle_ms']) for j in b_jobs)
+        v_settle = statistics.median(float(j['stages'][idx]['settle_ms']) for j in v_jobs)
         settle_limit = max(MIN_SHARPEN_GATE_MS, rel_settle_factor * b_settle) if rel_settle_factor else MIN_SHARPEN_GATE_MS
 
-        v_frame_p95 = statistics.median(float(j['stages'][idx].get('frame_interval_p95_ms', 0.0)) for j in v_jobs)
-        v_pres_p95 = statistics.median(float(j['stages'][idx].get('presentation_interval_p95_ms', 0.0)) for j in v_jobs)
+        v_frame_p95 = statistics.median(float(j['stages'][idx]['frame_interval_p95_ms']) for j in v_jobs)
+        v_pres_p95 = statistics.median(float(j['stages'][idx]['presentation_interval_p95_ms']) for j in v_jobs)
 
         if active_pct > MAX_CPU_REGRESSION_PCT:
             failures.append(f'{scenario} active_stage_cpu +{active_pct:.1f}% > +{MAX_CPU_REGRESSION_PCT:.1f}%')
@@ -845,6 +909,9 @@ def evaluate_before_after_reports(before_jobs, after_jobs, min_runs=1):
         for jb, ja in zip(b_jobs, a_jobs):
             validate_single_run(jb, enforce_strict=True)
             validate_single_run(ja, enforce_strict=True)
+            _validate_paired_runs(case, zoom, variant, jb['run'], jb, ja)
+            if jb is not b_jobs[0]:
+                _validate_paired_runs(case, zoom, variant, jb['run'], b_jobs[0], jb)
         reports.append(_evaluate_cohort_metrics(case, zoom, f'{variant}_before', variant, b_jobs, a_jobs, None))
 
     all_failures = [f'{r["case"]} z={r["zoom"]} {r["variant"]}: {msg}' for r in reports for msg in r['failures']]
@@ -999,7 +1066,8 @@ def main():
     parser.add_argument('--zooms', type=float, nargs='+', default=[0.1, 1.0])
     parser.add_argument('--variants', nargs='+', choices=tuple(DEFAULT_VARIANTS),
                         default=['gtk3_canonical', 'gtk4_vulkan'])
-    parser.add_argument('--baseline', choices=tuple(DEFAULT_VARIANTS), default='gtk3_canonical')
+    baseline_choices = tuple(DEFAULT_VARIANTS) + tuple(f'{k}_before' for k in DEFAULT_VARIANTS)
+    parser.add_argument('--baseline', choices=baseline_choices, default='gtk3_canonical')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--idle-seconds', type=int, default=10)
     parser.add_argument('--full-frames', action='store_true')

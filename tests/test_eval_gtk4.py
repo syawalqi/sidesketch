@@ -305,6 +305,47 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
 
+    def test_rejects_missing_or_nonfinite_telemetry(self):
+        cases = (
+            ('missing_settle', lambda j: j['stages'][0].pop('settle_ms'), r'missing measurement settle_ms'),
+            ('missing_frame_p95', lambda j: j['stages'][0].pop('frame_interval_p95_ms'), r'missing measurement frame_interval_p95_ms'),
+            ('missing_pres_p95', lambda j: j['stages'][0].pop('presentation_interval_p95_ms'), r'missing measurement presentation_interval_p95_ms'),
+            ('missing_raster', lambda j: j['stages'][0].pop('raster_MiB'), r'missing measurement raster_MiB'),
+            ('missing_settled_raster', lambda j: j['stages'][-1].pop('settled_raster_MiB'), r'missing measurement settled_raster_MiB'),
+            ('missing_idle_cpu', lambda j: j['stages'][-1].pop('idle_cpu_percent_one_core'), r'missing measurement idle_cpu_percent_one_core'),
+            ('nan_settle', lambda j: j['stages'][0].__setitem__('settle_ms', float('nan')), r'non-finite measurement settle_ms'),
+            ('inf_p95', lambda j: j['stages'][0].__setitem__('presentation_interval_p95_ms', float('inf')), r'non-finite measurement'),
+            ('bool_peak_bytes', lambda j: j['memory'].__setitem__('conservative_peak_bytes', True),
+             r'invalid measurement conservative_peak_bytes'),
+            ('no_cpu_ms_fallback', lambda j: (
+                j['stages'][-1].pop('process_cpu_seconds'),
+                j['memory'].pop('sampled_cpu_seconds'),
+                j['stages'][0].__setitem__('cpu_ms', 100.0),
+            ), r'missing whole-process CPU measurement'),
+        )
+        for label, mutate, pattern in cases:
+            with self.subTest(label=label):
+                jobs = self._build_perf_cohort()
+                target = next(j for j in jobs if j['variant'] == 'gtk4_editor_vulkan')
+                mutate(target)
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+        jobs = self._build_perf_cohort()
+        base = next(j for j in jobs if j['variant'] == 'gtk3_canonical')
+        base['stages'][0].pop('settle_ms')
+        with self.assertRaisesRegex(AssertionError, r'missing measurement settle_ms'):
+            eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+
+    def test_before_after_rejects_workload_object_count_mismatch(self):
+        before = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i))
+                  for i in range(1, 4)]
+        after = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i + 5.0))
+                 for i in range(1, 4)]
+        for st in after[0]['stages']:
+            st['objects'] = 1
+        with self.assertRaisesRegex(AssertionError, 'Object count mismatch'):
+            eval_gtk4.evaluate_before_after_reports(before, after, min_runs=3)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
