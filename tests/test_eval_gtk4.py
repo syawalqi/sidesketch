@@ -71,6 +71,14 @@ def _make_canonical_job(case_name, zoom, variant, run_idx, started_at,
             'keyframes': keyframes,
         })
 
+    if variant.startswith('gtk4_'):
+        requested = eval_gtk4.DEFAULT_VARIANTS[variant]['env']['GSK_RENDERER']
+        renderer = {'vulkan': 'GskVulkanRenderer', 'gl': 'GskGLRenderer',
+                    'cairo': 'GskCairoRenderer'}[requested]
+        for stage in stages:
+            stage.update(toolkit='gtk4', gsk_renderer=renderer,
+                         draw_callback_role='cairo_recording_only')
+
     return {
         'case': case_name,
         'zoom': zoom,
@@ -181,6 +189,36 @@ class TestCanonicalCohortValidation(unittest.TestCase):
         summary = eval_gtk4.validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
         self.assertEqual(len(summary), 1)
         self.assertIn('3 paired runs OK', summary[0])
+
+    def test_rejects_unconfirmed_backend_metadata(self):
+        for key in ('toolkit', 'gsk_renderer', 'draw_callback_role'):
+            with self.subTest(key=key):
+                jobs = self._build_alternating_jobs()
+                del jobs[1]['stages'][0][key]
+                with self.assertRaises(AssertionError):
+                    eval_gtk4.validate_paired_cohorts(jobs)
+
+    def test_rejects_backend_fallback_even_with_legacy_permission(self):
+        job = self._build_alternating_jobs()[1]
+        job['stages'][0]['gsk_renderer'] = 'GskCairoRenderer'
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                with self.assertRaisesRegex(AssertionError, 'Backend unavailable or fallback'):
+                    eval_gtk4.validate_single_run(job, allow_legacy_metadata=legacy)
+
+    def test_legacy_permission_only_accepts_completely_absent_metadata(self):
+        jobs = self._build_alternating_jobs()
+        for job in jobs:
+            for stage in job['stages']:
+                for key in ('toolkit', 'gsk_renderer', 'draw_callback_role'):
+                    stage.pop(key, None)
+        with self.assertRaises(AssertionError):
+            eval_gtk4.validate_paired_cohorts(jobs)
+        self.assertEqual(len(eval_gtk4.validate_paired_cohorts(
+            jobs, allow_legacy_metadata=True)), 1)
+        jobs[1]['stages'][0]['toolkit'] = 'gtk4'
+        with self.assertRaises(AssertionError):
+            eval_gtk4.validate_paired_cohorts(jobs, allow_legacy_metadata=True)
 
     def test_rejects_zoom_drift_3556_vs_3018(self):
         jobs = self._build_alternating_jobs(override_zoom=3.556)

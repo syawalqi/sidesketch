@@ -1053,11 +1053,17 @@ void ui_shell_finalize(App *a) {
   apply_effective_state(s);
 }
 
+void ui_shell_close_popovers(App *a) {
+  if (a)
+    popdown_all(a->shell);
+}
+
 void ui_shell_free(App *a) {
   if (!a)
     return;
   if (a->shell) {
     UiShell *s = a->shell;
+    popdown_all(s);
     if (s->layout_idle_id) {
       g_source_remove(s->layout_idle_id);
       s->layout_idle_id = 0;

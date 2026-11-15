@@ -1261,15 +1261,41 @@ typedef struct {
 } UiLifeToken;
 
 typedef struct {
+  char *id;
+  guint64 revision;
+} UiEditTarget;
+
+typedef struct {
   UiLifeToken *life;
   GCancellable *cancel;
   guint64 doc_generation;
+  GPtrArray *targets;
   GtkWidget *dialog_win;
   UiAlertCallback alert_cb;
   UiFileCallback file_cb;
   gpointer user_data;
   GDestroyNotify destroy_data;
 } UiOpContext;
+
+static void ui_edit_target_free(gpointer data) {
+  UiEditTarget *target = data;
+  g_free(target->id);
+  g_free(target);
+}
+
+static void ui_op_capture_selection(UiOpContext *op, App *a) {
+  op->targets = g_ptr_array_new_with_free_func(ui_edit_target_free);
+  GHashTableIter it;
+  gpointer id;
+  g_hash_table_iter_init(&it, a->selection);
+  while (g_hash_table_iter_next(&it, &id, NULL)) {
+    Shape *shape = doc_find(a->doc, id);
+    UiEditTarget *target = g_new(UiEditTarget, 1);
+    target->id = g_strdup(id);
+    target->revision = shape ? shape->rev : 0;
+    g_ptr_array_add(op->targets, target);
+  }
+}
 
 static UiLifeToken *ui_life_ref(UiLifeToken *life) {
   g_atomic_int_inc(&life->refs);
@@ -1362,6 +1388,7 @@ static void ui_op_free(UiOpContext *op) {
     op->destroy_data(op->user_data);
   op->user_data = NULL;
   op->destroy_data = NULL;
+  g_clear_pointer(&op->targets, g_ptr_array_unref);
   g_clear_object(&op->cancel);
   ui_life_unref(op->life);
   g_free(op);
@@ -2261,6 +2288,20 @@ static void clipboard_read_state_free(gpointer data) {
   g_free(st);
 }
 
+static void apply_clipboard_text(UiOpContext *op, const char *text) {
+  if (!ui_op_valid(op))
+    return;
+  App *a = op->life->app;
+  if (a->playing || a->dragging || a->panning ||
+      g_hash_table_size(a->locked)) {
+    if (a->status)
+      gtk_label_set_text(GTK_LABEL(a->status),
+                         "Paste cancelled: finish the current edit and paste again.");
+    return;
+  }
+  paste_text(a, text);
+}
+
 static void on_clipboard_chunk_read(GObject *src, GAsyncResult *res,
                                     gpointer data) {
   UiOpContext *op = data;
@@ -2288,7 +2329,7 @@ static void on_clipboard_chunk_read(GObject *src, GAsyncResult *res,
     if (st->buf->len > 0 &&
         g_utf8_validate((const char *)st->buf->data, st->buf->len, NULL)) {
       g_byte_array_append(st->buf, (const guint8 *)"", 1);
-      paste_text(a, (const char *)st->buf->data);
+      apply_clipboard_text(op, (const char *)st->buf->data);
     }
     g_bytes_unref(chunk);
     ui_op_free(op);
@@ -2305,8 +2346,8 @@ static void on_clipboard_text_done(GObject *src, GAsyncResult *res,
   UiOpContext *op = data;
   GError *err = NULL;
   char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, &err);
-  if (ui_op_valid(op) && text && *text)
-    paste_text(op->life->app, text);
+  if (text && *text)
+    apply_clipboard_text(op, text);
   g_free(text);
   g_clear_error(&err);
   ui_op_free(op);
@@ -2347,7 +2388,8 @@ static void on_clipboard_read_ready(GObject *src, GAsyncResult *res,
 }
 
 static void paste_selection(App *a) {
-  if (!a || !a->doc || a->playing || a->dragging || g_hash_table_size(a->locked))
+  if (!a || !a->doc || a->playing || a->dragging || a->panning ||
+      g_hash_table_size(a->locked))
     return;
   GdkClipboard *cb = app_clipboard(a);
   if (!cb)
@@ -2513,10 +2555,30 @@ static void release_op_locks(UiOpContext *op, gboolean refresh) {
     return;
   App *a = op->life->app;
   if (a->doc && a->doc->generation == op->doc_generation) {
-    g_hash_table_remove_all(a->locked);
+    for (guint i = 0; op->targets && i < op->targets->len; i++) {
+      UiEditTarget *target = g_ptr_array_index(op->targets, i);
+      g_hash_table_remove(a->locked, target->id);
+    }
     if (refresh && ui_op_valid(op))
       app_refresh(a);
   }
+}
+
+/* A modal owns its edit targets even if another callback changes selection. */
+static gboolean commit_modal(UiOpContext *op, JsonArray *commands) {
+  GError *error = NULL;
+  App *a = op->life->app;
+  gboolean ok = app_apply(a, commands, "human", &error);
+  json_array_unref(commands);
+  if (!ok) {
+    const char *buttons[] = {"OK", NULL};
+    ui_async_alert_parent(a, GTK_WINDOW(op->dialog_win), op->doc_generation,
+                          "The selected objects could not be updated.",
+                          error ? error->message : "Please reopen the editor.",
+                          buttons, 0, 0, NULL, NULL, NULL);
+    g_clear_error(&error);
+  }
+  return ok;
 }
 
 typedef struct {
@@ -2549,7 +2611,6 @@ static void on_typography_apply(GtkButton *b, gpointer data) {
   UiOpContext *op = data;
   if (!ui_op_valid(op))
     return;
-  App *a = op->life->app;
   TypographyState *st = op->user_data;
   JsonNode *changes = json_object_node();
   JsonObject *co = json_node_get_object(changes);
@@ -2572,19 +2633,19 @@ static void on_typography_apply(GtkButton *b, gpointer data) {
     json_object_set_double_member(
         co, nk[i], gtk_spin_button_get_value(GTK_SPIN_BUTTON(numbers[i])));
   JsonArray *commands = commands_new();
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
+  for (guint i = 0; i < op->targets->len; i++) {
+    UiEditTarget *target = g_ptr_array_index(op->targets, i);
     JsonNode *n = json_object_node();
     JsonObject *o = json_node_get_object(n);
     json_object_set_string_member(o, "op", "update");
-    json_object_set_string_member(o, "id", id);
+    json_object_set_string_member(o, "id", target->id);
+    json_object_set_int_member(o, "expected_revision", target->revision);
     json_object_set_member(o, "changes", json_node_copy(changes));
     commands_add(commands, n);
   }
-  commit(a, commands);
   json_node_free(changes);
+  if (!commit_modal(op, commands))
+    return;
   GtkWidget *win = st->win;
   if (win)
     gtk_window_destroy(GTK_WINDOW(win));
@@ -2615,6 +2676,7 @@ static void typography_dialog(App *a) {
     g_hash_table_remove_all(a->locked);
     return;
   }
+  ui_op_capture_selection(op, a);
   GtkWidget *body = NULL, *apply_btn = NULL;
   GtkWidget *win = modal_dialog_create(a, op, "Text and fill", 420, 460,
                                        "Cancel", "Apply", &body, NULL,
@@ -2720,17 +2782,14 @@ static void on_visual_apply(GtkButton *b, gpointer data) {
     return;
   }
   JsonArray *cmds = commands_new();
-  GHashTableIter it;
-  gpointer id;
-  g_hash_table_iter_init(&it, a->selection);
-  while (g_hash_table_iter_next(&it, &id, NULL)) {
-    Shape *shape = doc_find(a->doc, id);
-    if (!shape)
-      continue;
+  for (guint i = 0; i < op->targets->len; i++) {
+    UiEditTarget *target = g_ptr_array_index(op->targets, i);
+    Shape *shape = doc_find(a->doc, target->id);
     JsonNode *n = json_object_node();
     JsonObject *o = json_node_get_object(n), *changes = json_object_new();
     json_object_set_string_member(o, "op", "update");
-    json_object_set_string_member(o, "id", id);
+    json_object_set_string_member(o, "id", target->id);
+    json_object_set_int_member(o, "expected_revision", target->revision);
     json_object_set_object_member(o, "changes", changes);
     json_object_set_double_member(
         changes, "fill_opacity",
@@ -2738,13 +2797,14 @@ static void on_visual_apply(GtkButton *b, gpointer data) {
     json_object_set_double_member(
         changes, "stroke_opacity",
         gtk_spin_button_get_value(GTK_SPIN_BUTTON(st->outline)));
-    if (!strcmp(shape->type, "rectangle") || !strcmp(shape->type, "rounded"))
+    if (shape && (!strcmp(shape->type, "rectangle") ||
+                  !strcmp(shape->type, "rounded")))
       json_object_set_double_member(
           changes, "corner_radius",
           gtk_spin_button_get_value(GTK_SPIN_BUTTON(st->radius)));
-    if (!strcmp(shape->type, "vector"))
+    if (shape && !strcmp(shape->type, "vector"))
       json_object_set_string_member(changes, "icon_color", icon_col);
-    if (gradient_eligible(shape)) {
+    if (shape && gradient_eligible(shape)) {
       if (use)
         json_object_set_member(changes, "fill_gradient", json_node_copy(gn));
       else
@@ -2753,7 +2813,8 @@ static void on_visual_apply(GtkButton *b, gpointer data) {
     commands_add(cmds, n);
   }
   json_node_free(gn);
-  commit(a, cmds);
+  if (!commit_modal(op, cmds))
+    return;
   if (st->win)
     gtk_window_destroy(GTK_WINDOW(st->win));
 }
@@ -2781,6 +2842,7 @@ static void visual_dialog(App *a) {
     g_hash_table_remove_all(a->locked);
     return;
   }
+  ui_op_capture_selection(op, a);
   JsonNode *initial = shape_json(s);
   JsonObject *io = json_node_get_object(initial);
   GtkWidget *body = NULL, *apply_btn = NULL;
@@ -3874,6 +3936,7 @@ static GtkWidget *menu_popover(App *a, GtkWidget *anchor) {
 static gboolean on_close_request(GtkWindow *w, gpointer data) {
   (void)w;
   App *a = data;
+  ui_shell_close_popovers(a);
   ui_inspector_cancel_pending(a, NULL);
   text_edit_cancel(a);
   if (a->dragging)

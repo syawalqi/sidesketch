@@ -152,6 +152,10 @@ static void report(void) {
                          "zoom-with-pauses", "fullscreen-pan-repeat",
                          "selection-drag", "edits-undo-redo"};
   json_object_set_string_member(o, "scenario", names[stage]);
+  json_object_set_string_member(o, "toolkit", "gtk4");
+  json_object_set_string_member(o, "gsk_renderer",
+                                app->actual_renderer ? app->actual_renderer : "unavailable");
+  json_object_set_string_member(o, "draw_callback_role", "cairo_recording_only");
   json_object_set_int_member(o, "objects", app->doc->shapes->len);
   json_object_set_int_member(o, "compiled_object_limit", LD_MAX_OBJECTS);
   json_object_set_double_member(o, "requested_initial_zoom", initial_zoom);

@@ -116,6 +116,7 @@ void ui_shell_set_properties(App *a, gboolean open, gboolean explicit_user);
 void ui_shell_toggle_properties(App *a, gboolean explicit_user);
 void ui_shell_set_interface_hidden(App *a, gboolean hidden);
 void ui_shell_toggle_dock(App *a);
+void ui_shell_close_popovers(App *a);
 void ui_shell_sync_dock(App *a);
 
 void ui_shell_prototype_enter(App *a);

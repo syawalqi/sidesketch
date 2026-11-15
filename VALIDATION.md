@@ -1943,3 +1943,28 @@ Validation artifacts are under `/tmp/sidesketch-skill-check-6fsm6v5l`, with the
 persistent-window run under `persistent-check`. Test drawings/settings are
 isolated there; existing user drawing files and settings were not changed. No
 application source, binary, dependencies, or drawing format changed in this task.
+
+## GTK4 review regressions — 2026-11-15
+
+The native UI suite exercises delayed clipboard completion during modal edits,
+dragging, panning and Play for native data, text streams and the async text
+fallback. It checks selection, history, cancellation and subsequent paste/undo.
+Typography and paint dialogs retain target IDs/revisions; selection changes
+cannot retarget Apply. Changed/deleted targets reject the whole edit and retain
+the draft. The suite also closes a fullscreen window with Screens open, treating
+GDK warnings as failures. HTML cancellation tests atomically publish their helper
+PID before announcing readiness.
+
+`tests/navigation_ui.c` records actual `gsk_renderer`, `toolkit`, and
+`draw_callback_role` on each stage. `tests/test_eval_gtk4.py` checks missing labels,
+renderer fallback and historical validation alongside camera/cleanup regressions.
+Fresh evaluations reject a different renderer than requested, even in diagnostic
+`--no-strict` mode. Old reports lacking all three labels can only bypass this
+check with the explicit offline `--validate PATH --allow-legacy-metadata` option;
+this does not confirm which backend ran historically.
+
+GTK4 `draw_p95_ms` records Cairo commands; GTK3 paints immediately in its callback.
+Use process CPU and presentation timing for cross-toolkit comparisons. State
+whether CPU covers active stages or the whole process, and whether memory peaks
+are cohort medians or maximum individual runs. Keep process and graphics memory
+separate.

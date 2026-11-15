@@ -498,13 +498,35 @@ def expected_canonical_camera(stage_idx, initial_zoom, ox, oy, s0_w, s0_h, cur_w
     return (initial_zoom, -ox * initial_zoom + d * dx, -oy * initial_zoom + d * dy)
 
 
-def validate_single_run(job, enforce_strict=True):
+def validate_renderer(job, allow_legacy_metadata=False):
+    if not job['variant'].startswith('gtk4_'):
+        return
+    requested = DEFAULT_VARIANTS[job['variant']]['env']['GSK_RENDERER']
+    expected = {'vulkan': 'GskVulkanRenderer', 'gl': 'GskGLRenderer',
+                'cairo': 'GskCairoRenderer'}[requested]
+    fields = ('toolkit', 'gsk_renderer', 'draw_callback_role')
+    for stage in job.get('stages', []):
+        if allow_legacy_metadata and not any(key in stage for key in fields):
+            continue  # Historical camera/memory checks only; backend is unconfirmed.
+        if stage.get('toolkit') != 'gtk4':
+            raise AssertionError(f'{job["variant"]}: missing/incorrect toolkit metadata')
+        actual = stage.get('gsk_renderer')
+        if actual != expected:
+            raise AssertionError(
+                f'{job["variant"]}: requested {requested}, actual renderer {actual!r}; '
+                f'expected {expected}. Backend unavailable or fallback; not a matched run.')
+        if stage.get('draw_callback_role') != 'cairo_recording_only':
+            raise AssertionError(f'{job["variant"]}: incorrect draw_callback_role metadata')
+
+
+def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
     """Assert single-run canvas dimensions, HiDPI scale, zoom trajectory, and idle stability."""
     stages = job.get('stages', [])
     names = [s.get('scenario') for s in stages]
     if names != EXPECTED_SCENARIOS:
         raise AssertionError(f'Unexpected stages for {job["case"]} {job["variant"]}: {names}')
 
+    validate_renderer(job, allow_legacy_metadata=allow_legacy_metadata)
     req_zoom = job['zoom']
     if not enforce_strict:
         return
@@ -611,7 +633,8 @@ def validate_single_run(job, enforce_strict=True):
                 )
 
 
-def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical'):
+def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical',
+                            allow_legacy_metadata=False):
     """Verify >= min_runs alternating pairs and exact canonical camera parity against baseline."""
     by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
     combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
@@ -632,8 +655,8 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical')
         for r in shared:
             jb = by_key[(case, zoom, baseline_variant, r)]
             jv = by_key[(case, zoom, variant, r)]
-            validate_single_run(jb, enforce_strict=True)
-            validate_single_run(jv, enforce_strict=True)
+            validate_single_run(jb, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata)
+            validate_single_run(jv, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata)
             tb = jb.get('started_at_epoch')
             tv = jv.get('started_at_epoch')
             if tb is not None and tv is not None:
@@ -814,13 +837,22 @@ def main():
     parser.add_argument('--no-strict', action='store_true')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--validate', type=Path, help='Validate an existing comparison.json without running')
+    parser.add_argument('--allow-legacy-metadata', action='store_true',
+                        help='Offline validation only: allow historical reports without renderer metadata')
     parser.add_argument('--check-cohorts', action='store_true', help='Require >= 3 alternating paired cohorts at exit')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
 
+    if args.allow_legacy_metadata and not args.validate:
+        parser.error('--allow-legacy-metadata is only valid with --validate')
+
     if args.validate:
+        if args.allow_legacy_metadata:
+            print('[legacy] Missing renderer metadata allowed: backend identity is unconfirmed; '
+                  'only camera/resource evidence is validated.')
         data = json.loads(args.validate.read_text())
-        for line in validate_paired_cohorts(data.get('jobs', []), baseline_variant=args.baseline):
+        for line in validate_paired_cohorts(data.get('jobs', []), baseline_variant=args.baseline,
+                                            allow_legacy_metadata=args.allow_legacy_metadata):
             print('[valid]', line)
         return
 

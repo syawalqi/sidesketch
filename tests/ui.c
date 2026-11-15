@@ -1489,6 +1489,172 @@ static void visual_native_interactions(App *a) {
   app_changed(a, "human");
 }
 
+static void wait_ui_op_count(App *a, guint count) {
+  UiLifeToken *life = ui_life_ensure(a);
+  gint64 deadline = g_get_monotonic_time() + 5000000;
+  while (life->ops->len != count && g_get_monotonic_time() < deadline) {
+    if (!g_main_context_iteration(NULL, FALSE))
+      g_usleep(1000);
+  }
+  g_assert_cmpuint(life->ops->len, ==, count);
+}
+
+static UiOpContext *find_edit_op(App *a, const char *title) {
+  UiLifeToken *life = ui_life_ensure(a);
+  for (guint i = 0; i < life->ops->len; i++) {
+    UiOpContext *op = g_ptr_array_index(life->ops, i);
+    if (op->dialog_win &&
+        !g_strcmp0(gtk_window_get_title(GTK_WINDOW(op->dialog_win)), title))
+      return op;
+  }
+  g_assert_not_reached();
+}
+
+static void clipboard_modal_races(App *a) {
+  g_print("Clipboard completion guards and owned modal targets\n");
+  JsonNode *n = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"race-a\",\"type\":\"rectangle\","
+      "\"font_size\":14,\"label\":\"Original A\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"race-b\",\"type\":\"rectangle\","
+      "\"font_size\":14,\"label\":\"Original B\"}}]", NULL);
+  g_assert_true(app_apply(a, json_node_get_array(n), "test", NULL));
+  json_node_free(n);
+  wait_ui_op_count(a, 0);
+  /* Start real GDK reads, then change busy state before dispatching callbacks.
+   * Native bytes and ordinary text both go through asynchronous stream reads. */
+  for (guint native = 0; native < 3; native++) {
+    for (guint busy = 0; busy < 4; busy++) {
+      g_hash_table_remove_all(a->selection);
+      selection_add(a, "race-a");
+      if (native == 1)
+        copy_selection(a, FALSE);
+      else
+        clipboard_set_text_sync(a, "Delayed text");
+      pump_gtk();
+      guint count = a->doc->shapes->len, undo = a->doc->undo.length,
+            redo = a->doc->redo.length;
+      guint64 rev = a->doc->rev;
+      gsize history = a->doc->history_bytes;
+      if (native == 2) {
+        /* Exercise the text fallback callback with a real async GDK read. */
+        UiOpContext *read = ui_op_new(a, a->doc->generation, NULL, NULL);
+        gdk_clipboard_read_text_async(app_clipboard(a), read->cancel,
+                                      on_clipboard_text_done, read);
+      } else
+        paste_selection(a);
+      g_assert_cmpuint(ui_life_ensure(a)->ops->len, ==, 1);
+      UiOpContext *modal = NULL;
+      if (busy == 0) {
+        typography_dialog(a);
+        modal = find_edit_op(a, "Text and fill");
+      } else if (busy == 1)
+        a->dragging = TRUE;
+      else if (busy == 2)
+        a->panning = TRUE;
+      else
+        a->playing = TRUE;
+      wait_ui_op_count(a, modal ? 1 : 0);
+      g_assert_cmpuint(a->doc->shapes->len, ==, count);
+      g_assert_cmpuint(a->doc->rev, ==, rev);
+      g_assert_cmpuint(a->doc->undo.length, ==, undo);
+      g_assert_cmpuint(a->doc->redo.length, ==, redo);
+      g_assert_cmpuint(a->doc->history_bytes, ==, history);
+      g_assert_cmpuint(g_hash_table_size(a->selection), ==, 1);
+      g_assert_true(g_hash_table_contains(a->selection, "race-a"));
+      g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(a->status)),
+                              "Paste cancelled"));
+      if (modal) {
+        g_assert_true(g_hash_table_contains(a->locked, "race-a"));
+        gtk_window_destroy(GTK_WINDOW(modal->dialog_win));
+      }
+      a->dragging = a->panning = a->playing = FALSE;
+      g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
+    }
+  }
+  /* A cancelled transfer does not poison subsequent paste or undo/redo. */
+  guint count = a->doc->shapes->len;
+  paste_selection(a);
+  wait_ui_op_count(a, 0);
+  g_assert_cmpuint(a->doc->shapes->len, ==, count + 1);
+  action(a, "undo");
+  g_assert_cmpuint(a->doc->shapes->len, ==, count);
+  action(a, "redo");
+  g_assert_cmpuint(a->doc->shapes->len, ==, count + 1);
+  action(a, "undo");
+
+  for (guint paint = 0; paint < 2; paint++) {
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, "race-a");
+    if (paint)
+      visual_dialog(a);
+    else
+      typography_dialog(a);
+    UiOpContext *op = find_edit_op(a, paint ? "Shape and paint" : "Text and fill");
+    GtkWidget *control = paint ? ((VisualState *)op->user_data)->radius
+                              : ((TypographyState *)op->user_data)->size;
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(control), paint ? 27 : 31);
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, "race-b");
+    app_refresh(a);
+    click_button(find_button_by_label(op->dialog_win, "Apply"));
+    wait_ui_op_count(a, 0);
+    Shape *sa = doc_find(a->doc, "race-a"), *sb = doc_find(a->doc, "race-b");
+    if (paint) {
+      g_assert_cmpfloat(visual_radius(sa->visual, 0), ==, 27);
+      g_assert_cmpfloat(visual_radius(sb->visual, 0), ==, 0);
+    } else {
+      g_assert_cmpfloat(sa->font_size, ==, 31);
+      g_assert_cmpfloat(sb->font_size, ==, 14);
+    }
+    g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
+
+    /* Changed/deleted targets fail atomically and retain the modal draft. */
+    g_hash_table_remove_all(a->selection);
+    selection_add(a, "race-a");
+    selection_add(a, "race-b");
+    if (paint)
+      visual_dialog(a);
+    else
+      typography_dialog(a);
+    op = find_edit_op(a, paint ? "Shape and paint" : "Text and fill");
+    GtkWidget *win = op->dialog_win;
+    control = paint ? ((VisualState *)op->user_data)->radius
+                    : ((TypographyState *)op->user_data)->size;
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(control), 43);
+    n = json_parse(paint ? "[{\"op\":\"delete\",\"id\":\"race-b\"}]"
+                         : "[{\"op\":\"update\",\"id\":\"race-b\","
+                           "\"changes\":{\"label\":\"External edit\"}}]", NULL);
+    /* Simulate an external revision change underneath the modal. */
+    g_assert_true(app_apply(a, json_node_get_array(n), "test", NULL));
+    json_node_free(n);
+    char *before = doc_serialize(a->doc, NULL);
+    guint undo = a->doc->undo.length;
+    click_button(find_button_by_label(win, "Apply"));
+    char *after = doc_serialize(a->doc, NULL);
+    g_assert_cmpstr(before, ==, after);
+    g_assert_cmpuint(a->doc->undo.length, ==, undo);
+    g_free(before);
+    g_free(after);
+    g_assert_true(gtk_widget_get_visible(win));
+    g_assert_cmpfloat(gtk_spin_button_get_value(GTK_SPIN_BUTTON(control)), ==, 43);
+    pump_gtk();
+    GList *windows = gtk_window_list_toplevels();
+    gboolean dismissed = FALSE;
+    for (GList *l = windows; l; l = l->next)
+      if (gtk_window_get_transient_for(GTK_WINDOW(l->data)) == GTK_WINDOW(win)) {
+        gtk_window_close(GTK_WINDOW(l->data));
+        dismissed = TRUE;
+      }
+    g_list_free(windows);
+    g_assert_true(dismissed);
+    wait_ui_op_count(a, 1);
+    gtk_window_destroy(GTK_WINDOW(win));
+    wait_ui_op_count(a, 0);
+    g_assert_cmpuint(g_hash_table_size(a->locked), ==, 0);
+  }
+  app_refresh(a);
+}
+
 static void svg_clipboard_interactions(App *a) {
   JsonNode *reply = agent(
       a,
@@ -3015,6 +3181,7 @@ static gboolean run_scenario(gpointer unused) {
     html_native_interactions(a);
     visual_native_interactions(a);
     svg_clipboard_interactions(a);
+    clipboard_modal_races(a);
     frame_native_interactions(a);
     prototype_native_interactions(a);
     cp1_shell_interactions(a, rect_id);
@@ -3027,6 +3194,23 @@ static gboolean run_scenario(gpointer unused) {
     cp3_properties_inspector(a);
     cp4_themes(a);
     cp5_home_and_recents(a);
+    /* Closing a fullscreen parent must unmap its popup first. GDK warnings
+     * are fatal in this native suite, so this also guards teardown ordering. */
+    gtk_window_fullscreen(GTK_WINDOW(a->window));
+    gint64 close_deadline = g_get_monotonic_time() + 3000000;
+    while (!gtk_window_is_fullscreen(GTK_WINDOW(a->window)) &&
+           g_get_monotonic_time() < close_deadline) {
+      if (!g_main_context_iteration(NULL, FALSE))
+        g_usleep(1000);
+    }
+    g_assert_true(gtk_window_is_fullscreen(GTK_WINDOW(a->window)));
+    ui_shell_flush_layout(a);
+    GtkWidget *screens = find_accessible(a->window, "Screens");
+    g_assert_nonnull(screens);
+    menu_set_open(screens, TRUE);
+    pump_gtk();
+    GtkWidget *popup = GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(screens)));
+    g_assert_true(gtk_widget_get_mapped(popup));
     GtkWidget *close = find_accessible(a->title_label, "Close");
     g_assert_nonnull(close);
     click_button(close);

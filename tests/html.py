@@ -310,7 +310,7 @@ class AsyncTests(unittest.TestCase):
     def run_pending(self, action):
         with tempfile.TemporaryDirectory(prefix='ss-html-cancel-') as root:
             root = Path(root);ready = root / 'ready';helper = root / 'helper'
-            helper.write_text('#!/usr/bin/env python3\nimport os,sys,time\nfrom pathlib import Path\nsys.stdin.buffer.read()\nPath(' + repr(str(ready)) + ').write_text(str(os.getpid()))\ntime.sleep(30)\n')
+            helper.write_text('#!/usr/bin/env python3\nimport os,sys,time\nfrom pathlib import Path\nsys.stdin.buffer.read()\nready=Path(' + repr(str(ready)) + ')\npending=ready.with_suffix(".tmp")\npending.write_text(str(os.getpid()))\npending.replace(ready)\ntime.sleep(30)\n')
             helper.chmod(0o700)
             with patch.dict(os.environ, {'SIDESKETCH_HTML_HELPER': str(helper)}):
                 app = RunningApp()
