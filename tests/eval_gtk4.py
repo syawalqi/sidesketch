@@ -24,6 +24,11 @@ EXPECTED_SCENARIOS = [
 STAGE0_CANVAS = (764, 736)
 FS_CANVAS = (1536, 766)
 VIEWER_FS_CANVAS = (1536, 827)
+LAYOUT_PROFILES = {
+    'editor-header': FS_CANVAS,
+    'hidden-titlebar': VIEWER_FS_CANVAS,
+}
+LAYOUT_PROFILE_CHOICES = ('auto', 'current', 'historical', 'editor-header', 'hidden-titlebar')
 EXPECTED_SCALE = 2
 BENCH_CHECKPOINTS = (0.0, 0.25, 0.50, 0.75, 1.0)
 LD_MIN_ZOOM = 0.00001
@@ -521,16 +526,49 @@ def validate_renderer(job, allow_legacy_metadata=False):
             raise AssertionError(f'{job["variant"]}: incorrect draw_callback_role metadata')
 
 
-def expected_fs_canvas(variant):
-    """Return expected logical fullscreen canvas dimensions for variant."""
-    base_name = variant.removesuffix('_before')
-    cfg = DEFAULT_VARIANTS.get(base_name, {})
-    if cfg.get('scope') == 'full_editor_gtk4':
-        return FS_CANVAS
-    return VIEWER_FS_CANVAS
+def _resolve_layout_mode(mode, variant):
+    if mode in LAYOUT_PROFILES:
+        return mode
+    if mode == 'historical':
+        return 'hidden-titlebar'
+    if mode == 'current':
+        base_name = variant.removesuffix('_before')
+        cfg = DEFAULT_VARIANTS.get(base_name, {})
+        return 'editor-header' if cfg.get('scope') == 'full_editor_gtk4' else 'hidden-titlebar'
+    raise AssertionError(f'Unknown layout profile {mode!r} for {variant}')
 
 
-def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
+def resolve_layout_profile(variant, job=None, layout_profile='auto', before_layout_profile=None):
+    """Resolve explicit layout profile for current, historical, or before-build runs."""
+    job_profile = job.get('layout_profile') if job else None
+    if job_profile is not None and job_profile not in LAYOUT_PROFILES:
+        raise AssertionError(f'Unknown recorded layout_profile {job_profile!r} in {variant}')
+    if variant.endswith('_before'):
+        if before_layout_profile not in (None, 'auto'):
+            return _resolve_layout_mode(before_layout_profile, variant)
+        if layout_profile not in (None, 'auto'):
+            return _resolve_layout_mode(layout_profile, variant)
+        if job_profile is not None:
+            return job_profile
+        return _resolve_layout_mode('current', variant)
+    if layout_profile not in (None, 'auto'):
+        return _resolve_layout_mode(layout_profile, variant)
+    if job_profile is not None:
+        return job_profile
+    return _resolve_layout_mode('current', variant)
+
+
+def expected_fs_canvas(variant, job=None, layout_profile='auto', before_layout_profile=None):
+    """Return expected logical fullscreen canvas dimensions for explicit layout profile."""
+    profile = resolve_layout_profile(
+        variant, job=job, layout_profile=layout_profile,
+        before_layout_profile=before_layout_profile,
+    )
+    return LAYOUT_PROFILES[profile]
+
+
+def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False,
+                        layout_profile='auto', before_layout_profile=None):
     """Assert single-run canvas dimensions, HiDPI scale, zoom trajectory, and idle stability."""
     stages = job.get('stages', [])
     names = [s.get('scenario') for s in stages]
@@ -538,17 +576,27 @@ def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
         raise AssertionError(f'Unexpected stages for {job["case"]} {job["variant"]}: {names}')
 
     validate_renderer(job, allow_legacy_metadata=allow_legacy_metadata)
-    req_zoom = job['zoom']
     if not enforce_strict:
         return
 
-    fs_canvas = expected_fs_canvas(job['variant'])
+    req_zoom = job['zoom']
+    profile_name = resolve_layout_profile(
+        job['variant'], job=job, layout_profile=layout_profile,
+        before_layout_profile=before_layout_profile,
+    )
+    fs_canvas = LAYOUT_PROFILES[profile_name]
     for idx, st in enumerate(stages):
         exp_w, exp_h = STAGE0_CANVAS if idx == 0 else fs_canvas
         if st.get('width') != exp_w or st.get('height') != exp_h:
+            hint = (
+                ' (or pass --layout-profile historical for pre-toolbar historical reports)'
+                if job.get('layout_profile') is None and (st.get('width'), st.get('height')) == VIEWER_FS_CANVAS
+                else ''
+            )
             raise AssertionError(
                 f'{job["case"]} {job["variant"]} run={job["run"]} stage={st["scenario"]}: '
-                f'expected canvas {exp_w}x{exp_h}, got {st.get("width")}x{st.get("height")}'
+                f'expected canvas {exp_w}x{exp_h} (profile={profile_name}), '
+                f'got {st.get("width")}x{st.get("height")}{hint}'
             )
         if st.get('scale') != EXPECTED_SCALE:
             raise AssertionError(
@@ -646,35 +694,19 @@ def validate_single_run(job, enforce_strict=True, allow_legacy_metadata=False):
 
 
 def _validate_paired_runs(case, zoom, variant, run_id, jb, jv):
-    """Verify two paired runs executed on the same workload, camera, and visibility."""
-    s0_w, s0_h = STAGE0_CANVAS
-    cfg = DEFAULT_CASES.get(case)
-    fs_b = expected_fs_canvas(jb['variant'])
-    fs_v = expected_fs_canvas(jv['variant'])
-    for idx, (sb, sv) in enumerate(zip(jb['stages'], jv['stages'])):
+    """Verify two paired runs executed on equal viewports, workload, camera, and visibility."""
+    for sb, sv in zip(jb['stages'], jv['stages']):
         if sb['objects'] != sv['objects']:
             raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={run_id})')
-        cur_b = STAGE0_CANVAS if idx == 0 else fs_b
-        cur_v = STAGE0_CANVAS if idx == 0 else fs_v
-        exp_delta = {
-            'stage_start_zoom': 0.0, 'stage_end_zoom': 0.0,
-            'stage_start_pan_x': 0.0, 'stage_start_pan_y': 0.0,
-            'stage_end_pan_x': 0.0, 'stage_end_pan_y': 0.0,
-        }
-        if cur_b != cur_v and cfg is not None:
-            ox, oy = cfg['x'], cfg['y']
-            bz0, bpx0, bpy0 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_b[0], cur_b[1], 0.0)
-            bz1, bpx1, bpy1 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_b[0], cur_b[1], 1.0)
-            vz0, vpx0, vpy0 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_v[0], cur_v[1], 0.0)
-            vz1, vpx1, vpy1 = expected_canonical_camera(idx, zoom, ox, oy, s0_w, s0_h, cur_v[0], cur_v[1], 1.0)
-            exp_delta = {
-                'stage_start_zoom': vz0 - bz0,
-                'stage_end_zoom': vz1 - bz1,
-                'stage_start_pan_x': vpx0 - bpx0,
-                'stage_start_pan_y': vpy0 - bpy0,
-                'stage_end_pan_x': vpx1 - bpx1,
-                'stage_end_pan_y': vpy1 - bpy1,
-            }
+        bw, bh = sb.get('width'), sb.get('height')
+        vw, vh = sv.get('width'), sv.get('height')
+        if (bw, bh) != (vw, vh):
+            raise AssertionError(
+                f'Viewport mismatch ({case}, z={zoom}, {variant} vs {jb["variant"]} '
+                f'run={run_id} {sb["scenario"]}): '
+                f'base={bw}x{bh} vs var={vw}x{vh} '
+                '(matched performance acceptance requires equal viewports)'
+            )
         for key, tol in (
             ('stage_start_zoom', 1e-6),
             ('stage_end_zoom', 1e-6),
@@ -683,10 +715,10 @@ def _validate_paired_runs(case, zoom, variant, run_id, jb, jv):
             ('stage_end_pan_x', 1e-2),
             ('stage_end_pan_y', 1e-2),
         ):
-            if abs((sv[key] - sb[key]) - exp_delta[key]) > tol:
+            if abs(sb[key] - sv[key]) > tol:
                 raise AssertionError(
                     f'Camera mismatch ({case}, z={zoom}, {variant} run={run_id} {sb["scenario"]} {key}): '
-                    f'base={sb[key]} vs var={sv[key]} (expected_delta={exp_delta[key]})'
+                    f'base={sb[key]} vs var={sv[key]}'
                 )
         if sb['scenario'] in ('half-pan', 'fullscreen-pan', 'fullscreen-pan-repeat'):
             vb = sb['visible_candidates_max_sampled']
@@ -700,7 +732,8 @@ def _validate_paired_runs(case, zoom, variant, run_id, jb, jv):
 
 
 def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical',
-                            allow_legacy_metadata=False):
+                            allow_legacy_metadata=False, layout_profile='auto',
+                            before_layout_profile=None):
     """Verify >= min_runs alternating pairs and exact canonical camera parity against baseline."""
     by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
     combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
@@ -721,8 +754,14 @@ def validate_paired_cohorts(jobs, min_runs=3, baseline_variant='gtk3_canonical',
         for r in shared:
             jb = by_key[(case, zoom, baseline_variant, r)]
             jv = by_key[(case, zoom, variant, r)]
-            validate_single_run(jb, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata)
-            validate_single_run(jv, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata)
+            validate_single_run(
+                jb, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata,
+                layout_profile=layout_profile, before_layout_profile=before_layout_profile,
+            )
+            validate_single_run(
+                jv, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata,
+                layout_profile=layout_profile, before_layout_profile=before_layout_profile,
+            )
             tb = jb.get('started_at_epoch')
             tv = jv.get('started_at_epoch')
             if tb is not None and tv is not None:
@@ -903,10 +942,14 @@ def _evaluate_cohort_metrics(case, zoom, baseline_name, variant_name, b_jobs, v_
 
 
 def evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3,
-                               allow_legacy_metadata=False):
+                               allow_legacy_metadata=False, layout_profile='auto',
+                               before_layout_profile=None):
     """Evaluate resource, pacing, settle, active-stage CPU, and whole-process CPU gates."""
-    validate_paired_cohorts(jobs, min_runs=min_runs, baseline_variant=baseline_variant,
-                            allow_legacy_metadata=allow_legacy_metadata)
+    validate_paired_cohorts(
+        jobs, min_runs=min_runs, baseline_variant=baseline_variant,
+        allow_legacy_metadata=allow_legacy_metadata, layout_profile=layout_profile,
+        before_layout_profile=before_layout_profile,
+    )
     by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
     combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
 
@@ -926,7 +969,8 @@ def evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs
     return reports
 
 
-def evaluate_before_after_reports(before_jobs, after_jobs, min_runs=1):
+def evaluate_before_after_reports(before_jobs, after_jobs, min_runs=1,
+                                  layout_profile='auto', before_layout_profile=None):
     """Evaluate two single/multi-run reports as paired before/after candidates."""
     by_b = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in before_jobs}
     by_a = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in after_jobs}
@@ -943,8 +987,15 @@ def evaluate_before_after_reports(before_jobs, after_jobs, min_runs=1):
         b_jobs = [by_b[(case, zoom, variant, r)] for r in sorted(runs)]
         a_jobs = [by_a[(case, zoom, variant, r)] for r in sorted(runs)]
         for jb, ja in zip(b_jobs, a_jobs):
-            validate_single_run(jb, enforce_strict=True)
-            validate_single_run(ja, enforce_strict=True)
+            validate_single_run(
+                jb, enforce_strict=True,
+                layout_profile=before_layout_profile or layout_profile,
+                before_layout_profile=before_layout_profile,
+            )
+            validate_single_run(
+                ja, enforce_strict=True, layout_profile=layout_profile,
+                before_layout_profile=before_layout_profile,
+            )
             _validate_paired_runs(case, zoom, variant, jb['run'], jb, ja)
             if jb is not b_jobs[0]:
                 _validate_paired_runs(case, zoom, variant, jb['run'], b_jobs[0], jb)
@@ -954,6 +1005,61 @@ def evaluate_before_after_reports(before_jobs, after_jobs, min_runs=1):
     if all_failures:
         raise AssertionError('Before/after gates FAILED: ' + '; '.join(all_failures))
     return reports
+
+
+def diagnose_unequal_viewport_runs(jobs, baseline_variant='gtk3_canonical', min_runs=1,
+                                   allow_legacy_metadata=False, layout_profile='auto',
+                                   before_layout_profile=None):
+    """Produce explicitly non-acceptance diagnostics for unequal-viewport comparisons."""
+    by_key = {(j['case'], j['zoom'], j['variant'], j['run']): j for j in jobs}
+    combos = sorted({(j['case'], j['zoom'], j['variant']) for j in jobs if j['variant'] != baseline_variant})
+    if not combos:
+        raise AssertionError('No comparison cohorts found')
+
+    diags = []
+    for case, zoom, variant in combos:
+        base_runs = sorted(j['run'] for j in jobs if j['case'] == case and j['zoom'] == zoom and j['variant'] == baseline_variant)
+        var_runs = sorted(j['run'] for j in jobs if j['case'] == case and j['zoom'] == zoom and j['variant'] == variant)
+        shared = sorted(set(base_runs) & set(var_runs))
+        if len(shared) < min_runs:
+            raise AssertionError(
+                f'Cohort ({case}, z={zoom}, {variant} vs {baseline_variant}) has {len(shared)} paired runs, need >= {min_runs}'
+            )
+        b_jobs = [by_key[(case, zoom, baseline_variant, r)] for r in shared]
+        v_jobs = [by_key[(case, zoom, variant, r)] for r in shared]
+        for j in b_jobs + v_jobs:
+            validate_single_run(
+                j, enforce_strict=True, allow_legacy_metadata=allow_legacy_metadata,
+                layout_profile=layout_profile, before_layout_profile=before_layout_profile,
+            )
+            _validate_job_telemetry(j)
+        for jb, jv in zip(b_jobs, v_jobs):
+            for sb, sv in zip(jb['stages'], jv['stages']):
+                if sb['objects'] != sv['objects']:
+                    raise AssertionError(f'Object count mismatch ({case}, z={zoom}, run={jb["run"]})')
+        b_fs = (b_jobs[0]['stages'][1]['width'], b_jobs[0]['stages'][1]['height'])
+        v_fs = (v_jobs[0]['stages'][1]['width'], v_jobs[0]['stages'][1]['height'])
+        b_cpu = statistics.median(_job_process_cpu(j) for j in b_jobs)
+        v_cpu = statistics.median(_job_process_cpu(j) for j in v_jobs)
+        diags.append({
+            'status': 'diagnostic_unequal_viewports',
+            'matched_benchmark': False,
+            'accepted': False,
+            'case': case,
+            'zoom': zoom,
+            'baseline': baseline_variant,
+            'variant': variant,
+            'runs': len(shared),
+            'base_fullscreen_canvas': b_fs,
+            'var_fullscreen_canvas': v_fs,
+            'pixel_area_ratio': (v_fs[0] * v_fs[1]) / max(1, b_fs[0] * b_fs[1]),
+            'whole_process_cpu_base_s': b_cpu,
+            'whole_process_cpu_var_s': v_cpu,
+            'max_conservative_bytes': max(int(j['memory']['conservative_peak_bytes']) for j in v_jobs),
+            'max_raster_MiB': max(float(s['raster_MiB']) for j in v_jobs for s in j['stages']),
+            'idle_draws': max(int(j['stages'][-1]['idle_draws']) for j in v_jobs),
+        })
+    return diags
 
 
 def _print_gate_reports(reports):
@@ -1057,11 +1163,17 @@ def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
         cons_peak = mem_summary['conservative_peak_bytes']
         budget_250mb_bytes = 250 * 1000 * 1000
         budget_250mib_bytes = 250 * 1024 * 1024
+        job_layout_profile = resolve_layout_profile(
+            variant_name,
+            layout_profile=variant_cfg.get('layout_profile', 'auto'),
+            before_layout_profile=variant_cfg.get('before_layout_profile'),
+        )
         job = {
             'case': case_name,
             'zoom': zoom,
             'variant': variant_name,
             'scope': variant_cfg['scope'],
+            'layout_profile': job_layout_profile,
             'run': run_index,
             'started_at_epoch': started_epoch,
             'finished_at_epoch': time.time(),
@@ -1082,7 +1194,7 @@ def run_job(case_name, case_cfg, zoom, variant_name, variant_cfg, run_index,
                 'within_250MiB_rss': peak_rss <= budget_250mib_bytes,
             },
         }
-        validate_single_run(job, enforce_strict=enforce_strict)
+        validate_single_run(job, enforce_strict=enforce_strict, layout_profile=job_layout_profile)
         return job
 
 
@@ -1119,16 +1231,28 @@ def main():
                         help='Evaluate two single/multi-run reports as paired before/after candidates')
     parser.add_argument('--before-binary', type=Path,
                         help='Alternate binary for paired alternating before/after runs of --variants')
+    parser.add_argument('--layout-profile', choices=LAYOUT_PROFILE_CHOICES, default='auto',
+                        help='Explicit fullscreen layout profile (auto, current, historical, editor-header, hidden-titlebar)')
+    parser.add_argument('--before-layout-profile', choices=LAYOUT_PROFILE_CHOICES, default=None,
+                        help='Explicit fullscreen layout profile for *_before runs or BEFORE reports')
+    parser.add_argument('--diagnostic-unequal-viewports', action='store_true',
+                        help='Emit non-acceptance diagnostic summary when comparing unequal viewports (disallows --check-cohorts/--check-gates)')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
 
     if args.allow_legacy_metadata and not args.validate:
         parser.error('--allow-legacy-metadata is only valid with --validate')
+    if args.diagnostic_unequal_viewports and (args.check_cohorts or args.check_gates):
+        parser.error('--diagnostic-unequal-viewports cannot be combined with --check-cohorts or --check-gates')
 
     if args.validate_before_after:
         b_jobs = json.loads(args.validate_before_after[0].read_text()).get('jobs', [])
         a_jobs = json.loads(args.validate_before_after[1].read_text()).get('jobs', [])
-        reports = evaluate_before_after_reports(b_jobs, a_jobs, min_runs=args.runs)
+        reports = evaluate_before_after_reports(
+            b_jobs, a_jobs, min_runs=args.runs,
+            layout_profile=args.layout_profile,
+            before_layout_profile=args.before_layout_profile,
+        )
         _print_gate_reports(reports)
         return
 
@@ -1138,19 +1262,47 @@ def main():
                   'only camera/resource evidence is validated.')
         data = json.loads(args.validate.read_text())
         jobs = data.get('jobs', [])
+        if args.diagnostic_unequal_viewports:
+            diags = diagnose_unequal_viewport_runs(
+                jobs, baseline_variant=args.baseline, min_runs=1,
+                allow_legacy_metadata=args.allow_legacy_metadata,
+                layout_profile=args.layout_profile,
+                before_layout_profile=args.before_layout_profile,
+            )
+            for d in diags:
+                b_w, b_h = d['base_fullscreen_canvas']
+                v_w, v_h = d['var_fullscreen_canvas']
+                print(
+                    f'[diagnostic] UNEQUAL_VIEWPORTS (not matched / not accepted for performance gates): '
+                    f'{d["case"]} z={d["zoom"]} {d["variant"]} ({v_w}x{v_h}) vs {d["baseline"]} ({b_w}x{b_h}) '
+                    f'area_ratio={d["pixel_area_ratio"]:.3f} whole_cpu={d["whole_process_cpu_var_s"]:.2f}s vs '
+                    f'{d["whole_process_cpu_base_s"]:.2f}s cons={d["max_conservative_bytes"]/1e6:.2f}MB '
+                    f'raster={d["max_raster_MiB"]:.2f}MiB idle_draws={d["idle_draws"]}'
+                )
+            return
         for line in validate_paired_cohorts(jobs, baseline_variant=args.baseline,
-                                            allow_legacy_metadata=args.allow_legacy_metadata):
+                                            allow_legacy_metadata=args.allow_legacy_metadata,
+                                            layout_profile=args.layout_profile,
+                                            before_layout_profile=args.before_layout_profile):
             print('[valid]', line)
         if args.check_gates:
             reports = evaluate_performance_gates(jobs, baseline_variant=args.baseline,
-                                                 allow_legacy_metadata=args.allow_legacy_metadata)
+                                                 allow_legacy_metadata=args.allow_legacy_metadata,
+                                                 layout_profile=args.layout_profile,
+                                                 before_layout_profile=args.before_layout_profile)
             _print_gate_reports(reports)
         return
 
     if not args.output:
         parser.error('--output is required unless --validate is used')
 
-    variant_cfgs = dict(DEFAULT_VARIANTS)
+    variant_cfgs = {
+        k: {
+            **v,
+            'layout_profile': resolve_layout_profile(k, layout_profile=args.layout_profile),
+        }
+        for k, v in DEFAULT_VARIANTS.items()
+    }
     run_variants = list(args.variants)
     baseline = args.baseline
     if args.before_binary:
@@ -1161,6 +1313,11 @@ def main():
         variant_cfgs[before_v] = {
             **DEFAULT_VARIANTS[target_v],
             'binary': str(args.before_binary),
+            'layout_profile': resolve_layout_profile(
+                before_v,
+                layout_profile=args.layout_profile,
+                before_layout_profile=args.before_layout_profile,
+            ),
         }
         run_variants = [before_v, target_v]
         baseline = before_v
@@ -1209,10 +1366,14 @@ def main():
                     )
 
     if args.check_cohorts:
-        for line in validate_paired_cohorts(jobs, min_runs=args.runs, baseline_variant=baseline):
+        for line in validate_paired_cohorts(jobs, min_runs=args.runs, baseline_variant=baseline,
+                                            layout_profile=args.layout_profile,
+                                            before_layout_profile=args.before_layout_profile):
             print('[valid]', line)
     if args.check_gates:
-        reports = evaluate_performance_gates(jobs, min_runs=args.runs, baseline_variant=baseline)
+        reports = evaluate_performance_gates(jobs, min_runs=args.runs, baseline_variant=baseline,
+                                             layout_profile=args.layout_profile,
+                                             before_layout_profile=args.before_layout_profile)
         _print_gate_reports(reports)
 
 

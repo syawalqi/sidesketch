@@ -18,13 +18,18 @@ import eval_gtk4  # noqa: E402
 
 def _make_canonical_job(case_name, zoom, variant, run_idx, started_at,
                         override_zoom=None, override_pan_x=None,
-                        omit_keyframes=False, jitter_u=0.0):
+                        omit_keyframes=False, jitter_u=0.0,
+                        layout_profile='auto', include_layout_profile=False):
     cfg = eval_gtk4.DEFAULT_CASES[case_name]
     ox, oy = cfg['x'], cfg['y']
     s0_w, s0_h = eval_gtk4.STAGE0_CANVAS
+    resolved_profile = eval_gtk4.resolve_layout_profile(
+        variant, layout_profile=layout_profile,
+    )
+    fs_canvas = eval_gtk4.LAYOUT_PROFILES[resolved_profile]
     stages = []
     for idx, scenario in enumerate(eval_gtk4.EXPECTED_SCENARIOS):
-        cur_w, cur_h = (s0_w, s0_h) if idx == 0 else eval_gtk4.expected_fs_canvas(variant)
+        cur_w, cur_h = (s0_w, s0_h) if idx == 0 else fs_canvas
         sz, spx, spy = eval_gtk4.expected_canonical_camera(
             idx, zoom, ox, oy, s0_w, s0_h, cur_w, cur_h, 0.0)
         ez, epx, epy = eval_gtk4.expected_canonical_camera(
@@ -72,14 +77,15 @@ def _make_canonical_job(case_name, zoom, variant, run_idx, started_at,
         })
 
     if variant.startswith('gtk4_'):
-        requested = eval_gtk4.DEFAULT_VARIANTS[variant]['env']['GSK_RENDERER']
+        base_variant = variant.removesuffix('_before')
+        requested = eval_gtk4.DEFAULT_VARIANTS[base_variant]['env']['GSK_RENDERER']
         renderer = {'vulkan': 'GskVulkanRenderer', 'gl': 'GskGLRenderer',
                     'cairo': 'GskCairoRenderer'}[requested]
         for stage in stages:
             stage.update(toolkit='gtk4', gsk_renderer=renderer,
                          draw_callback_role='cairo_recording_only')
 
-    return {
+    job = {
         'case': case_name,
         'zoom': zoom,
         'variant': variant,
@@ -87,6 +93,9 @@ def _make_canonical_job(case_name, zoom, variant, run_idx, started_at,
         'started_at_epoch': started_at,
         'stages': stages,
     }
+    if include_layout_profile:
+        job['layout_profile'] = resolved_profile
+    return job
 
 
 class TestRunJobCleanup(unittest.TestCase):
@@ -257,13 +266,16 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
             st['process_cpu_seconds'] = proc_cpu_s if idx == len(job['stages']) - 1 else proc_cpu_s * 0.5
         return job
 
-    def _build_perf_cohort(self, **gtk4_overrides):
+    def _build_perf_cohort(self, layout_profile='historical', **gtk4_overrides):
         jobs = []
         t = 100.0
         for run_idx in range(1, 4):
             order = ('gtk3_canonical', 'gtk4_editor_vulkan') if run_idx % 2 == 1 else ('gtk4_editor_vulkan', 'gtk3_canonical')
             for variant in order:
-                job = _make_canonical_job('fixture-10000', 0.5, variant, run_idx, t)
+                job = _make_canonical_job(
+                    'fixture-10000', 0.5, variant, run_idx, t,
+                    layout_profile=layout_profile,
+                )
                 t += 30.0
                 if variant == 'gtk3_canonical':
                     self._with_metrics(job)
@@ -274,12 +286,15 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
 
     def test_passes_when_all_gates_satisfied(self):
         jobs = self._build_perf_cohort(settle_ms=180.0, active_cpu_pct=9.0, proc_cpu_s=5.9)
-        reports = eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+        reports = eval_gtk4.evaluate_performance_gates(
+            jobs, baseline_variant='gtk3_canonical', min_runs=3,
+            layout_profile='historical',
+        )
         self.assertEqual(len(reports), 1)
         self.assertEqual(reports[0]['variant'], 'gtk4_editor_vulkan')
-        before = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i))
+        before = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i, include_layout_profile=True))
                   for i in range(1, 4)]
-        after = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i + 5.0))
+        after = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i + 5.0, include_layout_profile=True))
                  for i in range(1, 4)]
         ba_reports = eval_gtk4.evaluate_before_after_reports(before, after, min_runs=3)
         self.assertEqual(len(ba_reports), 1)
@@ -287,12 +302,18 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
     def test_rejects_settle_regression_over_500ms(self):
         jobs = self._build_perf_cohort(settle_ms=650.0)
         with self.assertRaisesRegex(AssertionError, 'settle_ms'):
-            eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+            eval_gtk4.evaluate_performance_gates(
+                jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                layout_profile='historical',
+            )
 
     def test_rejects_whole_process_cpu_regression_when_active_cpu_passes(self):
         jobs = self._build_perf_cohort(active_cpu_pct=9.5, proc_cpu_s=6.8)
         with self.assertRaisesRegex(AssertionError, 'whole_process_cpu'):
-            eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+            eval_gtk4.evaluate_performance_gates(
+                jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                layout_profile='historical',
+            )
 
     def test_rejects_memory_raster_and_idle_regressions(self):
         for field_kwargs in (
@@ -303,7 +324,10 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
             with self.subTest(**field_kwargs):
                 jobs = self._build_perf_cohort(**field_kwargs)
                 with self.assertRaises(AssertionError):
-                    eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+                    eval_gtk4.evaluate_performance_gates(
+                        jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                        layout_profile='historical',
+                    )
 
     def test_rejects_missing_or_nonfinite_telemetry(self):
         cases = (
@@ -329,12 +353,18 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
                 target = next(j for j in jobs if j['variant'] == 'gtk4_editor_vulkan')
                 mutate(target)
                 with self.assertRaisesRegex(AssertionError, pattern):
-                    eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+                    eval_gtk4.evaluate_performance_gates(
+                        jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                        layout_profile='historical',
+                    )
         jobs = self._build_perf_cohort()
         base = next(j for j in jobs if j['variant'] == 'gtk3_canonical')
         base['stages'][0].pop('settle_ms')
         with self.assertRaisesRegex(AssertionError, r'missing measurement settle_ms'):
-            eval_gtk4.evaluate_performance_gates(jobs, baseline_variant='gtk3_canonical', min_runs=3)
+            eval_gtk4.evaluate_performance_gates(
+                jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                layout_profile='historical',
+            )
 
     def test_before_after_rejects_workload_object_count_mismatch(self):
         before = [self._with_metrics(_make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i))
@@ -356,13 +386,85 @@ class TestPerformanceGateEvaluation(unittest.TestCase):
         stale_editor = self._with_metrics(
             _make_canonical_job('fixture-10000', 0.5, 'gtk4_editor_vulkan', 1, 10.0))
         stale_editor['stages'][1]['height'] = 827
-        with self.assertRaisesRegex(AssertionError, r'expected canvas 1536x766, got 1536x827'):
+        with self.assertRaisesRegex(AssertionError, r'expected canvas 1536x766.*got 1536x827'):
             eval_gtk4.validate_single_run(stale_editor, enforce_strict=True)
 
         viewer_job = self._with_metrics(
             _make_canonical_job('fixture-10000', 0.5, 'gtk4_vulkan', 1, 20.0))
         eval_gtk4.validate_single_run(viewer_job, enforce_strict=True)
         self.assertEqual(viewer_job['stages'][1]['height'], 827)
+
+    def test_rejects_unequal_viewports_and_labels_diagnostics(self):
+        unequal_jobs = []
+        t = 100.0
+        for run_idx in range(1, 4):
+            order = ('gtk3_canonical', 'gtk4_editor_vulkan') if run_idx % 2 == 1 else ('gtk4_editor_vulkan', 'gtk3_canonical')
+            for variant in order:
+                job = self._with_metrics(
+                    _make_canonical_job(
+                        'fixture-10000', 0.5, variant, run_idx, t,
+                        layout_profile='current', include_layout_profile=True,
+                    )
+                )
+                t += 20.0
+                unequal_jobs.append(job)
+
+        with self.assertRaisesRegex(AssertionError, r'Viewport mismatch.*1536x827 vs var=1536x766'):
+            eval_gtk4.validate_paired_cohorts(unequal_jobs, min_runs=3, baseline_variant='gtk3_canonical')
+        with self.assertRaisesRegex(AssertionError, r'Viewport mismatch.*1536x827 vs var=1536x766'):
+            eval_gtk4.evaluate_performance_gates(unequal_jobs, min_runs=3, baseline_variant='gtk3_canonical')
+
+        before_hist = [self._with_metrics(_make_canonical_job(
+            'fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i,
+            layout_profile='historical', include_layout_profile=True,
+        )) for i in range(1, 4)]
+        after_curr = [self._with_metrics(_make_canonical_job(
+            'fixture-10000', 0.5, 'gtk4_editor_vulkan', i, 10.0 * i + 5.0,
+            layout_profile='current', include_layout_profile=True,
+        )) for i in range(1, 4)]
+        with self.assertRaisesRegex(AssertionError, r'Viewport mismatch.*1536x827 vs var=1536x766'):
+            eval_gtk4.evaluate_before_after_reports(before_hist, after_curr, min_runs=3)
+
+        diags = eval_gtk4.diagnose_unequal_viewport_runs(unequal_jobs, baseline_variant='gtk3_canonical', min_runs=3)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(diags[0]['status'], 'diagnostic_unequal_viewports')
+        self.assertFalse(diags[0]['matched_benchmark'])
+        self.assertFalse(diags[0]['accepted'])
+        self.assertEqual(diags[0]['base_fullscreen_canvas'], (1536, 827))
+        self.assertEqual(diags[0]['var_fullscreen_canvas'], (1536, 766))
+
+    def test_explicit_layout_profiles_for_historical_and_before_runs(self):
+        # Historical report without layout_profile passes under explicit 'historical' profile
+        # and keeps before-build binaries selectable independently from current builds.
+        hist_jobs = self._build_perf_cohort(layout_profile='historical')
+        self.assertIsNone(hist_jobs[0].get('layout_profile'))
+        reports = eval_gtk4.evaluate_performance_gates(
+            hist_jobs, baseline_variant='gtk3_canonical', min_runs=3,
+            layout_profile='historical',
+        )
+        self.assertEqual(len(reports), 1)
+
+        with self.assertRaisesRegex(AssertionError, r'expected canvas 1536x766.*1536x827'):
+            eval_gtk4.evaluate_performance_gates(
+                hist_jobs, baseline_variant='gtk3_canonical', min_runs=3,
+                layout_profile='current',
+            )
+
+        before_old = self._with_metrics(_make_canonical_job(
+            'fixture-10000', 0.5, 'gtk4_editor_vulkan_before', 1, 10.0,
+            layout_profile='historical',
+        ))
+        eval_gtk4.validate_single_run(before_old, enforce_strict=True, before_layout_profile='historical')
+        with self.assertRaisesRegex(AssertionError, r'expected canvas 1536x766.*1536x827'):
+            eval_gtk4.validate_single_run(before_old, enforce_strict=True, before_layout_profile='current')
+
+        before_new = self._with_metrics(_make_canonical_job(
+            'fixture-10000', 0.5, 'gtk4_editor_vulkan_before', 1, 10.0,
+            layout_profile='current',
+        ))
+        eval_gtk4.validate_single_run(before_new, enforce_strict=True, before_layout_profile='current')
+        with self.assertRaisesRegex(AssertionError, r'expected canvas 1536x827.*1536x766'):
+            eval_gtk4.validate_single_run(before_new, enforce_strict=True, before_layout_profile='historical')
 
 
 if __name__ == '__main__':
