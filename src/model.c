@@ -1361,6 +1361,81 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
         g_hash_table_add(claimed, m->id);
       }
     }
+    /* Validate loaded format-6 shared_instance relationships. */
+    for (guint i = 0; layout_ok && i < a->len; i++) {
+      Shape *inst = a->pdata[i];
+      if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+        continue;
+      Shape *tpl = g_hash_table_lookup(ids_map, inst->layout->template_id);
+      if (!tpl || tpl == inst || shape_is_frame(inst) || shape_is_frame(tpl) ||
+          !*inst->parent || !*tpl->parent ||
+          !strcmp(inst->parent, tpl->parent) || tpl->layout) {
+        layout_ok = fail(error, "Invalid shared_instance '%s' template '%s'",
+                         inst->id, inst->layout->template_id);
+        break;
+      }
+      GHashTable *tpl_roles = g_hash_table_new(g_str_hash, g_str_equal);
+      GHashTable *inst_roles = g_hash_table_new(g_str_hash, g_str_equal);
+      for (guint j = 0; layout_ok && j < a->len; j++) {
+        Shape *s = a->pdata[j];
+        if (!strcmp(s->parent, tpl->parent)) {
+          if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
+              (s != tpl && s->layout)) {
+            layout_ok = fail(error, "Invalid shared template group member '%s'",
+                             s->id);
+            break;
+          }
+          if (s != tpl) {
+            if (!*s->role || g_hash_table_contains(tpl_roles, s->role)) {
+              layout_ok =
+                  fail(error, "Template '%s' requires unique non-empty roles",
+                       tpl->id);
+              break;
+            }
+            g_hash_table_insert(tpl_roles, s->role, s);
+          }
+        }
+        if (!strcmp(s->parent, inst->parent)) {
+          if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
+              (s != inst && s->layout)) {
+            layout_ok = fail(error, "Invalid shared instance group member '%s'",
+                             s->id);
+            break;
+          }
+          if (s != inst) {
+            if (!*s->role || g_hash_table_contains(inst_roles, s->role)) {
+              layout_ok =
+                  fail(error, "Instance '%s' requires unique non-empty roles",
+                       inst->id);
+              break;
+            }
+            g_hash_table_insert(inst_roles, s->role, s);
+          }
+        }
+      }
+      if (layout_ok) {
+        if (g_hash_table_size(tpl_roles) == 0 ||
+            g_hash_table_size(tpl_roles) != g_hash_table_size(inst_roles)) {
+          layout_ok = fail(error,
+                           "Shared instance '%s' roles do not match template '%s'",
+                           inst->id, tpl->id);
+        } else {
+          GHashTableIter rit;
+          gpointer rkey;
+          g_hash_table_iter_init(&rit, tpl_roles);
+          while (g_hash_table_iter_next(&rit, &rkey, NULL)) {
+            if (!g_hash_table_contains(inst_roles, rkey)) {
+              layout_ok = fail(
+                  error, "Shared instance '%s' missing role '%s' from template '%s'",
+                  inst->id, (const char *)rkey, tpl->id);
+              break;
+            }
+          }
+        }
+      }
+      g_hash_table_unref(tpl_roles);
+      g_hash_table_unref(inst_roles);
+    }
     g_hash_table_unref(claimed);
     g_hash_table_unref(ids_map);
     if (!layout_ok) {
@@ -2279,6 +2354,312 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
     }
   }
   g_hash_table_unref(claimed);
+  if (!ok)
+    return FALSE;
+
+  /* Pass 4 (shared_instance): Auto-detach pre-existing instances when template
+   * is deleted/ungrouped or instance root/member group membership breaks. */
+  GHashTable *explicit_shared = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < json_array_get_length(cmds); i++) {
+    JsonNode *n = json_array_get_element(cmds, i);
+    if (!JSON_NODE_HOLDS_OBJECT(n))
+      continue;
+    JsonObject *c = json_node_get_object(n);
+    if (!strcmp(jstr(c, "op", ""), "layout"))
+      g_hash_table_add(explicit_shared, (gpointer)jstr(c, "id", ""));
+  }
+  for (guint i = 0; i < copy->shapes->len; i++) {
+    Shape *inst = copy->shapes->pdata[i];
+    if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+      continue;
+    if (g_hash_table_contains(explicit_shared, inst->id))
+      continue;
+    Shape *orig_inst = doc_find(orig, inst->id);
+    if (!orig_inst || !orig_inst->layout ||
+        orig_inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+      continue;
+    Shape *tpl = doc_find(copy, inst->layout->template_id);
+    if (!tpl || !*tpl->parent || !*inst->parent) {
+      inst = stage_write(copy, i);
+      g_clear_pointer(&inst->layout, shape_layout_unref);
+      continue;
+    }
+    /* Check if any originally linked instance part was deleted or ungrouped. */
+    gboolean part_lost = FALSE;
+    for (guint j = 0; j < orig->shapes->len && !part_lost; j++) {
+      Shape *os = orig->shapes->pdata[j];
+      if (os == orig_inst || strcmp(os->parent, orig_inst->parent) != 0)
+        continue;
+      Shape *ns = doc_find(copy, os->id);
+      if (!ns || strcmp(ns->parent, inst->parent) != 0)
+        part_lost = TRUE;
+    }
+    if (part_lost) {
+      inst = stage_write(copy, i);
+      g_clear_pointer(&inst->layout, shape_layout_unref);
+    }
+  }
+
+  /* Pass 5 (shared_instance): Guard direct geometry edits on inherited parts
+   * and instance root width/height for pre-existing linked instances. */
+  typedef struct {
+    Shape *inst_root;
+    Shape *orig_inst_root;
+    gboolean is_root;
+  } SharedMemberRef;
+  GHashTable *shared_owned =
+      g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+  for (guint i = 0; i < copy->shapes->len; i++) {
+    Shape *inst = copy->shapes->pdata[i];
+    if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+      continue;
+    Shape *orig_inst = doc_find(orig, inst->id);
+    if (!orig_inst || !orig_inst->layout ||
+        orig_inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+      continue;
+    SharedMemberRef *rref = g_new(SharedMemberRef, 1);
+    rref->inst_root = inst;
+    rref->orig_inst_root = orig_inst;
+    rref->is_root = TRUE;
+    g_hash_table_replace(shared_owned, (gpointer)inst->id, rref);
+    for (guint j = 0; j < copy->shapes->len; j++) {
+      Shape *m = copy->shapes->pdata[j];
+      if (m == inst || strcmp(m->parent, inst->parent) != 0)
+        continue;
+      SharedMemberRef *mref = g_new(SharedMemberRef, 1);
+      mref->inst_root = inst;
+      mref->orig_inst_root = orig_inst;
+      mref->is_root = FALSE;
+      g_hash_table_replace(shared_owned, (gpointer)m->id, mref);
+    }
+  }
+  for (guint i = 0; ok && i < json_array_get_length(cmds); i++) {
+    JsonNode *n = json_array_get_element(cmds, i);
+    if (!JSON_NODE_HOLDS_OBJECT(n))
+      continue;
+    JsonObject *c = json_node_get_object(n);
+    const char *op = jstr(c, "op", "");
+    const char *cid = jstr(c, "id", "");
+    SharedMemberRef *ref = g_hash_table_lookup(shared_owned, cid);
+    if (!ref)
+      continue;
+    Shape *orig_s = doc_find(orig, cid);
+    if (!orig_s)
+      continue;
+    double rdx = ref->inst_root->x - ref->orig_inst_root->x;
+    double rdy = ref->inst_root->y - ref->orig_inst_root->y;
+    const char *tid = ref->inst_root->layout->template_id;
+    if (ref->is_root) {
+      if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+        JsonNode *chn = member(c, "changes");
+        JsonObject *ch =
+            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
+        if (ch && ((json_object_has_member(ch, "w") &&
+                    fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6) ||
+                   (json_object_has_member(ch, "h") &&
+                    fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6))) {
+          ok = fail(
+              error,
+              "Cannot directly resize inherited shared header root '%s'; edit "
+              "template '%s' or unlink with "
+              "{\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
+              ref->inst_root->id, tid, ref->inst_root->id);
+        }
+      }
+    } else {
+      if (!strcmp(op, "move")) {
+        double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
+        if (fabs(dx - rdx) > 1e-6 || fabs(dy - rdy) > 1e-6) {
+          ok = fail(
+              error,
+              "Cannot directly move inherited shared header part '%s' (linked "
+              "to template '%s'); move root '%s', edit template, or unlink "
+              "with {\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
+              cid, tid, ref->inst_root->id, ref->inst_root->id);
+        }
+      } else if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+        JsonNode *chn = member(c, "changes");
+        JsonObject *ch =
+            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
+        if (ch) {
+          const char *bad_axis = NULL;
+          if (json_object_has_member(ch, "x") &&
+              fabs(jnum(ch, "x", orig_s->x) - (orig_s->x + rdx)) > 1e-6)
+            bad_axis = "x";
+          else if (json_object_has_member(ch, "y") &&
+                   fabs(jnum(ch, "y", orig_s->y) - (orig_s->y + rdy)) > 1e-6)
+            bad_axis = "y";
+          else if (json_object_has_member(ch, "w") &&
+                   fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6)
+            bad_axis = "w";
+          else if (json_object_has_member(ch, "h") &&
+                   fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6)
+            bad_axis = "h";
+          if (bad_axis) {
+            ok = fail(
+                error,
+                "Cannot directly edit inherited '%s' on shared header part "
+                "'%s' (linked to template '%s'); edit template or unlink with "
+                "{\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
+                bad_axis, cid, tid, ref->inst_root->id);
+          }
+        }
+      }
+    }
+  }
+  g_hash_table_unref(shared_owned);
+  g_hash_table_unref(explicit_shared);
+  if (!ok)
+    return FALSE;
+
+  /* Pass 6 (shared_instance): Validate all active shared_instance links and
+   * propagate template relative geometry atomically with cascade caps. */
+  GHashTable *tpl_inst_counts =
+      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  GHashTable *inst_parents = g_hash_table_new(g_str_hash, g_str_equal);
+  guint cascade_changes = 0;
+  for (guint i = 0; ok && i < copy->shapes->len; i++) {
+    Shape *inst = copy->shapes->pdata[i];
+    if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+      continue;
+    const char *tid = inst->layout->template_id;
+    Shape *tpl = doc_find(copy, tid);
+    if (!tpl) {
+      ok = fail(error, "Shared header template '%s' not found for '%s'", tid,
+                inst->id);
+      break;
+    }
+    if (tpl == inst || !strcmp(inst->parent, tpl->parent)) {
+      ok = fail(error, "Shared header '%s' cannot link to itself or its own group",
+                inst->id);
+      break;
+    }
+    if (shape_is_frame(inst) || shape_is_frame(tpl)) {
+      ok = fail(error, "Screen frames cannot be shared header roots or templates");
+      break;
+    }
+    if (!*inst->parent || !*tpl->parent) {
+      ok = fail(error, "Shared header instance '%s' and template '%s' must be flat groups",
+                inst->id, tpl->id);
+      break;
+    }
+    if (tpl->layout) {
+      ok = fail(error,
+                "Shared header template '%s' cannot itself be a linked instance or card_stack (no chained templates or cycles)",
+                tpl->id);
+      break;
+    }
+    if (g_hash_table_contains(inst_parents, inst->parent)) {
+      ok = fail(error, "Group '%s' already has a shared_instance root",
+                inst->parent);
+      break;
+    }
+    g_hash_table_add(inst_parents, inst->parent);
+    guint cnt = GPOINTER_TO_UINT(g_hash_table_lookup(tpl_inst_counts, tpl->id)) + 1;
+    if (cnt > 200) {
+      ok = fail(error,
+                "Shared header template '%s' exceeds the 200-instance cascade limit",
+                tpl->id);
+      break;
+    }
+    g_hash_table_replace(tpl_inst_counts, g_strdup(tpl->id),
+                         GUINT_TO_POINTER(cnt));
+
+    GHashTable *tpl_roles = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTable *inst_role_idx = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint j = 0; ok && j < copy->shapes->len; j++) {
+      Shape *s = copy->shapes->pdata[j];
+      if (!strcmp(s->parent, tpl->parent)) {
+        if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
+            (s != tpl && s->layout)) {
+          ok = fail(error,
+                    "Shared header template group '%s' must stay on one screen with no nested layouts (object '%s')",
+                    tpl->parent, s->id);
+          break;
+        }
+        if (s != tpl) {
+          if (!*s->role || g_hash_table_contains(tpl_roles, s->role)) {
+            ok = fail(error,
+                      "Shared header template '%s' member '%s' requires a unique non-empty role",
+                      tpl->id, s->id);
+            break;
+          }
+          g_hash_table_insert(tpl_roles, s->role, s);
+        }
+      }
+      if (!strcmp(s->parent, inst->parent)) {
+        if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
+            (s != inst && s->layout)) {
+          ok = fail(error,
+                    "Shared header instance group '%s' must stay on one screen with no nested layouts (object '%s')",
+                    inst->parent, s->id);
+          break;
+        }
+        if (s != inst) {
+          if (!*s->role || g_hash_table_contains(inst_role_idx, s->role)) {
+            ok = fail(error,
+                      "Shared header instance '%s' member '%s' requires a unique non-empty role",
+                      inst->id, s->id);
+            break;
+          }
+          g_hash_table_insert(inst_role_idx, s->role, GUINT_TO_POINTER(j + 1));
+        }
+      }
+    }
+    if (ok && (g_hash_table_size(tpl_roles) == 0 ||
+               g_hash_table_size(tpl_roles) != g_hash_table_size(inst_role_idx))) {
+      ok = fail(error,
+                "Shared header instance '%s' has incomplete or mismatched role count against template '%s'",
+                inst->id, tpl->id);
+    }
+    if (ok) {
+      gboolean root_changed = fabs(inst->w - tpl->w) > 1e-9 ||
+                              fabs(inst->h - tpl->h) > 1e-9;
+      if (!layout_apply_rect(copy, i, inst->x, inst->y, tpl->w, tpl->h, error)) {
+        ok = FALSE;
+      } else if (root_changed) {
+        cascade_changes++;
+      }
+      inst = copy->shapes->pdata[i];
+      GHashTableIter rit;
+      gpointer rkey, rval;
+      g_hash_table_iter_init(&rit, tpl_roles);
+      while (ok && g_hash_table_iter_next(&rit, &rkey, &rval)) {
+        gpointer idx_ptr = g_hash_table_lookup(inst_role_idx, rkey);
+        if (!idx_ptr) {
+          ok = fail(error,
+                    "Shared header instance '%s' is missing role '%s' required by template '%s'",
+                    inst->id, (const char *)rkey, tpl->id);
+          break;
+        }
+        guint midx = GPOINTER_TO_UINT(idx_ptr) - 1;
+        Shape *tp = rval;
+        Shape *ip = copy->shapes->pdata[midx];
+        double nx = inst->x + (tp->x - tpl->x);
+        double ny = inst->y + (tp->y - tpl->y);
+        double nw = tp->w;
+        double nh = tp->h;
+        gboolean p_changed = fabs(ip->x - nx) > 1e-9 || fabs(ip->y - ny) > 1e-9 ||
+                             fabs(ip->w - nw) > 1e-9 || fabs(ip->h - nh) > 1e-9;
+        if (!layout_apply_rect(copy, midx, nx, ny, nw, nh, error)) {
+          ok = FALSE;
+          break;
+        }
+        if (p_changed) {
+          cascade_changes++;
+          if (cascade_changes > 1000) {
+            ok = fail(error,
+                      "Shared header cascade exceeds the 1000 changed-object budget");
+            break;
+          }
+        }
+      }
+    }
+    g_hash_table_unref(tpl_roles);
+    g_hash_table_unref(inst_role_idx);
+  }
+  g_hash_table_unref(inst_parents);
+  g_hash_table_unref(tpl_inst_counts);
   return ok;
 }
 static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,

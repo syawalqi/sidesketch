@@ -3052,6 +3052,7 @@ static void assert_popover_opens_unobscured(App *a, GtkWidget *btn) {
 }
 
 static void cp4_card_stack_native_ui(App *a);
+static void cp6_shared_header_native_ui(App *a);
 
 static void cp6_fullscreen_toolbar(App *a) {
   GtkWindow *win = GTK_WINDOW(a->window);
@@ -3825,6 +3826,7 @@ static gboolean run_scenario(gpointer unused) {
     cp6_fullscreen_toolbar(a);
     cp7_draft_save_promotion(a);
     cp4_card_stack_native_ui(a);
+    cp6_shared_header_native_ui(a);
     /* Closing a fullscreen parent must unmap its popup first. GDK warnings
      * are fatal in this native suite, so this also guards teardown ordering. */
     gtk_window_fullscreen(GTK_WINDOW(a->window));
@@ -4019,6 +4021,92 @@ static void cp4_card_stack_native_ui(App *a) {
   ui_shell_set_properties(a, FALSE, TRUE);
   pump_gtk();
   g_print("CP4 native card stack Properties, reflow, undo/redo, and clipboard passed.\n");
+}
+
+static void cp6_shared_header_native_ui(App *a) {
+  ui_start_show_editor(a, FALSE);
+  ui_shell_set_interface_hidden(a, FALSE);
+  ui_shell_set_properties(a, TRUE, TRUE);
+  pump_gtk();
+
+  JsonNode *cn = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-f1\",\"type\":\"frame\","
+      "\"label\":\"Hdr 1\",\"x\":5200,\"y\":100,\"w\":500,\"h\":240,\"fill\":\"#faf7f2\",\"fill_opacity\":1}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-f2\",\"type\":\"frame\","
+      "\"label\":\"Hdr 2\",\"x\":5800,\"y\":100,\"w\":500,\"h\":240,\"fill\":\"#faf7f2\",\"fill_opacity\":1}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-r1\",\"type\":\"rectangle\","
+      "\"parent\":\"ui-sh-g1\",\"screen\":\"ui-sh-f1\",\"x\":5220,\"y\":120,\"w\":460,\"h\":48,\"fill\":\"#ffffff\",\"fill_opacity\":1}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-t1\",\"type\":\"text\","
+      "\"parent\":\"ui-sh-g1\",\"screen\":\"ui-sh-f1\",\"role\":\"hdr-brand\","
+      "\"x\":5236,\"y\":130,\"w\":120,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\",\"label\":\"Brand\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-b1\",\"type\":\"rounded\","
+      "\"parent\":\"ui-sh-g1\",\"screen\":\"ui-sh-f1\",\"role\":\"hdr-cta\","
+      "\"x\":5560,\"y\":126,\"w\":100,\"h\":36,\"fill\":\"#c86d3b\",\"fill_opacity\":1,\"label\":\"CTA\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-r2\",\"type\":\"rectangle\","
+      "\"parent\":\"ui-sh-g2\",\"screen\":\"ui-sh-f2\",\"x\":5820,\"y\":120,\"w\":400,\"h\":48,\"fill\":\"#ffffff\",\"fill_opacity\":1}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-t2\",\"type\":\"text\","
+      "\"parent\":\"ui-sh-g2\",\"screen\":\"ui-sh-f2\",\"role\":\"hdr-brand\","
+      "\"x\":5836,\"y\":130,\"w\":100,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\",\"label\":\"Brand 2\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-sh-b2\",\"type\":\"rounded\","
+      "\"parent\":\"ui-sh-g2\",\"screen\":\"ui-sh-f2\",\"role\":\"hdr-cta\","
+      "\"x\":6060,\"y\":126,\"w\":80,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,\"label\":\"CTA 2\"}}]",
+      NULL);
+  g_assert_nonnull(cn);
+  commit(a, json_array_ref(json_node_get_array(cn)));
+  json_node_free(cn);
+
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-sh-r2");
+  app_refresh(a);
+  pump_gtk();
+
+  GtkWidget *panel = ui_inspector_panel(a);
+  GtkWidget *link_btn = find_named_widget(panel, "layout-link-btn");
+  g_assert_nonnull(link_btn);
+  g_assert_true(gtk_widget_get_visible(link_btn));
+  click_button(link_btn);
+  pump_gtk();
+
+  Shape *r2 = doc_find(a->doc, "ui-sh-r2");
+  g_assert_nonnull(r2->layout);
+  g_assert_cmpint(r2->layout->kind, ==, SHAPE_LAYOUT_SHARED_INSTANCE);
+  g_assert_cmpstr(r2->layout->template_id, ==, "ui-sh-r1");
+  g_assert_cmpfloat_with_epsilon(r2->w, 460, 1e-6);
+
+  /* Copying a linked shared_instance flattens layout on paste. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-sh-r2");
+  selection_add(a, "ui-sh-t2");
+  selection_add(a, "ui-sh-b2");
+  char *sh_clip = serialize_selection_json(a, TRUE);
+  g_assert_nonnull(sh_clip);
+  paste_text(a, sh_clip);
+  g_free(sh_clip);
+  GHashTableIter it;
+  gpointer kid;
+  g_hash_table_iter_init(&it, a->selection);
+  while (g_hash_table_iter_next(&it, &kid, NULL)) {
+    Shape *ps = doc_find(a->doc, kid);
+    g_assert_nonnull(ps);
+    g_assert_null(ps->layout);
+  }
+
+  /* Unlink via Properties preserves current geometry. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-sh-r2");
+  app_refresh(a);
+  pump_gtk();
+  GtkWidget *unlink_btn = find_named_widget(panel, "layout-unlink-btn");
+  g_assert_nonnull(unlink_btn);
+  g_assert_true(gtk_widget_get_visible(unlink_btn));
+  click_button(unlink_btn);
+  pump_gtk();
+  g_assert_null(doc_find(a->doc, "ui-sh-r2")->layout);
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "ui-sh-r2")->w, 460, 1e-6);
+
+  ui_shell_set_properties(a, FALSE, TRUE);
+  pump_gtk();
+  g_print("CP6 native shared header link/unlink and clipboard flattening passed.\n");
 }
 
 int main(int argc, char **argv) {

@@ -94,6 +94,8 @@ struct UiInspector {
   GtkWidget *layout_grid;
   GtkWidget *layout_attach_btn;
   GtkWidget *layout_detach_btn;
+  GtkWidget *layout_link_btn;
+  GtkWidget *layout_unlink_btn;
 
   InspField fields[PROP_COUNT];
 
@@ -1015,6 +1017,141 @@ static void on_layout_attach_clicked(GtkButton *b, gpointer data) {
   }
 }
 
+static Shape *find_selection_shared_root(Doc *doc, GPtrArray *ids) {
+  if (!doc || !ids || !ids->len)
+    return NULL;
+  const char *shared_parent = NULL;
+  for (guint i = 0; i < ids->len; i++) {
+    Shape *s = doc_find(doc, ids->pdata[i]);
+    if (!s)
+      return NULL;
+    if (s->layout && s->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE)
+      return s;
+    if (!*s->parent)
+      return NULL;
+    if (!shared_parent)
+      shared_parent = s->parent;
+    else if (strcmp(shared_parent, s->parent) != 0)
+      return NULL;
+  }
+  if (!shared_parent)
+    return NULL;
+  for (guint i = 0; i < doc->shapes->len; i++) {
+    Shape *s = doc->shapes->pdata[i];
+    if (!strcmp(s->parent, shared_parent) && s->layout &&
+        s->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE)
+      return s;
+  }
+  return NULL;
+}
+
+static guint count_shared_instances_of(Doc *doc, const char *tpl_id) {
+  if (!doc || !tpl_id || !*tpl_id)
+    return 0;
+  guint count = 0;
+  for (guint i = 0; i < doc->shapes->len; i++) {
+    Shape *s = doc->shapes->pdata[i];
+    if (s->layout && s->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE &&
+        !strcmp(s->layout->template_id, tpl_id))
+      count++;
+  }
+  return count;
+}
+
+static gboolean group_header_signature(Doc *doc, const char *parent,
+                                       Shape **out_root,
+                                       GHashTable **out_roles) {
+  if (!doc || !parent || !*parent)
+    return FALSE;
+  Shape *root = NULL;
+  GHashTable *roles = g_hash_table_new(g_str_hash, g_str_equal);
+  const char *scr = NULL;
+  for (guint i = 0; i < doc->shapes->len; i++) {
+    Shape *s = doc->shapes->pdata[i];
+    if (strcmp(s->parent, parent) != 0)
+      continue;
+    if (shape_is_frame(s) || s->layout) {
+      g_hash_table_unref(roles);
+      return FALSE;
+    }
+    if (!scr)
+      scr = s->screen;
+    else if (strcmp(scr, s->screen) != 0) {
+      g_hash_table_unref(roles);
+      return FALSE;
+    }
+    if (!*s->role) {
+      if (root) {
+        g_hash_table_unref(roles);
+        return FALSE;
+      }
+      root = s;
+    } else {
+      if (g_hash_table_contains(roles, s->role)) {
+        g_hash_table_unref(roles);
+        return FALSE;
+      }
+      g_hash_table_insert(roles, s->role, s);
+    }
+  }
+  if (!root || g_hash_table_size(roles) == 0) {
+    g_hash_table_unref(roles);
+    return FALSE;
+  }
+  *out_root = root;
+  *out_roles = roles;
+  return TRUE;
+}
+
+static gboolean detect_shared_link_candidate(Doc *doc, GPtrArray *ids,
+                                             Shape **out_inst,
+                                             Shape **out_tpl) {
+  if (!doc || !ids || !ids->len)
+    return FALSE;
+  Shape *s0 = doc_find(doc, ids->pdata[0]);
+  if (!s0 || !*s0->parent)
+    return FALSE;
+  for (guint i = 1; i < ids->len; i++) {
+    Shape *s = doc_find(doc, ids->pdata[i]);
+    if (!s || strcmp(s->parent, s0->parent) != 0)
+      return FALSE;
+  }
+  Shape *inst_root = NULL;
+  GHashTable *inst_roles = NULL;
+  if (!group_header_signature(doc, s0->parent, &inst_root, &inst_roles))
+    return FALSE;
+  GHashTable *tried = g_hash_table_new(g_str_hash, g_str_equal);
+  g_hash_table_add(tried, (gpointer)s0->parent);
+  Shape *found_tpl = NULL;
+  for (guint i = 0; i < doc->shapes->len && !found_tpl; i++) {
+    Shape *cand = doc->shapes->pdata[i];
+    if (!*cand->parent || g_hash_table_contains(tried, cand->parent))
+      continue;
+    g_hash_table_add(tried, cand->parent);
+    Shape *tpl_root = NULL;
+    GHashTable *tpl_roles = NULL;
+    if (!group_header_signature(doc, cand->parent, &tpl_root, &tpl_roles))
+      continue;
+    gboolean same = g_hash_table_size(tpl_roles) == g_hash_table_size(inst_roles);
+    GHashTableIter it;
+    gpointer k;
+    g_hash_table_iter_init(&it, inst_roles);
+    while (same && g_hash_table_iter_next(&it, &k, NULL))
+      if (!g_hash_table_contains(tpl_roles, k))
+        same = FALSE;
+    g_hash_table_unref(tpl_roles);
+    if (same)
+      found_tpl = tpl_root;
+  }
+  g_hash_table_unref(tried);
+  g_hash_table_unref(inst_roles);
+  if (!found_tpl)
+    return FALSE;
+  *out_inst = inst_root;
+  *out_tpl = found_tpl;
+  return TRUE;
+}
+
 static void on_layout_detach_clicked(GtkButton *b, gpointer data) {
   (void)b;
   UiInspector *insp = data;
@@ -1032,6 +1169,57 @@ static void on_layout_detach_clicked(GtkButton *b, gpointer data) {
   json_object_set_int_member(
       o, "expected_revision",
       (gint64)lookup_rev(insp->synced_revs, root->id, root));
+  commands_add(cmds, n);
+  if (insp_apply_commands(insp, cmds, NULL, FALSE)) {
+    insp->force_reload = TRUE;
+    ui_inspector_refresh(insp->app);
+  }
+}
+
+static void on_layout_link_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  UiInspector *insp = data;
+  if (!insp || !insp->app || !insp->app->doc || !insp->synced_ids)
+    return;
+  Shape *inst = NULL, *tpl = NULL;
+  if (!detect_shared_link_candidate(insp->app->doc, insp->synced_ids, &inst,
+                                    &tpl))
+    return;
+  JsonArray *cmds = commands_new();
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "op", "layout");
+  json_object_set_string_member(o, "action", "link");
+  json_object_set_string_member(o, "kind", "shared_instance");
+  json_object_set_string_member(o, "id", inst->id);
+  json_object_set_string_member(o, "template_id", tpl->id);
+  json_object_set_int_member(
+      o, "expected_revision",
+      (gint64)lookup_rev(insp->synced_revs, inst->id, inst));
+  commands_add(cmds, n);
+  if (insp_apply_commands(insp, cmds, NULL, FALSE)) {
+    insp->force_reload = TRUE;
+    ui_inspector_refresh(insp->app);
+  }
+}
+
+static void on_layout_unlink_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  UiInspector *insp = data;
+  if (!insp || !insp->app || !insp->app->doc || !insp->synced_ids)
+    return;
+  Shape *inst = find_selection_shared_root(insp->app->doc, insp->synced_ids);
+  if (!inst || !inst->layout)
+    return;
+  JsonArray *cmds = commands_new();
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "op", "layout");
+  json_object_set_string_member(o, "action", "unlink");
+  json_object_set_string_member(o, "id", inst->id);
+  json_object_set_int_member(
+      o, "expected_revision",
+      (gint64)lookup_rev(insp->synced_revs, inst->id, inst));
   commands_add(cmds, n);
   if (insp_apply_commands(insp, cmds, NULL, FALSE)) {
     insp->force_reload = TRUE;
@@ -1695,6 +1883,22 @@ static void ensure_built(UiInspector *insp) {
   g_signal_connect(lay_detach, "clicked", G_CALLBACK(on_layout_detach_clicked),
                    insp);
   insp_box_add(layout_box, lay_detach, FALSE);
+
+  GtkWidget *lay_link = gtk_button_new_with_label("Link shared header");
+  gtk_widget_set_name(lay_link, "layout-link-btn");
+  gtk_widget_add_css_class(lay_link, "quiet-insp-btn");
+  set_acc_name(lay_link, "Link shared header");
+  g_signal_connect(lay_link, "clicked", G_CALLBACK(on_layout_link_clicked),
+                   insp);
+  insp_box_add(layout_box, lay_link, FALSE);
+
+  GtkWidget *lay_unlink = gtk_button_new_with_label("Unlink header");
+  gtk_widget_set_name(lay_unlink, "layout-unlink-btn");
+  gtk_widget_add_css_class(lay_unlink, "quiet-insp-btn");
+  set_acc_name(lay_unlink, "Unlink header");
+  g_signal_connect(lay_unlink, "clicked", G_CALLBACK(on_layout_unlink_clicked),
+                   insp);
+  insp_box_add(layout_box, lay_unlink, FALSE);
   insp_box_add(sel_box, layout_box, FALSE);
 
   insp_box_add(content, sel_box, FALSE);
@@ -1737,6 +1941,8 @@ static void ensure_built(UiInspector *insp) {
   insp->layout_grid = lay_grid;
   insp->layout_attach_btn = lay_attach;
   insp->layout_detach_btn = lay_detach;
+  insp->layout_link_btn = lay_link;
+  insp->layout_unlink_btn = lay_unlink;
 
   gtk_widget_set_sensitive(insp->content, insp->sensitive);
 }
@@ -1911,6 +2117,68 @@ static void refresh_layout_section(UiInspector *insp) {
     gtk_widget_set_visible(insp->layout_grid, TRUE);
     gtk_widget_set_visible(insp->layout_attach_btn, FALSE);
     gtk_widget_set_visible(insp->layout_detach_btn, TRUE);
+    gtk_widget_set_visible(insp->layout_link_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_unlink_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_box, TRUE);
+    return;
+  }
+  Shape *sroot = find_selection_shared_root(insp->app->doc, insp->synced_ids);
+  if (sroot && sroot->layout &&
+      sroot->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
+    Shape *tpl = doc_find(insp->app->doc, sroot->layout->template_id);
+    char *msg = g_strdup_printf(
+        "Shared header · inherits geometry from %s",
+        tpl && *tpl->label ? tpl->label : sroot->layout->template_id);
+    gtk_label_set_text(GTK_LABEL(insp->layout_val), msg);
+    g_free(msg);
+    set_field_state(insp, PROP_LAYOUT_PADDING, "", FALSE, 0, FALSE, FALSE,
+                    FALSE);
+    set_field_state(insp, PROP_LAYOUT_GAP, "", FALSE, 0, FALSE, FALSE, FALSE);
+    gtk_widget_set_visible(insp->layout_grid, FALSE);
+    gtk_widget_set_visible(insp->layout_attach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_detach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_link_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_unlink_btn, TRUE);
+    gtk_widget_set_visible(insp->layout_box, TRUE);
+    return;
+  }
+  if (insp->synced_ids && insp->synced_ids->len == 1) {
+    Shape *sel = doc_find(insp->app->doc, insp->synced_ids->pdata[0]);
+    guint linked = sel ? count_shared_instances_of(insp->app->doc, sel->id) : 0;
+    if (linked > 0) {
+      char *msg = g_strdup_printf(
+          "Shared header template · %u linked instance%s", linked,
+          linked == 1 ? "" : "s");
+      gtk_label_set_text(GTK_LABEL(insp->layout_val), msg);
+      g_free(msg);
+      set_field_state(insp, PROP_LAYOUT_PADDING, "", FALSE, 0, FALSE, FALSE,
+                      FALSE);
+      set_field_state(insp, PROP_LAYOUT_GAP, "", FALSE, 0, FALSE, FALSE, FALSE);
+      gtk_widget_set_visible(insp->layout_grid, FALSE);
+      gtk_widget_set_visible(insp->layout_attach_btn, FALSE);
+      gtk_widget_set_visible(insp->layout_detach_btn, FALSE);
+      gtk_widget_set_visible(insp->layout_link_btn, FALSE);
+      gtk_widget_set_visible(insp->layout_unlink_btn, FALSE);
+      gtk_widget_set_visible(insp->layout_box, TRUE);
+      return;
+    }
+  }
+  Shape *cand_inst = NULL, *cand_tpl = NULL;
+  if (detect_shared_link_candidate(insp->app->doc, insp->synced_ids, &cand_inst,
+                                   &cand_tpl)) {
+    char *msg = g_strdup_printf("Ready to link shared header to %s.",
+                                *cand_tpl->label ? cand_tpl->label
+                                                 : cand_tpl->id);
+    gtk_label_set_text(GTK_LABEL(insp->layout_val), msg);
+    g_free(msg);
+    set_field_state(insp, PROP_LAYOUT_PADDING, "", FALSE, 0, FALSE, FALSE,
+                    FALSE);
+    set_field_state(insp, PROP_LAYOUT_GAP, "", FALSE, 0, FALSE, FALSE, FALSE);
+    gtk_widget_set_visible(insp->layout_grid, FALSE);
+    gtk_widget_set_visible(insp->layout_attach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_detach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_link_btn, TRUE);
+    gtk_widget_set_visible(insp->layout_unlink_btn, FALSE);
     gtk_widget_set_visible(insp->layout_box, TRUE);
     return;
   }
@@ -1926,6 +2194,8 @@ static void refresh_layout_section(UiInspector *insp) {
     gtk_widget_set_visible(insp->layout_grid, FALSE);
     gtk_widget_set_visible(insp->layout_attach_btn, TRUE);
     gtk_widget_set_visible(insp->layout_detach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_link_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_unlink_btn, FALSE);
     gtk_widget_set_visible(insp->layout_box, TRUE);
     return;
   }

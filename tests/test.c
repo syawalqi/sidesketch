@@ -2981,6 +2981,180 @@ static void render_detailed_text_metrics_and_staged_preview(void) {
   doc_free(d);
 }
 
+static void layout_shared_header_and_ten_screen_scale(void) {
+  Doc *d = doc_new("Shared Headers");
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"scr-1\",\"type\":\"frame\","
+        "\"label\":\"Orders\",\"x\":0,\"y\":0,\"w\":600,\"h\":400,"
+        "\"fill\":\"#faf7f2\",\"fill_opacity\":1,\"prototype_start\":true}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"scr-2\",\"type\":\"frame\","
+        "\"label\":\"New Order\",\"x\":700,\"y\":0,\"w\":600,\"h\":400,"
+        "\"fill\":\"#faf7f2\",\"fill_opacity\":1}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr1-root\",\"type\":\"rectangle\","
+        "\"parent\":\"hdr1\",\"screen\":\"scr-1\",\"x\":20,\"y\":20,\"w\":560,\"h\":56,"
+        "\"fill\":\"#ffffff\",\"fill_opacity\":1}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr1-title\",\"type\":\"text\","
+        "\"parent\":\"hdr1\",\"screen\":\"scr-1\",\"role\":\"brand\","
+        "\"x\":36,\"y\":34,\"w\":160,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\","
+        "\"label\":\"Doux Paradis\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr1-list\",\"type\":\"rounded\","
+        "\"parent\":\"hdr1\",\"screen\":\"scr-1\",\"role\":\"nav-list\","
+        "\"x\":280,\"y\":30,\"w\":120,\"h\":36,\"fill\":\"#c86d3b\",\"fill_opacity\":1,"
+        "\"label\":\"Daftar Pesanan\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr1-new\",\"type\":\"rounded\","
+        "\"parent\":\"hdr1\",\"screen\":\"scr-1\",\"role\":\"nav-new\","
+        "\"x\":412,\"y\":30,\"w\":140,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,"
+        "\"label\":\"+ Pesanan Baru\",\"interaction\":{\"action\":\"navigate\",\"target\":\"scr-2\"}}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr2-root\",\"type\":\"rectangle\","
+        "\"parent\":\"hdr2\",\"screen\":\"scr-2\",\"x\":720,\"y\":20,\"w\":500,\"h\":56,"
+        "\"fill\":\"#ffffff\",\"fill_opacity\":1}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr2-title\",\"type\":\"text\","
+        "\"parent\":\"hdr2\",\"screen\":\"scr-2\",\"role\":\"brand\","
+        "\"x\":730,\"y\":34,\"w\":120,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\","
+        "\"label\":\"Doux Paradis\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr2-list\",\"type\":\"rounded\","
+        "\"parent\":\"hdr2\",\"screen\":\"scr-2\",\"role\":\"nav-list\","
+        "\"x\":900,\"y\":30,\"w\":100,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,"
+        "\"label\":\"Daftar Pesanan\",\"interaction\":{\"action\":\"navigate\",\"target\":\"scr-1\"}}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr2-new\",\"type\":\"rounded\","
+        "\"parent\":\"hdr2\",\"screen\":\"scr-2\",\"role\":\"nav-new\","
+        "\"x\":1010,\"y\":30,\"w\":100,\"h\":36,\"fill\":\"#c86d3b\",\"fill_opacity\":1,"
+        "\"label\":\"+ Pesanan Baru\"}}]");
+  apply(d,
+        "[{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\","
+        "\"id\":\"hdr2-root\",\"template_id\":\"hdr1-root\"}]");
+  g_assert_cmpint(d->format, ==, 6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-root")->w, 560, 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-list")->x, 720 + (280 - 20), 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-new")->x, 720 + (412 - 20), 1e-6);
+  /* Instance values (active colors, screen, Play interaction) remain distinct. */
+  g_assert_cmpstr(doc_find(d, "hdr2-list")->fill, ==, "#f5efe6");
+  g_assert_cmpstr(doc_find(d, "hdr2-new")->fill, ==, "#c86d3b");
+  g_assert_cmpstr(doc_find(d, "hdr2-list")->target, ==, "scr-1");
+
+  /* Edit template width & 24px gap between buttons -> propagates atomically. */
+  apply(d,
+        "[{\"op\":\"resize\",\"id\":\"hdr1-root\",\"changes\":{\"w\":580}},"
+        "{\"op\":\"update\",\"id\":\"hdr1-list\",\"changes\":{\"x\":264,\"w\":132}},"
+        "{\"op\":\"update\",\"id\":\"hdr1-new\",\"changes\":{\"x\":420,\"w\":144}}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-root")->w, 580, 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-list")->x, 720 + 244, 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-new")->x, 720 + 400, 1e-6);
+  g_assert_cmpfloat_with_epsilon(
+      doc_find(d, "hdr2-new")->x -
+          (doc_find(d, "hdr2-list")->x + doc_find(d, "hdr2-list")->w),
+      24, 1e-6);
+  /* Single undo restores both template and instance. */
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-root")->w, 560, 1e-6);
+  g_assert_true(doc_undo(d, TRUE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-root")->w, 580, 1e-6);
+
+  /* Direct geometry edit on inherited part rejects with unlink hint; style edit succeeds. */
+  GError *err = NULL;
+  JsonNode *bad_geo = json_parse(
+      "[{\"op\":\"move\",\"id\":\"hdr2-list\",\"dx\":10}]", NULL);
+  g_assert_false(doc_apply(d, json_node_get_array(bad_geo), "test", &err));
+  g_assert_nonnull(err);
+  g_assert_nonnull(strstr(err->message, "unlink"));
+  g_clear_error(&err);
+  json_node_free(bad_geo);
+  apply(d, "[{\"op\":\"update\",\"id\":\"hdr2-title\",\"changes\":{\"label\":\"Doux Paradis · Baru\"}}]");
+  g_assert_cmpstr(doc_find(d, "hdr2-title")->label, ==, "Doux Paradis · Baru");
+
+  /* Invalid links rejected atomically: self-link & chained template. */
+  JsonNode *self_link = json_parse(
+      "[{\"op\":\"layout\",\"action\":\"link\",\"id\":\"hdr1-root\",\"template_id\":\"hdr1-root\"}]",
+      NULL);
+  g_assert_false(doc_apply(d, json_node_get_array(self_link), "test", &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  json_node_free(self_link);
+
+  /* Save As + reload preserves format-6 shared link. */
+  char *dir = g_dir_make_tmp("ss-cp6-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "headers.ldv.json", NULL);
+  char *path2 = g_build_filename(dir, "headers-2.ldv.json", NULL);
+  g_assert_true(doc_save_as(d, path, NULL));
+  /* Move d's lock to path2 so path can be loaded cleanly by another Doc. */
+  g_assert_true(doc_save_as(d, path2, NULL));
+  Doc *reloaded = doc_new("Reload");
+  GError *load_err = NULL;
+  g_assert_true(doc_load(reloaded, path, &load_err));
+  g_assert_no_error(load_err);
+  g_assert_cmpint(reloaded->format, ==, 6);
+  g_assert_nonnull(doc_find(reloaded, "hdr2-root")->layout);
+  g_assert_cmpstr(doc_find(reloaded, "hdr2-root")->layout->template_id, ==,
+                  "hdr1-root");
+  doc_free(reloaded);
+
+  /* Deleting template detaches instances while preserving their geometry. */
+  double kept_w = doc_find(d, "hdr2-root")->w;
+  apply(d, "[{\"op\":\"delete\",\"id\":\"hdr1-root\"}]");
+  g_assert_null(doc_find(d, "hdr2-root")->layout);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr2-root")->w, kept_w, 1e-6);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_nonnull(doc_find(d, "hdr2-root")->layout);
+
+  /* Ten-screen bounded scale test: 1 template + 9 linked instances. */
+  GString *ten = g_string_new("[");
+  for (int i = 3; i <= 10; i++) {
+    double ox = (i - 1) * 700.0;
+    if (i > 3)
+      g_string_append_c(ten, ',');
+    g_string_append_printf(
+        ten,
+        "{\"op\":\"create\",\"shape\":{\"id\":\"scr-%d\",\"type\":\"frame\","
+        "\"label\":\"Screen %d\",\"x\":%.0f,\"y\":0,\"w\":600,\"h\":400,"
+        "\"fill\":\"#faf7f2\",\"fill_opacity\":1}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr%d-root\",\"type\":\"rectangle\","
+        "\"parent\":\"hdr%d\",\"screen\":\"scr-%d\",\"x\":%.0f,\"y\":20,\"w\":400,\"h\":56,"
+        "\"fill\":\"#ffffff\",\"fill_opacity\":1}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr%d-title\",\"type\":\"text\","
+        "\"parent\":\"hdr%d\",\"screen\":\"scr-%d\",\"role\":\"brand\","
+        "\"x\":%.0f,\"y\":34,\"w\":120,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\","
+        "\"label\":\"Screen %d\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr%d-list\",\"type\":\"rounded\","
+        "\"parent\":\"hdr%d\",\"screen\":\"scr-%d\",\"role\":\"nav-list\","
+        "\"x\":%.0f,\"y\":30,\"w\":100,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,"
+        "\"label\":\"Daftar\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hdr%d-new\",\"type\":\"rounded\","
+        "\"parent\":\"hdr%d\",\"screen\":\"scr-%d\",\"role\":\"nav-new\","
+        "\"x\":%.0f,\"y\":30,\"w\":100,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,"
+        "\"label\":\"+ Baru\"}},"
+        "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\","
+        "\"id\":\"hdr%d-root\",\"template_id\":\"hdr1-root\"}",
+        i, i, ox, i, i, i, ox + 20, i, i, i, ox + 36, i, i, i, i, ox + 200,
+        i, i, i, ox + 310, i);
+  }
+  g_string_append_c(ten, ']');
+  apply(d, ten->str);
+  g_string_free(ten, TRUE);
+  apply(d, "[{\"op\":\"resize\",\"id\":\"hdr1-root\",\"changes\":{\"w\":592}}]");
+  for (int i = 2; i <= 10; i++) {
+    char *rid = g_strdup_printf("hdr%d-root", i);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, rid)->w, 592, 1e-6);
+    g_free(rid);
+  }
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "hdr10-root")->w, 580, 1e-6);
+
+  doc_free(d);
+  const char *paths[] = {path, path2};
+  const char *suf[] = {"", ".bak", ".lock"};
+  for (int k = 0; k < 2; k++) {
+    for (int i = 0; i < 3; i++) {
+      char *p = g_strconcat(paths[k], suf[i], NULL);
+      g_unlink(p);
+      g_free(p);
+    }
+  }
+  g_rmdir(dir);
+  g_free(path);
+  g_free(path2);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -3052,6 +3226,8 @@ int main(int argc, char **argv) {
                   layout_card_stack_persistence_format6);
   g_test_add_func("/render/detailed-text-metrics-and-staged-preview",
                   render_detailed_text_metrics_and_staged_preview);
+  g_test_add_func("/layout/shared-header-and-ten-screen-scale",
+                  layout_shared_header_and_ten_screen_scale);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

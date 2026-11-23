@@ -475,6 +475,7 @@ JsonNode *agent_catalog(void) {
     }
     if (!strcmp(t->name, "inspect_canvas")) {
       property(s, "scope", scope_schema(), FALSE);
+      property(s, "role", string_schema(64), FALSE);
       default_number(s, "offset", numeric("integer", 0, LD_MAX_OBJECTS), 0);
       default_number(s, "limit", numeric("integer", 1, 200), 50);
       property(s, "include_text_metrics", schema("boolean"), FALSE);
@@ -1416,6 +1417,17 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
   guint offset = jnum(args, "offset", 0), limit = jnum(args, "limit", 50),
         position = 0, returned = 0, bytes = 0;
   gboolean detailed_text = jbool(args, "include_text_metrics", FALSE);
+  const char *role_filter = jstr(args, "role", "");
+  if (*role_filter)
+    json_object_set_string_member(o, "role", role_filter);
+  /* Map group parent -> shared_instance root for inherited geometry reporting. */
+  GHashTable *shared_roots = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < app->doc->shapes->len; i++) {
+    Shape *sh = g_ptr_array_index(app->doc->shapes, i);
+    if (sh->layout && sh->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE &&
+        *sh->parent)
+      g_hash_table_insert(shared_roots, sh->parent, sh);
+  }
   int next = -1;
   JsonArray *objects = json_array_new(), *warnings = json_array_new(),
             *groups = json_array_new();
@@ -1424,6 +1436,8 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
   for (guint i = 0; i < app->doc->shapes->len; i++) {
     Shape *s = g_ptr_array_index(app->doc->shapes, i);
     if (!in_scope(app, s, scope, &opts))
+      continue;
+    if (*role_filter && strcmp(s->role, role_filter) != 0)
       continue;
     guint current = position++;
     if (current < offset || next >= 0)
@@ -1434,6 +1448,19 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
     }
     JsonNode *item = shape_json(s);
     JsonObject *so = json_node_get_object(item);
+    Shape *sroot = *s->parent ? g_hash_table_lookup(shared_roots, s->parent)
+                              : NULL;
+    if (sroot && sroot->layout) {
+      JsonObject *inh = json_object_new();
+      json_object_set_string_member(inh, "template_id",
+                                    sroot->layout->template_id);
+      json_object_set_string_member(inh, "instance_root_id", sroot->id);
+      json_object_set_boolean_member(inh, "is_root", s == sroot);
+      json_object_set_string_member(inh, "geometry",
+                                    s == sroot ? "size_only"
+                                               : "relative_position_and_size");
+      json_object_set_object_member(so, "inherited_geometry", inh);
+    }
     JsonNode *facts = shape_render_facts_ex(app->doc, s, detailed_text);
     gboolean overflow = jbool(json_node_get_object(facts), "overflow", FALSE);
     json_object_set_member(so, "render", facts);
@@ -1451,6 +1478,7 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
     if (bytes + length > 1024 * 1024) {
       json_node_free(item);
       if (!returned) {
+        g_hash_table_unref(shared_roots);
         g_hash_table_unref(group_map);
         json_array_unref(objects);
         json_array_unref(warnings);
@@ -1508,6 +1536,7 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
   g_hash_table_iter_init(&it, group_map);
   while (g_hash_table_iter_next(&it, &key, &value))
     json_array_add_object_element(groups, json_object_ref(value));
+  g_hash_table_unref(shared_roots);
   g_hash_table_unref(group_map);
   json_object_set_array_member(o, "objects", objects);
   json_object_set_array_member(o, "warnings", warnings);

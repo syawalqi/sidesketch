@@ -775,5 +775,86 @@ class CanvasTests(unittest.TestCase):
                     'committed_input':{k:amap['sp-input'][k] for k in ('x','y','w','h','bounds')},
                     'fallback_text_render':bmap['sp-i18n']['render'],
                 },indent=2))
+    def test_16_cp6_roles_and_shared_header(self):
+        ev_dir=os.environ.get('SIDESKETCH_CP6_EVIDENCE_DIR')
+        # 1. Roles (S1119): Paket B frame with two drink labels ("Air Mineral", "Teh Botol")
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'paket-b','type':'frame','label':'Paket B','x':12000,'y':100,'w':390,'h':320,'fill':'#faf7f2','fill_opacity':1,'stroke':'#d9c7b2','width':1}},
+            {'op':'create','shape':{'id':'pb-heading','type':'text','screen':'paket-b','role':'section-title','x':12024,'y':124,'w':200,'h':28,'fill':'none','stroke':'#2b2118','label':'Minuman Paket B'}},
+            {'op':'create','shape':{'id':'pb-d1','type':'text','screen':'paket-b','role':'drink-label','x':12024,'y':170,'w':140,'h':28,'fill':'none','stroke':'#2b2118','align':'left','label':'Air Mineral'}},
+            {'op':'create','shape':{'id':'pb-d2','type':'text','screen':'paket-b','role':'drink-label','x':12190,'y':170,'w':140,'h':28,'fill':'none','stroke':'#2b2118','align':'left','label':'Teh Botol'}},
+            {'op':'create','shape':{'id':'pb-next','type':'rounded','screen':'paket-b','x':12024,'y':230,'w':160,'h':40,'fill':'#c86d3b','fill_opacity':1,'label':'Lanjut','interaction':{'action':'back'}}},
+        ],include_image=False)
+        found=self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'paket-b'},role='drink-label',include_image=False)
+        self.assertEqual([o['id'] for o in found['objects']],['pb-d1','pb-d2'])
+        self.assertEqual(found['scope_object_count'],2)
+        # Single undoable edit centers both drink labels and renames one while preserving roles & surrounding interaction
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'update','id':'pb-d1','changes':{'align':'center','label':'Air Mineral 600ml'}},
+            {'op':'update','id':'pb-d2','changes':{'align':'center'}},
+        ],include_image=False)
+        after_role={o['id']:o for o in self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'paket-b'},include_image=False)['objects']}
+        self.assertEqual(after_role['pb-d1']['role'],'drink-label')
+        self.assertEqual(after_role['pb-d1']['align'],'center')
+        self.assertEqual(after_role['pb-d1']['label'],'Air Mineral 600ml')
+        self.assertEqual(after_role['pb-d2']['role'],'drink-label')
+        self.assertEqual(after_role['pb-d2']['align'],'center')
+        self.assertEqual(after_role['pb-next']['interaction']['action'],'back')
+        self.client.data('undo',canvas=self.ref(),include_image=False)
+        undone_role={o['id']:o for o in self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'paket-b'},role='drink-label',include_image=False)['objects']}
+        self.assertEqual(undone_role['pb-d1'].get('align','left'),'left')
+        self.assertEqual(undone_role['pb-d2'].get('align','left'),'left')
+
+        # 2. Shared header geometry across 2 screens with distinct active buttons and Play routes (S1120-S1121)
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'sh-s1','type':'frame','label':'Daftar Pesanan','x':13000,'y':100,'w':600,'h':300,'fill':'#faf7f2','fill_opacity':1,'stroke':'#d9c7b2','width':1}},
+            {'op':'create','shape':{'id':'sh-s2','type':'frame','label':'Pesanan Baru','x':13660,'y':100,'w':600,'h':300,'fill':'#faf7f2','fill_opacity':1,'stroke':'#d9c7b2','width':1}},
+            {'op':'create','shape':{'id':'sh-h1','type':'rectangle','parent':'sh-g1','screen':'sh-s1','x':13020,'y':120,'w':560,'h':56,'fill':'#ffffff','fill_opacity':1,'stroke':'#e5ddd3','width':1}},
+            {'op':'create','shape':{'id':'sh-h1-brand','type':'text','parent':'sh-g1','screen':'sh-s1','role':'brand','x':13036,'y':134,'w':160,'h':28,'fill':'none','stroke':'#2b2118','text_color':'#2b2118','bold':True,'label':'Doux Paradis'}},
+            {'op':'create','shape':{'id':'sh-h1-list','type':'rounded','parent':'sh-g1','screen':'sh-s1','role':'nav-list','x':13280,'y':130,'w':128,'h':36,'fill':'#c86d3b','fill_opacity':1,'stroke':'#c86d3b','text_color':'#ffffff','label':'Daftar Pesanan'}},
+            {'op':'create','shape':{'id':'sh-h1-new','type':'rounded','parent':'sh-g1','screen':'sh-s1','role':'nav-new','x':13416,'y':130,'w':140,'h':36,'fill':'#f5efe6','fill_opacity':1,'stroke':'#d9c7b2','text_color':'#2b2118','label':'+ Pesanan Baru','interaction':{'action':'navigate','target':'sh-s2'}}},
+            {'op':'create','shape':{'id':'sh-h2','type':'rectangle','parent':'sh-g2','screen':'sh-s2','x':13680,'y':120,'w':500,'h':56,'fill':'#ffffff','fill_opacity':1,'stroke':'#e5ddd3','width':1}},
+            {'op':'create','shape':{'id':'sh-h2-brand','type':'text','parent':'sh-g2','screen':'sh-s2','role':'brand','x':13696,'y':134,'w':140,'h':28,'fill':'none','stroke':'#2b2118','text_color':'#2b2118','bold':True,'label':'Doux Paradis'}},
+            {'op':'create','shape':{'id':'sh-h2-list','type':'rounded','parent':'sh-g2','screen':'sh-s2','role':'nav-list','x':13900,'y':130,'w':100,'h':36,'fill':'#f5efe6','fill_opacity':1,'stroke':'#d9c7b2','text_color':'#2b2118','label':'Daftar Pesanan','interaction':{'action':'navigate','target':'sh-s1'}}},
+            {'op':'create','shape':{'id':'sh-h2-new','type':'rounded','parent':'sh-g2','screen':'sh-s2','role':'nav-new','x':14010,'y':130,'w':100,'h':36,'fill':'#c86d3b','fill_opacity':1,'stroke':'#c86d3b','text_color':'#ffffff','label':'+ Pesanan Baru'}},
+            {'op':'layout','action':'link','kind':'shared_instance','id':'sh-h2','template_id':'sh-h1'},
+        ],include_image=False)
+        before_hdr=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'region','x':13000,'y':100,'w':1260,'h':300},include_image=bool(ev_dir))
+        bhmap={o['id']:o for o in before_hdr['result']['structuredContent']['objects']}
+        self.assertEqual(bhmap['sh-h2']['inherited_geometry']['template_id'],'sh-h1')
+        self.assertEqual(bhmap['sh-h2-new']['inherited_geometry']['template_id'],'sh-h1')
+        # Shared width & 24px gap edit on template updates both screens atomically
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'resize','id':'sh-h1','changes':{'w':576}},
+            {'op':'update','id':'sh-h1-list','changes':{'x':13268,'w':132}},
+            {'op':'update','id':'sh-h1-new','changes':{'x':13424,'w':144}},
+        ],include_image=False)
+        after_hdr=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'region','x':13000,'y':100,'w':1260,'h':300},include_image=bool(ev_dir))
+        ahmap={o['id']:o for o in after_hdr['result']['structuredContent']['objects']}
+        self.assertAlmostEqual(ahmap['sh-h2']['w'],576,places=4)
+        self.assertAlmostEqual(ahmap['sh-h2-new']['x']-(ahmap['sh-h2-list']['x']+ahmap['sh-h2-list']['w']),24,places=4)
+        self.assertEqual(ahmap['sh-h1-list']['fill'],'#c86d3b')
+        self.assertEqual(ahmap['sh-h2-new']['fill'],'#c86d3b')
+        # Native Play routes work across both screens after shared geometry edit
+        p1=self.client.data('start_preview',canvas=self.ref(),frame_id='sh-s1',include_image=False)
+        self.assertEqual(p1['active_screen'],'sh-s1')
+        p2=self.client.data('activate_preview_control',canvas=self.ref(),control_id='sh-h1-new',preview_revision=p1['preview_revision'],include_image=False)
+        self.assertEqual(p2['active_screen'],'sh-s2')
+        p3=self.client.data('activate_preview_control',canvas=self.ref(),control_id='sh-h2-list',preview_revision=p2['preview_revision'],include_image=False)
+        self.assertEqual(p3['active_screen'],'sh-s1')
+        p4=self.client.data('exit_preview',canvas=self.ref(),preview_revision=p3['preview_revision'],include_image=False)
+        self.assertEqual(p4['mode'],'editor')
+        # Save format-6 fixture & screenshots for CP6 evidence
+        self.client.data('save_canvas',canvas=self.ref())
+        if ev_dir:
+            os.makedirs(ev_dir,exist_ok=True)
+            for name,rep in (('headers-before.png',before_hdr),('headers-after.png',after_hdr)):
+                im=next(c for c in rep['result']['content'] if c['type']=='image')
+                with open(os.path.join(ev_dir,name),'wb') as f:
+                    f.write(base64.b64decode(im['data']))
+            with open(self.app.state()['path'],'r',encoding='utf-8') as f:
+                saved=f.read()
+            with open(os.path.join(ev_dir,'shared-headers.ldv.json'),'w',encoding='utf-8') as f:
+                f.write(saved)
 
 if __name__=='__main__':unittest.main(verbosity=2)
