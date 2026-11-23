@@ -4104,6 +4104,28 @@ static void cp6_shared_header_native_ui(App *a) {
   g_assert_null(doc_find(a->doc, "ui-sh-r2")->layout);
   g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "ui-sh-r2")->w, 460, 1e-6);
 
+  /* R3: groups containing unsupported pen/arrow shapes must not offer attach or link. */
+  JsonNode *unsup = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"ui-pen-troot\",\"type\":\"rectangle\","
+      "\"parent\":\"ui-pen-tg\",\"x\":6600,\"y\":100,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-pen-tmark\",\"type\":\"pen\","
+      "\"parent\":\"ui-pen-tg\",\"role\":\"mark\",\"x\":6610,\"y\":110,\"w\":60,\"h\":20,"
+      "\"points\":[[6610,110],[6670,130]]}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-pen-iroot\",\"type\":\"rectangle\","
+      "\"parent\":\"ui-pen-ig\",\"x\":6900,\"y\":100,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-pen-imark\",\"type\":\"pen\","
+      "\"parent\":\"ui-pen-ig\",\"role\":\"mark\",\"x\":6910,\"y\":110,\"w\":20,\"h\":20,"
+      "\"points\":[[6910,110],[6930,130]]}}]",
+      NULL);
+  g_assert_nonnull(unsup);
+  commit(a, json_array_ref(json_node_get_array(unsup)));
+  json_node_free(unsup);
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-pen-iroot");
+  app_refresh(a);
+  pump_gtk();
+  g_assert_false(gtk_widget_get_visible(link_btn));
+
   ui_shell_set_properties(a, FALSE, TRUE);
   pump_gtk();
   g_print("CP6 native shared header link/unlink and clipboard flattening passed.\n");

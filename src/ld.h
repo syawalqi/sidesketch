@@ -243,6 +243,7 @@ double jnum(JsonObject *o, const char *key, double fallback);
 gboolean jbool(JsonObject *o, const char *key, gboolean fallback);
 Shape *shape_new(const char *type, double x, double y, double w, double h);
 gboolean shape_is_frame(const Shape *s);
+gboolean shape_layout_geometry_supported(const Shape *s);
 Shape *shape_screen(Doc *d, const Shape *s);
 gboolean frames_validate(Doc *d, GError **error);
 void frames_order(Doc *d);

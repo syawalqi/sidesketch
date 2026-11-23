@@ -474,7 +474,8 @@ static gboolean detect_card_candidate(Doc *doc, GPtrArray *ids,
   double best_area = -1;
   for (guint i = 0; i < cand->len; i++) {
     Shape *s = cand->pdata[i];
-    if (shape_is_frame(s) || s->layout || strcmp(s->screen, scr) != 0) {
+    if (shape_is_frame(s) || !shape_layout_geometry_supported(s) || s->layout ||
+        strcmp(s->screen, scr) != 0) {
       g_ptr_array_unref(cand);
       return FALSE;
     }
@@ -1070,7 +1071,7 @@ static gboolean group_header_signature(Doc *doc, const char *parent,
     Shape *s = doc->shapes->pdata[i];
     if (strcmp(s->parent, parent) != 0)
       continue;
-    if (shape_is_frame(s) || s->layout) {
+    if (shape_is_frame(s) || !shape_layout_geometry_supported(s) || s->layout) {
       g_hash_table_unref(roles);
       return FALSE;
     }
@@ -2201,6 +2202,11 @@ static void refresh_layout_section(UiInspector *insp) {
   }
   set_field_state(insp, PROP_LAYOUT_PADDING, "", FALSE, 0, FALSE, FALSE, FALSE);
   set_field_state(insp, PROP_LAYOUT_GAP, "", FALSE, 0, FALSE, FALSE, FALSE);
+  gtk_widget_set_visible(insp->layout_grid, FALSE);
+  gtk_widget_set_visible(insp->layout_attach_btn, FALSE);
+  gtk_widget_set_visible(insp->layout_detach_btn, FALSE);
+  gtk_widget_set_visible(insp->layout_link_btn, FALSE);
+  gtk_widget_set_visible(insp->layout_unlink_btn, FALSE);
   gtk_widget_set_visible(insp->layout_box, FALSE);
 }
 

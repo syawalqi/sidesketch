@@ -3321,6 +3321,171 @@ static void layout_html_replacement_invariants(void) {
   g_free(dir);
 }
 
+static int count_non_white_ink(Doc *d, Shape *s, int surf_w, int surf_h,
+                               int rx, int ry, int rw, int rh) {
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surf_w, surf_h);
+  cairo_t *cr = cairo_create(surface);
+  cairo_set_source_rgb(cr, 1, 1, 1);
+  cairo_paint(cr);
+  draw_shape(cr, d, s);
+  cairo_destroy(cr);
+  cairo_surface_flush(surface);
+  unsigned char *px = cairo_image_surface_get_data(surface);
+  int stride = cairo_image_surface_get_stride(surface);
+  int count = 0;
+  for (int y = MAX(0, ry); y < MIN(surf_h, ry + rh); y++)
+    for (int x = MAX(0, rx); x < MIN(surf_w, rx + rw); x++) {
+      guint32 pixel;
+      memcpy(&pixel, px + y * stride + x * 4, 4);
+      if ((pixel & 0xffffff) != 0xffffff)
+        count++;
+    }
+  cairo_surface_destroy(surface);
+  return count;
+}
+
+static void layout_geometry_type_boundaries_and_ink(void) {
+  Doc *d = doc_new("R3 Geometry Boundaries");
+  GError *err = NULL;
+
+  /* 1. Reject pen, unattached line, unattached arrow, and attached arrow in
+   * card_stack attach and shared_instance link. */
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"anchor-a\",\"type\":\"rectangle\",\"x\":10,\"y\":400,\"w\":40,\"h\":40}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"anchor-b\",\"type\":\"rectangle\",\"x\":200,\"y\":400,\"w\":40,\"h\":40}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-root\",\"type\":\"rounded\",\"parent\":\"cg\",\"x\":20,\"y\":20,\"w\":200,\"h\":240}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-title\",\"type\":\"text\",\"parent\":\"cg\",\"x\":32,\"y\":120,\"w\":176,\"h\":24,\"fit\":\"wrap\",\"label\":\"Title\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-price\",\"type\":\"text\",\"parent\":\"cg\",\"x\":32,\"y\":150,\"w\":176,\"h\":24,\"label\":\"$5\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-qty\",\"type\":\"rounded\",\"parent\":\"cg\",\"x\":32,\"y\":180,\"w\":176,\"h\":32}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-pen\",\"type\":\"pen\",\"parent\":\"cg\",\"x\":32,\"y\":32,\"w\":60,\"h\":40,\"points\":[[32,32],[92,72]]}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-line\",\"type\":\"line\",\"parent\":\"cg\",\"x\":32,\"y\":32,\"w\":60,\"h\":40}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-arr\",\"type\":\"arrow\",\"parent\":\"cg\",\"x\":32,\"y\":32,\"w\":60,\"h\":40}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"cs-att\",\"type\":\"arrow\",\"parent\":\"cg\",\"from\":\"anchor-a\",\"to\":\"anchor-b\"}}]");
+  const char *bad_card_photos[] = {"cs-pen", "cs-line", "cs-arr", "cs-att"};
+  for (guint i = 0; i < G_N_ELEMENTS(bad_card_photos); i++) {
+    char *cmd = g_strdup_printf(
+        "[{\"op\":\"layout\",\"action\":\"attach\",\"kind\":\"card_stack\","
+        "\"id\":\"cs-root\",\"padding\":12,\"gap\":8,\"members\":{"
+        "\"photo\":\"%s\",\"title\":\"cs-title\",\"price\":\"cs-price\",\"quantity\":\"cs-qty\"}}]",
+        bad_card_photos[i]);
+    JsonNode *cn = json_parse(cmd, NULL);
+    g_free(cmd);
+    g_assert_false(doc_apply(d, json_node_get_array(cn), "test", &err));
+    g_assert_nonnull(err);
+    g_assert_nonnull(strstr(err->message, "Unsupported shape type"));
+    g_clear_error(&err);
+    json_node_free(cn);
+  }
+
+  /* Reject pen, line, unattached arrow, attached arrow in shared_instance link. */
+  const char *bad_shared_cmds[] = {
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"st-p\",\"type\":\"rectangle\",\"parent\":\"sp1\",\"x\":0,\"y\":0,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"st-pm\",\"type\":\"pen\",\"parent\":\"sp1\",\"role\":\"m\",\"x\":10,\"y\":10,\"w\":100,\"h\":20,\"points\":[[10,10],[110,30]]}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"si-p\",\"type\":\"rectangle\",\"parent\":\"sp2\",\"x\":300,\"y\":0,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"si-pm\",\"type\":\"pen\",\"parent\":\"sp2\",\"role\":\"m\",\"x\":310,\"y\":10,\"w\":20,\"h\":20,\"points\":[[310,10],[330,30]]}},"
+      "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\",\"id\":\"si-p\",\"template_id\":\"st-p\"}]",
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"st-l\",\"type\":\"rectangle\",\"parent\":\"sl1\",\"x\":0,\"y\":0,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"st-lm\",\"type\":\"line\",\"parent\":\"sl1\",\"role\":\"m\",\"x\":10,\"y\":10,\"w\":80,\"h\":10}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"si-l\",\"type\":\"rectangle\",\"parent\":\"sl2\",\"x\":300,\"y\":0,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"si-lm\",\"type\":\"line\",\"parent\":\"sl2\",\"role\":\"m\",\"x\":310,\"y\":10,\"w\":20,\"h\":10}},"
+      "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\",\"id\":\"si-l\",\"template_id\":\"st-l\"}]",
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"st-a\",\"type\":\"rectangle\",\"parent\":\"sa1\",\"x\":0,\"y\":0,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"st-am\",\"type\":\"arrow\",\"parent\":\"sa1\",\"role\":\"m\",\"from\":\"anchor-a\",\"to\":\"anchor-b\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"si-a\",\"type\":\"rectangle\",\"parent\":\"sa2\",\"x\":300,\"y\":0,\"w\":200,\"h\":60}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"si-am\",\"type\":\"arrow\",\"parent\":\"sa2\",\"role\":\"m\",\"from\":\"anchor-a\",\"to\":\"anchor-b\"}},"
+      "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\",\"id\":\"si-a\",\"template_id\":\"st-a\"}]",
+  };
+  for (guint i = 0; i < G_N_ELEMENTS(bad_shared_cmds); i++) {
+    JsonNode *cn = json_parse(bad_shared_cmds[i], NULL);
+    g_assert_false(doc_apply(d, json_node_get_array(cn), "test", &err));
+    g_assert_nonnull(err);
+    g_assert_nonnull(strstr(err->message, "Unsupported shape type"));
+    g_clear_error(&err);
+    json_node_free(cn);
+  }
+
+  /* 2. Reject pen/arrow in doc_load() as well (shared final-state validator). */
+  char *dir = g_dir_make_tmp("ss-r3-load-XXXXXX", NULL);
+  char *bad_path = g_build_filename(dir, "bad-pen-shared.ldv.json", NULL);
+  const char *bad_json =
+      "{\"version\":6,\"id\":\"b6\",\"name\":\"Bad\",\"revision\":1,\"objects\":["
+      "{\"id\":\"t\",\"type\":\"rectangle\",\"parent\":\"tg\",\"x\":0,\"y\":0,\"w\":200,\"h\":60},"
+      "{\"id\":\"tm\",\"type\":\"pen\",\"parent\":\"tg\",\"role\":\"m\",\"x\":10,\"y\":10,\"w\":100,\"h\":20,\"points\":[[10,10],[110,30]]},"
+      "{\"id\":\"i\",\"type\":\"rectangle\",\"parent\":\"ig\",\"x\":300,\"y\":0,\"w\":200,\"h\":60,"
+      "\"layout\":{\"kind\":\"shared_instance\",\"template_id\":\"t\"}},"
+      "{\"id\":\"im\",\"type\":\"pen\",\"parent\":\"ig\",\"role\":\"m\",\"x\":310,\"y\":10,\"w\":100,\"h\":20,\"points\":[[310,10],[410,30]]}"
+      "]}";
+  g_assert_true(g_file_set_contents(bad_path, bad_json, -1, NULL));
+  Doc *bad_loaded = doc_new("BadLoad");
+  g_assert_false(doc_load(bad_loaded, bad_path, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  doc_free(bad_loaded);
+  g_unlink(bad_path);
+  g_rmdir(dir);
+  g_free(bad_path);
+  g_free(dir);
+  doc_free(d);
+
+  /* 3. Verify supported shapes (rounded, ellipse, text, vector SVG icon) in
+   * shared_instance: assert serialized dims, shape_bounds, rendered Cairo ink,
+   * and shape_hit all match inherited geometry and leave stale location empty! */
+  Doc *okd = doc_new("R3 Supported Ink");
+  const char *vec_json =
+      "{\"view_box\":[0,0,24,24],\"paths\":[{\"fill\":\"#c86d3b\",\"stroke\":\"none\","
+      "\"stroke_width\":0,\"commands\":[[\"M\",2,2],[\"L\",22,2],[\"L\",22,22],[\"L\",2,22],[\"Z\"]]}]}";
+  char *setup = g_strdup_printf(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"t-root\",\"type\":\"rounded\",\"parent\":\"tg\",\"x\":20,\"y\":20,\"w\":240,\"h\":80,\"fill\":\"#ffffff\",\"fill_opacity\":1,\"stroke\":\"#2b2118\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"t-dot\",\"type\":\"ellipse\",\"parent\":\"tg\",\"role\":\"dot\",\"x\":140,\"y\":36,\"w\":48,\"h\":48,\"fill\":\"#2b6cb0\",\"fill_opacity\":1,\"stroke\":\"#2b6cb0\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"t-ico\",\"type\":\"vector\",\"parent\":\"tg\",\"role\":\"icon\",\"x\":200,\"y\":40,\"w\":40,\"h\":40,\"vector\":%s}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"t-lbl\",\"type\":\"text\",\"parent\":\"tg\",\"role\":\"lbl\",\"x\":36,\"y\":44,\"w\":90,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\",\"text_color\":\"#2b2118\",\"label\":\"Menu\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"i-root\",\"type\":\"rounded\",\"parent\":\"ig\",\"x\":20,\"y\":160,\"w\":120,\"h\":50,\"fill\":\"#ffffff\",\"fill_opacity\":1,\"stroke\":\"#2b2118\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"i-dot\",\"type\":\"ellipse\",\"parent\":\"ig\",\"role\":\"dot\",\"x\":30,\"y\":170,\"w\":20,\"h\":20,\"fill\":\"#2b6cb0\",\"fill_opacity\":1,\"stroke\":\"#2b6cb0\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"i-ico\",\"type\":\"vector\",\"parent\":\"ig\",\"role\":\"icon\",\"x\":60,\"y\":170,\"w\":16,\"h\":16,\"vector\":%s}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"i-lbl\",\"type\":\"text\",\"parent\":\"ig\",\"role\":\"lbl\",\"x\":80,\"y\":170,\"w\":40,\"h\":20,\"fill\":\"none\",\"stroke\":\"#2b2118\",\"text_color\":\"#2b2118\",\"label\":\"Order\"}},"
+      "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\",\"id\":\"i-root\",\"template_id\":\"t-root\"}]",
+      vec_json, vec_json);
+  apply(okd, setup);
+  g_free(setup);
+
+  /* Expected inherited positions on instance (root at 20,160):
+   * i-dot: x=20+(140-20)=140, y=160+(36-20)=176, w=48, h=48
+   * i-ico: x=20+(200-20)=200, y=160+(40-20)=180, w=40, h=40 */
+  Shape *idot = doc_find(okd, "i-dot");
+  Shape *iico = doc_find(okd, "i-ico");
+  g_assert_cmpfloat_with_epsilon(idot->x, 140, 1e-6);
+  g_assert_cmpfloat_with_epsilon(idot->y, 176, 1e-6);
+  g_assert_cmpfloat_with_epsilon(idot->w, 48, 1e-6);
+  g_assert_cmpfloat_with_epsilon(idot->h, 48, 1e-6);
+  g_assert_cmpfloat_with_epsilon(iico->x, 200, 1e-6);
+  g_assert_cmpfloat_with_epsilon(iico->y, 180, 1e-6);
+  g_assert_cmpfloat_with_epsilon(iico->w, 40, 1e-6);
+  g_assert_cmpfloat_with_epsilon(iico->h, 40, 1e-6);
+
+  double bx, by, bw, bh;
+  shape_bounds(okd, idot, &bx, &by, &bw, &bh);
+  g_assert_cmpfloat_with_epsilon(bx, 140, 1e-6);
+  g_assert_cmpfloat_with_epsilon(bw, 48, 1e-6);
+  shape_bounds(okd, iico, &bx, &by, &bw, &bh);
+  g_assert_cmpfloat_with_epsilon(bx, 200, 5.0);
+  g_assert_cmpfloat_with_epsilon(bw, 40, 8.0);
+
+  /* Hit behavior matches inherited bounds and misses stale pre-link bounds. */
+  g_assert_true(shape_hit(okd, idot, 164, 200, 2));
+  g_assert_false(shape_hit(okd, idot, 40, 180, 2));
+  g_assert_true(shape_hit(okd, iico, 220, 200, 2));
+  g_assert_false(shape_hit(okd, iico, 68, 178, 2));
+
+  /* Actual Cairo pixel ink is rendered inside inherited bounds and absent at stale bounds. */
+  g_assert_cmpint(count_non_white_ink(okd, idot, 300, 260, 140, 176, 48, 48), >, 500);
+  g_assert_cmpint(count_non_white_ink(okd, idot, 300, 260, 25, 165, 30, 30), ==, 0);
+  g_assert_cmpint(count_non_white_ink(okd, iico, 300, 260, 200, 180, 40, 40), >, 500);
+  g_assert_cmpint(count_non_white_ink(okd, iico, 300, 260, 55, 165, 25, 25), ==, 0);
+
+  doc_free(okd);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -3396,6 +3561,8 @@ int main(int argc, char **argv) {
                   layout_shared_header_and_ten_screen_scale);
   g_test_add_func("/layout/html-replacement-invariants",
                   layout_html_replacement_invariants);
+  g_test_add_func("/layout/geometry-type-boundaries-and-ink",
+                  layout_geometry_type_boundaries_and_ink);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

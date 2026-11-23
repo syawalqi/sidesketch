@@ -1154,6 +1154,14 @@ static void load_element(JsonParser *p, JsonArray *array, gint index,
 GQuark ld_doc_error_quark(void) {
   return g_quark_from_static_string("sidesketch-doc-error");
 }
+gboolean shape_layout_geometry_supported(const Shape *s) {
+  if (!s || !s->type)
+    return FALSE;
+  return !strcmp(s->type, "rectangle") || !strcmp(s->type, "rounded") ||
+         !strcmp(s->type, "ellipse") || !strcmp(s->type, "triangle") ||
+         !strcmp(s->type, "diamond") || !strcmp(s->type, "hexagon") ||
+         !strcmp(s->type, "text") || !strcmp(s->type, "vector");
+}
 static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
   gboolean any = FALSE;
   for (guint i = 0; i < a->len; i++) {
@@ -1202,12 +1210,13 @@ static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
       if (k == 4 && !*mids[k])
         continue;
       Shape *m = g_hash_table_lookup(ids_map, mids[k]);
-      if (!m || m == root || shape_is_frame(m) || m->layout ||
+      if (!m || m == root || shape_is_frame(m) ||
+          !shape_layout_geometry_supported(m) || m->layout ||
           g_hash_table_contains(claimed, m->id) ||
           strcmp(m->parent, root->parent) != 0 ||
           strcmp(m->screen, root->screen) != 0) {
-        ok = fail(error, "Invalid card_stack member '%s' on '%s'", mids[k],
-                  root->id);
+        ok = fail(error, "Invalid or unsupported card_stack member '%s' on '%s'",
+                  mids[k], root->id);
         break;
       }
       if (k == 1 &&
@@ -1225,6 +1234,8 @@ static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
       continue;
     Shape *tpl = g_hash_table_lookup(ids_map, inst->layout->template_id);
     if (!tpl || tpl == inst || shape_is_frame(inst) || shape_is_frame(tpl) ||
+        !shape_layout_geometry_supported(inst) ||
+        !shape_layout_geometry_supported(tpl) ||
         !*inst->parent || !*tpl->parent ||
         !strcmp(inst->parent, tpl->parent) || tpl->layout) {
       ok = fail(error, "Invalid shared_instance '%s' template '%s'", inst->id,
@@ -1243,9 +1254,10 @@ static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
     GHashTable *inst_roles = g_hash_table_new(g_str_hash, g_str_equal);
     for (guint j = 0; ok && tg && j < tg->len; j++) {
       Shape *s = tg->pdata[j];
-      if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
-          (s != tpl && s->layout)) {
-        ok = fail(error, "Invalid shared template group member '%s'", s->id);
+      if (shape_is_frame(s) || !shape_layout_geometry_supported(s) ||
+          strcmp(s->screen, tpl->screen) != 0 || (s != tpl && s->layout)) {
+        ok = fail(error, "Invalid or unsupported shared template group member '%s'",
+                  s->id);
         break;
       }
       if (s != tpl) {
@@ -1259,9 +1271,10 @@ static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
     }
     for (guint j = 0; ok && ig && j < ig->len; j++) {
       Shape *s = ig->pdata[j];
-      if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
-          (s != inst && s->layout)) {
-        ok = fail(error, "Invalid shared instance group member '%s'", s->id);
+      if (shape_is_frame(s) || !shape_layout_geometry_supported(s) ||
+          strcmp(s->screen, inst->screen) != 0 || (s != inst && s->layout)) {
+        ok = fail(error, "Invalid or unsupported shared instance group member '%s'",
+                  s->id);
         break;
       }
       if (s != inst) {
@@ -2365,6 +2378,14 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
         break;
       }
       Shape *m = copy->shapes->pdata[idxs[k]];
+      if (!shape_layout_geometry_supported(m)) {
+        ok = fail(error,
+                  "Unsupported shape type '%s' on '%s' in card_stack '%s'; "
+                  "pen, line, arrow, and frame shapes cannot participate in "
+                  "card_stack layouts",
+                  m->type, m->id, root->id);
+        break;
+      }
       if (m == root || shape_is_frame(m) || m->layout ||
           g_hash_table_contains(claimed, m->id)) {
         ok = fail(error,
@@ -2607,8 +2628,14 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
                 inst->id);
       break;
     }
-    if (shape_is_frame(inst) || shape_is_frame(tpl)) {
-      ok = fail(error, "Screen frames cannot be shared header roots or templates");
+    if (shape_is_frame(inst) || shape_is_frame(tpl) ||
+        !shape_layout_geometry_supported(inst) ||
+        !shape_layout_geometry_supported(tpl)) {
+      ok = fail(error,
+                "Unsupported shape type for shared header root '%s' or "
+                "template '%s'; pen, line, arrow, and frame shapes cannot "
+                "participate in shared layouts",
+                inst->id, tpl->id);
       break;
     }
     if (!*inst->parent || !*tpl->parent) {
@@ -2643,6 +2670,14 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
     for (guint j = 0; ok && j < copy->shapes->len; j++) {
       Shape *s = copy->shapes->pdata[j];
       if (!strcmp(s->parent, tpl->parent)) {
+        if (!shape_layout_geometry_supported(s)) {
+          ok = fail(error,
+                    "Unsupported shape type '%s' on '%s' in shared header "
+                    "template '%s'; pen, line, arrow, and frame shapes cannot "
+                    "participate in shared layouts",
+                    s->type, s->id, tpl->id);
+          break;
+        }
         if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
             (s != tpl && s->layout)) {
           ok = fail(error,
@@ -2661,6 +2696,14 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
         }
       }
       if (!strcmp(s->parent, inst->parent)) {
+        if (!shape_layout_geometry_supported(s)) {
+          ok = fail(error,
+                    "Unsupported shape type '%s' on '%s' in shared header "
+                    "instance '%s'; pen, line, arrow, and frame shapes cannot "
+                    "participate in shared layouts",
+                    s->type, s->id, inst->id);
+          break;
+        }
         if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
             (s != inst && s->layout)) {
           ok = fail(error,

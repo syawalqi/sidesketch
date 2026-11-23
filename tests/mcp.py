@@ -898,5 +898,37 @@ class CanvasTests(unittest.TestCase):
                 dst.write(src.read())
             ex=subprocess.run([BIN,'export',copy_f,'--format','svg','--output',out_svg],text=True,capture_output=True,timeout=15)
             self.assertEqual(ex.returncode,0,ex.stderr)
+    def test_18_r3_layout_geometry_boundaries(self):
+        # Reject pen and arrow in shared_instance link and card_stack attach; accept box-driven vector icon
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'r3-pt','type':'rectangle','parent':'r3-pg1','x':16000,'y':100,'w':200,'h':60}},
+            {'op':'create','shape':{'id':'r3-pm1','type':'pen','parent':'r3-pg1','role':'mark','x':16010,'y':110,'w':100,'h':20,'points':[[16010,110],[16110,130]]}},
+            {'op':'create','shape':{'id':'r3-pi','type':'rectangle','parent':'r3-pg2','x':16300,'y':100,'w':200,'h':60}},
+            {'op':'create','shape':{'id':'r3-pm2','type':'pen','parent':'r3-pg2','role':'mark','x':16310,'y':110,'w':20,'h':20,'points':[[16310,110],[16330,130]]}},
+            {'op':'create','shape':{'id':'r3-at','type':'rectangle','parent':'r3-ag1','x':16000,'y':220,'w':200,'h':60}},
+            {'op':'create','shape':{'id':'r3-am1','type':'arrow','parent':'r3-ag1','role':'dir','x':16010,'y':230,'w':80,'h':10}},
+            {'op':'create','shape':{'id':'r3-ai','type':'rectangle','parent':'r3-ag2','x':16300,'y':220,'w':200,'h':60}},
+            {'op':'create','shape':{'id':'r3-am2','type':'arrow','parent':'r3-ag2','role':'dir','x':16310,'y':230,'w':40,'h':10}},
+        ],include_image=False)
+        bad_pen=self.client.call('apply_edits',canvas=self.ref(),commands=[
+            {'op':'layout','action':'link','kind':'shared_instance','id':'r3-pi','template_id':'r3-pt'},
+        ],include_image=False)
+        self.assertTrue(bad_pen['result']['isError'],bad_pen)
+        bad_arr=self.client.call('apply_edits',canvas=self.ref(),commands=[
+            {'op':'layout','action':'link','kind':'shared_instance','id':'r3-ai','template_id':'r3-at'},
+        ],include_image=False)
+        self.assertTrue(bad_arr['result']['isError'],bad_arr)
+        # Supported box-driven shapes (ellipse + vector) link and inherit geometry cleanly
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'r3-vt','type':'rectangle','parent':'r3-vg1','x':16000,'y':340,'w':220,'h':64}},
+            {'op':'create','shape':{'id':'r3-ve1','type':'ellipse','parent':'r3-vg1','role':'dot','x':16140,'y':352,'w':40,'h':40,'fill':'#c86d3b','fill_opacity':1}},
+            {'op':'create','shape':{'id':'r3-vi','type':'rectangle','parent':'r3-vg2','x':16300,'y':340,'w':160,'h':48}},
+            {'op':'create','shape':{'id':'r3-ve2','type':'ellipse','parent':'r3-vg2','role':'dot','x':16310,'y':350,'w':20,'h':20,'fill':'#2b6cb0','fill_opacity':1}},
+            {'op':'layout','action':'link','kind':'shared_instance','id':'r3-vi','template_id':'r3-vt'},
+        ],include_image=False)
+        objs={o['id']:o for o in self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'group','id':'r3-vg2'},include_image=False)['objects']}
+        self.assertAlmostEqual(objs['r3-vi']['w'],220,places=4)
+        self.assertAlmostEqual(objs['r3-ve2']['x'],16440,places=4)
+        self.assertAlmostEqual(objs['r3-ve2']['w'],40,places=4)
 
 if __name__=='__main__':unittest.main(verbosity=2)
