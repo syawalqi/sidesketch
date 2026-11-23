@@ -284,6 +284,9 @@ gboolean doc_apply(Doc *d, JsonArray *commands, const char *actor,
 gboolean doc_undo(Doc *d, gboolean redo, GError **error);
 gboolean doc_validate(Doc *d, JsonArray *commands, const char *actor,
                       GError **error);
+gboolean doc_stage_preview(Doc *d, JsonArray *commands, const char *actor,
+                           Doc **out_staged, GPtrArray **out_changed_ids,
+                           GError **error);
 HtmlPage *html_page_ref(HtmlPage *p);
 void html_page_unref(HtmlPage *p);
 const char *html_page_source(HtmlPage *p);
@@ -337,6 +340,9 @@ PangoLayout *shape_layout(cairo_t *cr, Doc *doc, Shape *s,
 void shape_text_autosize(Shape *s);
 void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w, double *h);
 JsonNode *shape_render_facts(Doc *doc, Shape *s);
+JsonNode *shape_render_facts_ex(Doc *doc, Shape *s, gboolean detailed);
+gboolean shape_text_ink_bounds(Doc *doc, Shape *s, double *x, double *y,
+                               double *w, double *h);
 void render_background(cairo_t *cr, const char *background);
 void render_layout_cache_begin(void);
 void render_layout_cache_end(void);
@@ -395,6 +401,7 @@ gboolean app_apply(App *app, JsonArray *commands, const char *actor,
                    GError **error);
 void app_changed(App *app, const char *actor);
 void app_schedule_cleanup(App *app);
+gboolean ui_inspector_has_pending(App *app);
 void app_refresh(App *app);
 void app_reveal_editor(App *app, gboolean fit_or_explicit);
 gboolean ui_start_is_visible(App *app);
@@ -417,6 +424,10 @@ JsonNode *agent_remote(const char *tool, JsonObject *args, GError **error);
 
 gboolean agent_scope(App *app, JsonObject *args, ExportOptions *options,
                      GError **error);
+gboolean agent_scope_doc(App *app, Doc *doc, JsonObject *args,
+                         ExportOptions *options, GError **error);
+gboolean agent_in_scope_doc(App *app, Doc *doc, Shape *s, JsonObject *scope,
+                            ExportOptions *opts);
 void bridge_client_cancel(GCancellable *cancel);
 
 /* Normal desktop recovery only; strict connector opening never calls this. */

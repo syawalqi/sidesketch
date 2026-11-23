@@ -2914,6 +2914,73 @@ static void layout_card_stack_persistence_format6(void) {
   g_free(dir);
 }
 
+static void render_detailed_text_metrics_and_staged_preview(void) {
+  Doc *d = card_stack_fixture();
+  apply(d,
+        "[{\"op\":\"layout\",\"action\":\"attach\",\"kind\":\"card_stack\","
+        "\"id\":\"card-root\",\"padding\":12,\"gap\":8,\"badge_offset_x\":8,"
+        "\"badge_offset_y\":8,\"members\":{\"photo\":\"card-photo\","
+        "\"title\":\"card-title\",\"price\":\"card-price\","
+        "\"quantity\":\"card-qty\",\"badge\":\"card-badge\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"fb-text\",\"type\":\"text\","
+        "\"screen\":\"menu\",\"x\":24,\"y\":400,\"w\":220,\"h\":40,"
+        "\"fill\":\"none\",\"stroke\":\"#2b2118\",\"text_color\":\"#2b2118\","
+        "\"font\":\"NonExistentFontXYZ\",\"font_size\":14,\"fit\":\"wrap\","
+        "\"label\":\"Café 日本語 18.000\"}}]");
+  Shape *fb = doc_find(d, "fb-text");
+  JsonNode *facts = shape_render_facts_ex(d, fb, TRUE);
+  JsonObject *fo = json_node_get_object(facts);
+  g_assert_cmpint((int)jnum(fo, "line_count", 0), >=, 1);
+  g_assert_cmpstr(jstr(fo, "requested_font", ""), ==, "NonExistentFontXYZ");
+  g_assert_true(json_object_has_member(fo, "text_ink"));
+  JsonObject *ink = json_object_get_object_member(fo, "text_ink");
+  g_assert_nonnull(ink);
+  g_assert_cmpfloat(jnum(ink, "w", 0), >, 10);
+  g_assert_cmpfloat(jnum(ink, "h", 0), >, 5);
+  JsonArray *rf = json_object_get_array_member(fo, "resolved_fonts");
+  g_assert_cmpuint(json_array_get_length(rf), >=, 1);
+  JsonArray *runs = json_object_get_array_member(fo, "font_runs");
+  g_assert_cmpuint(json_array_get_length(runs), >=, 1);
+  double ix = 0, iy = 0, iw = 0, ih = 0;
+  g_assert_true(shape_text_ink_bounds(d, fb, &ix, &iy, &iw, &ih));
+  g_assert_cmpfloat_with_epsilon(ix, jnum(ink, "x", 0), 1e-6);
+  g_assert_cmpfloat_with_epsilon(iy, jnum(ink, "y", 0), 1e-6);
+  json_node_free(facts);
+
+  /* Staged preview computes card reflow without mutating live doc/history. */
+  guint64 rev_before = d->rev;
+  guint undo_before = d->undo.length;
+  double root_h_before = doc_find(d, "card-root")->h;
+  JsonNode *cn = json_parse(
+      "[{\"op\":\"update\",\"id\":\"card-title\",\"changes\":{\"label\":"
+      "\"Croissant Mini Butter Almond Premium\"}}]",
+      NULL);
+  Doc *staged = NULL;
+  GPtrArray *cids = NULL;
+  g_assert_true(doc_stage_preview(d, json_node_get_array(cn), "test", &staged,
+                                  &cids, NULL));
+  g_assert_nonnull(staged);
+  g_assert_nonnull(cids);
+  g_assert_cmpuint(d->rev, ==, rev_before);
+  g_assert_cmpuint(d->undo.length, ==, undo_before);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->h, root_h_before,
+                                 1e-6);
+  double proposed_root_h = doc_find(staged, "card-root")->h;
+  double proposed_price_y = doc_find(staged, "card-price")->y;
+  g_assert_cmpfloat(proposed_root_h, >, root_h_before);
+  g_ptr_array_unref(cids);
+  doc_free(staged);
+
+  /* Commit exact same command and verify committed matches staged exactly. */
+  g_assert_true(doc_apply(d, json_node_get_array(cn), "test", NULL));
+  json_node_free(cn);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->h, proposed_root_h,
+                                 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-price")->y, proposed_price_y,
+                                 1e-6);
+  doc_free(d);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -2983,6 +3050,8 @@ int main(int argc, char **argv) {
                   layout_card_stack_reflow_and_guards);
   g_test_add_func("/layout/card-stack-persistence-format6",
                   layout_card_stack_persistence_format6);
+  g_test_add_func("/render/detailed-text-metrics-and-staged-preview",
+                  render_detailed_text_metrics_and_staged_preview);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

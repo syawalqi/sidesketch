@@ -975,6 +975,14 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
   const char *method = NULL;
   gboolean edit = !strcmp(tool, "apply_edits") || !strcmp(tool, "compose") ||
                   !strcmp(tool, "arrange") || !strcmp(tool, "style");
+  gboolean preview_changes = jbool(args, "preview_changes", FALSE);
+  if (preview_changes &&
+      (strcmp(tool, "apply_edits") != 0 || !jbool(args, "dry_run", FALSE))) {
+    json_node_free(base);
+    fail(error,
+         "preview_changes is only allowed on apply_edits with dry_run=true");
+    return NULL;
+  }
   gsize expanded_bytes = 0;
   guint command_count = 0;
   if (edit) {
@@ -997,6 +1005,176 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
            "recipe boundaries",
            expanded_bytes, command_count, (guint)LD_MAX_REQUEST);
       return NULL;
+    }
+    if (preview_changes) {
+      if (a->playing) {
+        json_node_free(base);
+        fail(error, "BUSY: leave Play mode before editing");
+        return NULL;
+      }
+      if (g_hash_table_size(a->locked) || a->dragging ||
+          ui_inspector_has_pending(a)) {
+        json_node_free(base);
+        fail(error, "BUSY: finish the active gesture or text entry");
+        return NULL;
+      }
+      Doc *staged = NULL;
+      GPtrArray *changed_ids = NULL;
+      gboolean ok = doc_stage_preview(a->doc, commands,
+                                      jstr(args, "actor", "agent"), &staged,
+                                      &changed_ids, error);
+      json_node_free(base);
+      if (!ok)
+        return NULL;
+      ExportOptions opts = {.format = "png",
+                            .background = "canvas",
+                            .theme = "dark",
+                            .scale = 1,
+                            .max_pixels = 1000000};
+      if (!agent_scope_doc(a, staged, args, &opts, error)) {
+        g_clear_pointer(&changed_ids, g_ptr_array_unref);
+        doc_free(staged);
+        return NULL;
+      }
+      JsonObject *scope = json_object_has_member(args, "scope")
+                              ? json_object_get_object_member(args, "scope")
+                              : NULL;
+      JsonNode *snapshot = json_object_node();
+      JsonObject *so = json_node_get_object(snapshot);
+      JsonObject *ref = json_object_new();
+      json_object_set_string_member(ref, "session", c->bridge->session);
+      json_object_set_string_member(ref, "document", a->doc->id);
+      json_object_set_int_member(ref, "generation", a->doc->generation);
+      json_object_set_int_member(ref, "revision", a->doc->rev);
+      json_object_set_object_member(so, "canvas", ref);
+      json_object_set_string_member(so, "editor_version", LD_VERSION);
+      if (scope)
+        json_object_set_object_member(so, "scope", json_object_ref(scope));
+      json_object_set_boolean_member(so, "committed", FALSE);
+      json_object_set_boolean_member(so, "changed", FALSE);
+      json_object_set_boolean_member(so, "dry_run", TRUE);
+      json_object_set_string_member(so, "outcome", "validated");
+      json_object_set_int_member(so, "created_count", 0);
+      json_object_set_int_member(so, "updated_count", 0);
+      json_object_set_int_member(so, "deleted_count", 0);
+      json_object_set_boolean_member(so, "metadata_only", FALSE);
+      json_object_set_int_member(so, "expanded_bytes", (gint64)expanded_bytes);
+      json_object_set_int_member(so, "expanded_bytes_limit", LD_MAX_REQUEST);
+      json_object_set_int_member(so, "command_count", command_count);
+      json_object_set_int_member(so, "command_count_limit", 1000);
+      json_object_set_string_member(so, "preview_status", "proposed");
+      json_object_set_int_member(so, "base_revision", a->doc->rev);
+      json_object_set_int_member(
+          so, "proposed_revision",
+          a->doc->rev + (changed_ids && changed_ids->len ? 1 : 0));
+
+      JsonArray *pchanges = json_array_new();
+      guint total_scoped = 0;
+      gsize pbytes = 0;
+      gboolean truncated = FALSE;
+      for (guint i = 0; changed_ids && i < changed_ids->len; i++) {
+        const char *cid = changed_ids->pdata[i];
+        Shape *ns = doc_find(staged, cid);
+        Shape *os = doc_find(a->doc, cid);
+        gboolean match = ns ? agent_in_scope_doc(a, staged, ns, scope, &opts)
+                            : (os && agent_in_scope_doc(a, a->doc, os, scope,
+                                                        &opts));
+        if (!match)
+          continue;
+        total_scoped++;
+        if (truncated)
+          continue;
+        if (json_array_get_length(pchanges) >= 200) {
+          truncated = TRUE;
+          continue;
+        }
+        JsonNode *item = json_object_node();
+        JsonObject *io = json_node_get_object(item);
+        json_object_set_string_member(io, "id", cid);
+        json_object_set_string_member(io, "status",
+                                      !ns ? "deleted"
+                                          : (os ? "updated" : "created"));
+        if (ns) {
+          json_object_set_string_member(io, "type", ns->type);
+          json_object_set_double_member(io, "x", ns->x);
+          json_object_set_double_member(io, "y", ns->y);
+          json_object_set_double_member(io, "w", ns->w);
+          json_object_set_double_member(io, "h", ns->h);
+          if (*ns->label)
+            json_object_set_string_member(io, "label", ns->label);
+          double bx, by, bw, bh;
+          shape_bounds(staged, ns, &bx, &by, &bw, &bh);
+          JsonObject *bo = json_object_new();
+          json_object_set_double_member(bo, "x", bx);
+          json_object_set_double_member(bo, "y", by);
+          json_object_set_double_member(bo, "w", bw);
+          json_object_set_double_member(bo, "h", bh);
+          json_object_set_object_member(io, "bounds", bo);
+        }
+        char *enc = json_string(item, FALSE);
+        gsize elen = strlen(enc);
+        g_free(enc);
+        if (pbytes + elen > 512 * 1024) {
+          json_node_free(item);
+          truncated = TRUE;
+          continue;
+        }
+        pbytes += elen;
+        json_array_add_element(pchanges, item);
+      }
+      json_object_set_array_member(so, "proposed_changes", pchanges);
+      json_object_set_int_member(so, "proposed_change_count", total_scoped);
+      json_object_set_boolean_member(so, "proposed_changes_truncated",
+                                     truncated);
+
+      if (jbool(args, "include_image", TRUE)) {
+        GError *render_error = NULL;
+        Doc view = {0};
+        if (scope && !strcmp(jstr(scope, "kind", ""), "frame"))
+          view = doc_export_view(staged, jstr(scope, "id", ""), NULL);
+        gboolean rendered = export_image_options(
+            view.shapes ? &view : staged, c->bridge->preview_path, &opts,
+            &render_error);
+        if (view.shapes)
+          g_ptr_array_unref(view.shapes);
+        if (rendered) {
+          g_chmod(c->bridge->preview_path, 0600);
+          char *data = NULL;
+          gsize length = 0;
+          if (g_file_get_contents(c->bridge->preview_path, &data, &length,
+                                  &render_error)) {
+            if (length <= 4 * 1024 * 1024) {
+              char *encoded = g_base64_encode((guchar *)data, length);
+              JsonObject *image = json_object_new();
+              json_object_set_string_member(image, "mimeType", "image/png");
+              json_object_set_string_member(image, "data", encoded);
+              json_object_set_int_member(image, "revision", a->doc->rev);
+              json_object_set_int_member(image, "base_revision", a->doc->rev);
+              json_object_set_string_member(image, "preview_status",
+                                            "proposed");
+              guint32 width, height;
+              if (export_png_size(c->bridge->preview_path, &width, &height)) {
+                json_object_set_int_member(image, "width", width);
+                json_object_set_int_member(image, "height", height);
+              }
+              json_object_set_object_member(so, "image", image);
+              g_free(encoded);
+            } else {
+              fail(&render_error, "Preview exceeds 4 MiB encoding budget");
+            }
+            g_free(data);
+          }
+        }
+        if (render_error) {
+          g_prefix_error(&render_error, "PNG preview unavailable: ");
+          json_object_set_string_member(so, "preview_warning",
+                                        render_error->message);
+          g_clear_error(&render_error);
+        }
+      }
+      g_clear_pointer(&changed_ids, g_ptr_array_unref);
+      doc_free(staged);
+      return snapshot;
     }
     method = "apply";
   } else if (history)

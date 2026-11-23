@@ -477,14 +477,26 @@ JsonNode *agent_catalog(void) {
       property(s, "scope", scope_schema(), FALSE);
       default_number(s, "offset", numeric("integer", 0, LD_MAX_OBJECTS), 0);
       default_number(s, "limit", numeric("integer", 1, 200), 50);
+      property(s, "include_text_metrics", schema("boolean"), FALSE);
+      JsonNode *check = object_schema();
+      property(check, "from_id", string_schema(128), TRUE);
+      property(check, "to_id", string_schema(128), TRUE);
+      property(check, "from_box", enum_schema("text_ink object_bounds"), FALSE);
+      property(check, "to_box", enum_schema("text_ink object_bounds"), FALSE);
+      property(check, "axis", enum_schema("x y"), TRUE);
+      property(check, "min_gap", numeric("number", -1000000, 1000000), TRUE);
+      property(s, "spacing_checks", array_schema(check, 100), FALSE);
     }
     if (!strcmp(t->name, "inspect_canvas") ||
         !strcmp(t->name, "export_canvas") || !strcmp(t->name, "focus_canvas")) {
       if (strcmp(t->name, "inspect_canvas"))
         property(s, "scope", scope_schema(), FALSE);
     }
-    if (!strcmp(t->name, "apply_edits"))
+    if (!strcmp(t->name, "apply_edits")) {
       property(s, "commands", commands_schema(), TRUE);
+      property(s, "preview_changes", schema("boolean"), FALSE);
+      property(s, "scope", scope_schema(), FALSE);
+    }
     if (!strcmp(t->name, "apply_edits") || !strcmp(t->name, "compose") ||
         !strcmp(t->name, "arrange") || !strcmp(t->name, "style"))
       property(s, "dry_run", schema("boolean"), FALSE);
@@ -1252,15 +1264,15 @@ bad:
 }
 
 /* Read-only scopes share the renderer's real geometry. */
-static gboolean scope_bounds(App *app, JsonObject *args, ExportOptions *options,
-                             GError **error) {
+gboolean agent_scope_doc(App *app, Doc *doc, JsonObject *args,
+                         ExportOptions *options, GError **error) {
   JsonObject *scope = json_object_has_member(args, "scope")
                           ? json_object_get_object_member(args, "scope")
                           : NULL;
   const char *kind = scope ? jstr(scope, "kind", "document") : "document",
              *id = scope ? jstr(scope, "id", "") : "";
   if (!strcmp(kind, "frame")) {
-    Shape *frame = doc_find(app->doc, id);
+    Shape *frame = doc_find(doc, id);
     if (!shape_is_frame(frame)) return fail(error, "Frame not found: %s", id);
     options->region = TRUE;
     options->x = frame->x; options->y = frame->y;
@@ -1288,18 +1300,18 @@ static gboolean scope_bounds(App *app, JsonObject *args, ExportOptions *options,
     if (!*id)
       return fail(error, "scope.id is required for %s", kind);
     gboolean first = TRUE;
-    for (guint i = 0; i < app->doc->shapes->len; i++) {
-      Shape *s = g_ptr_array_index(app->doc->shapes, i);
+    for (guint i = 0; i < doc->shapes->len; i++) {
+      Shape *s = g_ptr_array_index(doc->shapes, i);
       if (!strcmp(kind, "html_page")) {
-        HtmlPage *p = app->doc->html_pages
-                          ? g_hash_table_lookup(app->doc->html_pages, id)
+        HtmlPage *p = doc->html_pages
+                          ? g_hash_table_lookup(doc->html_pages, id)
                           : NULL;
         if (!p || !g_hash_table_contains(p->members, s->id))
           continue;
       } else if (strcmp(!strcmp(kind, "group") ? s->parent : s->id, id))
         continue;
       double x, y, w, h;
-      shape_bounds(app->doc, s, &x, &y, &w, &h);
+      shape_bounds(doc, s, &x, &y, &w, &h);
       if (first) {
         options->x = x;
         options->y = y;
@@ -1326,17 +1338,22 @@ static gboolean scope_bounds(App *app, JsonObject *args, ExportOptions *options,
              ? TRUE
              : fail(error, "Scope has no positive area");
 }
+static gboolean scope_bounds(App *app, JsonObject *args, ExportOptions *options,
+                             GError **error) {
+  return agent_scope_doc(app, app->doc, args, options, error);
+}
 gboolean agent_scope(App *app, JsonObject *args, ExportOptions *options,
                      GError **error) {
-  return scope_bounds(app, args, options, error);
+  return agent_scope_doc(app, app->doc, args, options, error);
 }
-static gboolean in_scope(App *a, Shape *s, JsonObject *scope,
-                         ExportOptions *opts) {
+gboolean agent_in_scope_doc(App *a, Doc *doc, Shape *s, JsonObject *scope,
+                            ExportOptions *opts) {
+  (void)a;
   const char *kind = scope ? jstr(scope, "kind", "document") : "document";
   if (!strcmp(kind, "html_page")) {
     HtmlPage *page =
-        a->doc->html_pages
-            ? g_hash_table_lookup(a->doc->html_pages, jstr(scope, "id", ""))
+        doc->html_pages
+            ? g_hash_table_lookup(doc->html_pages, jstr(scope, "id", ""))
             : NULL;
     return page && g_hash_table_contains(page->members, s->id);
   }
@@ -1350,9 +1367,13 @@ static gboolean in_scope(App *a, Shape *s, JsonObject *scope,
   if (!opts->region)
     return TRUE;
   double x, y, w, h;
-  shape_bounds(a->doc, s, &x, &y, &w, &h);
+  shape_bounds(doc, s, &x, &y, &w, &h);
   return x + w >= opts->x && x <= opts->x + opts->w && y + h >= opts->y &&
          y <= opts->y + opts->h;
+}
+static gboolean in_scope(App *a, Shape *s, JsonObject *scope,
+                         ExportOptions *opts) {
+  return agent_in_scope_doc(a, a->doc, s, scope, opts);
 }
 JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
                         const char *path, GError **error) {
@@ -1394,6 +1415,7 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
     json_object_set_object_member(o, "scope", json_object_ref(scope));
   guint offset = jnum(args, "offset", 0), limit = jnum(args, "limit", 50),
         position = 0, returned = 0, bytes = 0;
+  gboolean detailed_text = jbool(args, "include_text_metrics", FALSE);
   int next = -1;
   JsonArray *objects = json_array_new(), *warnings = json_array_new(),
             *groups = json_array_new();
@@ -1412,7 +1434,7 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
     }
     JsonNode *item = shape_json(s);
     JsonObject *so = json_node_get_object(item);
-    JsonNode *facts = shape_render_facts(app->doc, s);
+    JsonNode *facts = shape_render_facts_ex(app->doc, s, detailed_text);
     gboolean overflow = jbool(json_node_get_object(facts), "overflow", FALSE);
     json_object_set_member(so, "render", facts);
     double x, y, w, h;
@@ -1496,6 +1518,77 @@ JsonNode *agent_inspect(App *app, JsonObject *args, JsonNode *state,
   json_object_set_string_member(o, "warnings_scope", "returned_objects");
   json_object_set_string_member(o, "groups_scope",
                                 "groups_represented_on_this_page");
+  if (json_object_has_member(args, "spacing_checks")) {
+    JsonArray *checks = json_object_get_array_member(args, "spacing_checks");
+    JsonArray *results = json_array_new();
+    for (guint i = 0; i < json_array_get_length(checks); i++) {
+      JsonObject *chk = json_array_get_object_element(checks, i);
+      const char *from_id = jstr(chk, "from_id", "");
+      const char *to_id = jstr(chk, "to_id", "");
+      const char *from_box = jstr(chk, "from_box", "object_bounds");
+      const char *to_box = jstr(chk, "to_box", "object_bounds");
+      const char *axis = jstr(chk, "axis", "y");
+      double min_gap = jnum(chk, "min_gap", 0);
+      Shape *fs = doc_find(app->doc, from_id);
+      Shape *ts = doc_find(app->doc, to_id);
+      if (!fs || !in_scope(app, fs, scope, &opts)) {
+        json_array_unref(results);
+        json_node_free(n);
+        fail(error,
+             "spacing_checks[%u]: from_id '%s' is missing or outside the "
+             "requested scope",
+             i, from_id);
+        return NULL;
+      }
+      if (!ts || !in_scope(app, ts, scope, &opts)) {
+        json_array_unref(results);
+        json_node_free(n);
+        fail(error,
+             "spacing_checks[%u]: to_id '%s' is missing or outside the "
+             "requested scope",
+             i, to_id);
+        return NULL;
+      }
+      double fx = 0, fy = 0, fw = 0, fh = 0;
+      double tx = 0, ty = 0, tw = 0, th = 0;
+      gboolean from_ok = !strcmp(from_box, "text_ink")
+                             ? shape_text_ink_bounds(app->doc, fs, &fx, &fy, &fw,
+                                                     &fh)
+                             : (shape_bounds(app->doc, fs, &fx, &fy, &fw, &fh),
+                                TRUE);
+      gboolean to_ok = !strcmp(to_box, "text_ink")
+                           ? shape_text_ink_bounds(app->doc, ts, &tx, &ty, &tw,
+                                                   &th)
+                           : (shape_bounds(app->doc, ts, &tx, &ty, &tw, &th),
+                              TRUE);
+      JsonObject *res = json_object_new();
+      json_object_set_string_member(res, "from_id", from_id);
+      json_object_set_string_member(res, "to_id", to_id);
+      json_object_set_string_member(res, "from_box", from_box);
+      json_object_set_string_member(res, "to_box", to_box);
+      json_object_set_string_member(res, "axis", axis);
+      json_object_set_double_member(res, "min_gap", min_gap);
+      if (!from_ok || !to_ok) {
+        json_object_set_string_member(res, "status", "missing_ink");
+        json_object_set_null_member(res, "gap");
+        json_object_set_null_member(res, "below_min_gap");
+        JsonArray *missing = json_array_new();
+        if (!from_ok)
+          json_array_add_string_element(missing, from_id);
+        if (!to_ok)
+          json_array_add_string_element(missing, to_id);
+        json_object_set_array_member(res, "missing_ink_ids", missing);
+      } else {
+        double gap = !strcmp(axis, "x") ? (tx - (fx + fw)) : (ty - (fy + fh));
+        json_object_set_string_member(res, "status", "ok");
+        json_object_set_double_member(res, "gap", gap);
+        json_object_set_boolean_member(res, "below_min_gap",
+                                       gap < min_gap - 1e-9);
+      }
+      json_array_add_object_element(results, res);
+    }
+    json_object_set_array_member(o, "spacing_results", results);
+  }
   if (jbool(args, "include_image", TRUE)) {
     GError *render_error = NULL;
     Doc view = {0};

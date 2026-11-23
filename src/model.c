@@ -2284,6 +2284,7 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
 static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
                                    const char *html_id, HtmlPage *html_page,
                                    JsonArray *desired, gboolean dry_run,
+                                   Doc **out_staged, GPtrArray **out_changed_ids,
                                    GError **error) {
   if (json_array_get_length(cmds) > 10000)
     return fail(error, "Edit exceeds 10000 commands");
@@ -2417,7 +2418,14 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
       !html_after) {
     json_node_free(before);
     json_node_free(after);
-    doc_free(copy);
+    if (dry_run && out_staged) {
+      doc_reindex(copy);
+      *out_staged = copy;
+      if (out_changed_ids)
+        *out_changed_ids = g_ptr_array_new_with_free_func(g_free);
+    } else {
+      doc_free(copy);
+    }
     return TRUE;
   }
   for (guint i = 0; i < json_array_get_length(json_node_get_array(after));
@@ -2471,8 +2479,39 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
         "Edit exceeds the 8 MiB undo budget; split it into smaller edits");
   }
   if (dry_run) {
+    if (out_changed_ids) {
+      GPtrArray *ids = g_ptr_array_new_with_free_func(g_free);
+      GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+      JsonNode *bn = json_parse(h->before, NULL);
+      JsonNode *an = json_parse(h->after, NULL);
+      JsonArray *sides[2] = {an ? json_node_get_array(an) : NULL,
+                             bn ? json_node_get_array(bn) : NULL};
+      for (int sidx = 0; sidx < 2; sidx++) {
+        for (guint i = 0; sides[sidx] && i < json_array_get_length(sides[sidx]);
+             i++) {
+          const char *cid =
+              jstr(json_array_get_object_element(sides[sidx], i), "id", "");
+          if (*cid && !g_hash_table_contains(seen, cid)) {
+            char *dup = g_strdup(cid);
+            g_hash_table_add(seen, dup);
+            g_ptr_array_add(ids, dup);
+          }
+        }
+      }
+      g_hash_table_unref(seen);
+      if (bn)
+        json_node_free(bn);
+      if (an)
+        json_node_free(an);
+      *out_changed_ids = ids;
+    }
     history_free(h);
-    doc_free(copy);
+    if (out_staged) {
+      doc_reindex(copy);
+      *out_staged = copy;
+    } else {
+      doc_free(copy);
+    }
     return TRUE;
   }
   for (GList *l = d->redo.head; l; l = l->next)
@@ -2516,7 +2555,8 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
   return TRUE;
 }
 gboolean doc_apply(Doc *d, JsonArray *cmds, const char *actor, GError **error) {
-  return doc_apply_internal(d, cmds, actor, NULL, NULL, NULL, FALSE, error);
+  return doc_apply_internal(d, cmds, actor, NULL, NULL, NULL, FALSE, NULL, NULL,
+                            error);
 }
 gboolean doc_apply_html(Doc *d, const char *id, HtmlPage *page,
                         JsonArray *objects, const char *actor, gboolean dry_run,
@@ -2545,8 +2585,8 @@ gboolean doc_apply_html(Doc *d, const char *id, HtmlPage *page,
       return fail(error, "Expanded HTML page exceeds 256 KiB");
   }
   JsonArray *empty = json_array_new();
-  gboolean ok =
-      doc_apply_internal(d, empty, actor, id, page, objects, dry_run, error);
+  gboolean ok = doc_apply_internal(d, empty, actor, id, page, objects, dry_run,
+                                   NULL, NULL, error);
   json_array_unref(empty);
   return ok;
 }
@@ -2675,5 +2715,12 @@ gboolean doc_save_as(Doc *d, const char *path, GError **error) {
 }
 gboolean doc_validate(Doc *d, JsonArray *commands, const char *actor,
                       GError **error) {
-  return doc_apply_internal(d, commands, actor, NULL, NULL, NULL, TRUE, error);
+  return doc_apply_internal(d, commands, actor, NULL, NULL, NULL, TRUE, NULL,
+                            NULL, error);
+}
+gboolean doc_stage_preview(Doc *d, JsonArray *commands, const char *actor,
+                           Doc **out_staged, GPtrArray **out_changed_ids,
+                           GError **error) {
+  return doc_apply_internal(d, commands, actor, NULL, NULL, NULL, TRUE,
+                            out_staged, out_changed_ids, error);
 }

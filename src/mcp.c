@@ -251,6 +251,12 @@ static JsonNode *tool_result(JsonNode *data, GError *error, gboolean modern) {
                                    jnum(im, "revision", 0));
         json_object_set_int_member(so, "image_width", jnum(im, "width", 0));
         json_object_set_int_member(so, "image_height", jnum(im, "height", 0));
+        if (json_object_has_member(im, "preview_status"))
+          json_object_set_string_member(so, "image_preview_status",
+                                        jstr(im, "preview_status", ""));
+        if (json_object_has_member(im, "base_revision"))
+          json_object_set_int_member(so, "image_base_revision",
+                                     jnum(im, "base_revision", 0));
         json_object_remove_member(so, "image");
       }
     } else

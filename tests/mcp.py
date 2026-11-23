@@ -664,5 +664,116 @@ class CanvasTests(unittest.TestCase):
         if ev_dir:
             with open(os.path.join(ev_dir,'doux-paradis-card.ldv.json'),'w',encoding='utf-8') as f:
                 f.write(json.dumps(saved_json,indent=2))
+    def test_15_cp5_spacing_metrics_and_proposed_preview(self):
+        ev_dir=os.environ.get('SIDESKETCH_CP5_EVIDENCE_DIR')
+        # Create a screen with tight label-to-input spacing (0-2 px ink gap, no overflow),
+        # a button with valid contained label, an empty box, a non-ASCII fallback text, and an outside box.
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'sp-frame','type':'frame','label':'Spacing Form','x':11000,'y':100,'w':390,'h':420,'fill':'#faf7f2','fill_opacity':1,'stroke':'#d9c7b2','width':1}},
+            {'op':'create','shape':{'id':'sp-label','type':'text','screen':'sp-frame','x':11024,'y':140,'w':260,'h':32,'padding':4,'fill':'none','stroke':'#2b2118','text_color':'#2b2118','font_size':14,'align':'left','label':'Nama Pelanggan'}},
+            {'op':'create','shape':{'id':'sp-input','type':'rounded','screen':'sp-frame','x':11024,'y':160,'w':260,'h':40,'fill':'#ffffff','fill_opacity':1,'stroke':'#cbb9a6','width':1,'corner_radius':8,'label':''}},
+            {'op':'create','shape':{'id':'sp-btn','type':'rounded','screen':'sp-frame','x':11024,'y':220,'w':140,'h':42,'fill':'#c86d3b','fill_opacity':1,'stroke':'#c86d3b','width':1,'corner_radius':10,'text_color':'#ffffff','label':'Simpan'}},
+            {'op':'create','shape':{'id':'sp-empty','type':'rectangle','screen':'sp-frame','x':11200,'y':220,'w':60,'h':42,'fill':'#f2e6d8','fill_opacity':1,'stroke':'#cbb9a6','width':1,'label':''}},
+            {'op':'create','shape':{'id':'sp-i18n','type':'text','screen':'sp-frame','x':11024,'y':284,'w':280,'h':36,'fill':'none','stroke':'#2b2118','text_color':'#2b2118','font':'NonExistentFallbackFont','font_size':14,'fit':'wrap','label':'Café 日本語 — Rp 18.000'}},
+            {'op':'create','shape':{'id':'sp-outside','type':'rectangle','x':11500,'y':100,'w':40,'h':40,'fill':'#83baff','fill_opacity':1}},
+        ],include_image=False)
+        # Inspect text ink first and align sp-input to create a deterministic ~1.5 px gap from text ink bottom
+        probe=self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'sp-frame'},include_text_metrics=True,include_image=False)
+        pmap={o['id']:o for o in probe['objects']}
+        lbl_ink=pmap['sp-label']['render']['text_ink']
+        self.assertIsNotNone(lbl_ink)
+        self.assertFalse(pmap['sp-label']['render']['overflow'])
+        tight_y=round(lbl_ink['y']+lbl_ink['h']+1.5,2)
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'update','id':'sp-input','changes':{'y':tight_y}},
+        ],include_image=False)
+        # Run spacing_checks + include_text_metrics on sp-frame
+        ins_before=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'sp-frame'},
+            include_text_metrics=True,include_image=bool(ev_dir),
+            spacing_checks=[
+                {'from_id':'sp-label','to_id':'sp-input','from_box':'text_ink','to_box':'object_bounds','axis':'y','min_gap':8},
+                {'from_id':'sp-empty','to_id':'sp-input','from_box':'text_ink','to_box':'object_bounds','axis':'y','min_gap':8},
+            ])
+        self.assertFalse(ins_before['result']['isError'],ins_before)
+        sc_b=ins_before['result']['structuredContent']
+        bmap={o['id']:o for o in sc_b['objects']}
+        self.assertFalse(bmap['sp-label']['render']['overflow'])
+        self.assertFalse(bmap['sp-btn']['render']['overflow'])
+        self.assertEqual(bmap['sp-i18n']['render']['requested_font'],'NonExistentFallbackFont')
+        self.assertGreaterEqual(len(bmap['sp-i18n']['render']['resolved_fonts']),1)
+        self.assertGreaterEqual(len(bmap['sp-i18n']['render']['font_runs']),1)
+        self.assertGreaterEqual(bmap['sp-i18n']['render']['line_count'],1)
+        sres=sc_b['spacing_results']
+        self.assertEqual(len(sres),2)
+        self.assertEqual(sres[0]['status'],'ok')
+        self.assertAlmostEqual(sres[0]['gap'],1.5,delta=0.2)
+        self.assertTrue(sres[0]['below_min_gap'])
+        self.assertEqual(sres[1]['status'],'missing_ink')
+        self.assertEqual(sres[1]['missing_ink_ids'],['sp-empty'])
+        # Out-of-scope target in spacing_checks must be rejected
+        bad_scope=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'sp-frame'},include_image=False,
+            spacing_checks=[{'from_id':'sp-label','to_id':'sp-outside','axis':'x','min_gap':4}])
+        self.assertTrue(bad_scope['result']['isError'])
+        # preview_changes without dry_run must be rejected
+        bad_prev=self.client.call('apply_edits',canvas=self.ref(),commands=[{'op':'move','id':'sp-input','dy':8}],preview_changes=True,include_image=False)
+        self.assertTrue(bad_prev['result']['isError'])
+        # Plain dry_run preserves current semantics (no preview_status)
+        rev_before=self.app.state()['revision']
+        hist_before=len(self.client.data('get_history',canvas=self.ref(),include_image=False)['items'])
+        plain_dry=self.client.data('apply_edits',canvas=self.ref(),commands=[{'op':'move','id':'sp-input','dy':8}],dry_run=True,include_image=False)
+        self.assertEqual(plain_dry['outcome'],'validated')
+        self.assertNotIn('preview_status',plain_dry)
+        # Opt-in staged preview_changes with dry_run=true for +8 unit spacing fix
+        fix_cmds=[{'op':'move','id':'sp-input','dy':8}]
+        prev_rep=self.client.call('apply_edits',canvas=self.ref(),commands=fix_cmds,dry_run=True,preview_changes=True,
+            scope={'kind':'frame','id':'sp-frame'},include_image=True)
+        self.assertFalse(prev_rep['result']['isError'],prev_rep)
+        sc_p=prev_rep['result']['structuredContent']
+        self.assertEqual(sc_p['outcome'],'validated')
+        self.assertFalse(sc_p['committed'])
+        self.assertFalse(sc_p['changed'])
+        self.assertEqual(sc_p['preview_status'],'proposed')
+        self.assertEqual(sc_p['base_revision'],rev_before)
+        self.assertEqual(sc_p['image_preview_status'],'proposed')
+        self.assertEqual(sc_p['image_base_revision'],rev_before)
+        self.assertFalse(sc_p['proposed_changes_truncated'])
+        self.assertEqual(sc_p['proposed_change_count'],1)
+        prop_input=sc_p['proposed_changes'][0]
+        self.assertEqual(prop_input['id'],'sp-input')
+        self.assertAlmostEqual(prop_input['y'],tight_y+8,places=4)
+        # Verify live revision, history, and input y were NOT mutated by staged preview
+        self.assertEqual(self.app.state()['revision'],rev_before)
+        self.assertEqual(len(self.client.data('get_history',canvas=self.ref(),include_image=False)['items']),hist_before)
+        live_after_prev={o['id']:o for o in self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'sp-frame'},include_image=False)['objects']}
+        self.assertAlmostEqual(live_after_prev['sp-input']['y'],tight_y,places=4)
+        # Commit exact same +8 spacing edit and verify committed geometry matches proposed geometry
+        self.client.data('apply_edits',canvas=self.ref(),commands=fix_cmds,include_image=False)
+        ins_after=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'sp-frame'},
+            include_text_metrics=True,include_image=bool(ev_dir),
+            spacing_checks=[
+                {'from_id':'sp-label','to_id':'sp-input','from_box':'text_ink','to_box':'object_bounds','axis':'y','min_gap':8},
+            ])
+        sc_a=ins_after['result']['structuredContent']
+        amap={o['id']:o for o in sc_a['objects']}
+        for k in ('x','y','w','h'):
+            self.assertAlmostEqual(amap['sp-input'][k],prop_input[k],places=4)
+        self.assertAlmostEqual(sc_a['spacing_results'][0]['gap'],9.5,delta=0.2)
+        self.assertFalse(sc_a['spacing_results'][0]['below_min_gap'])
+        if ev_dir:
+            os.makedirs(ev_dir,exist_ok=True)
+            for name,rep in (('spacing-before.png',ins_before),('spacing-proposed.png',prev_rep),('spacing-committed.png',ins_after)):
+                im=next(c for c in rep['result']['content'] if c['type']=='image')
+                with open(os.path.join(ev_dir,name),'wb') as f:
+                    f.write(base64.b64decode(im['data']))
+            with open(os.path.join(ev_dir,'cp5-report.json'),'w',encoding='utf-8') as f:
+                f.write(json.dumps({
+                    'revision_before':rev_before,
+                    'revision_after':sc_a['canvas']['revision'],
+                    'before_spacing':sres,
+                    'after_spacing':sc_a['spacing_results'],
+                    'proposed_input':prop_input,
+                    'committed_input':{k:amap['sp-input'][k] for k in ('x','y','w','h','bounds')},
+                    'fallback_text_render':bmap['sp-i18n']['render'],
+                },indent=2))
 
 if __name__=='__main__':unittest.main(verbosity=2)

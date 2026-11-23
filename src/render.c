@@ -415,7 +415,34 @@ void shape_text_autosize(Shape *s) {
     return;
   s->h = shape_text_measure_height(s, s->w);
 }
-JsonNode *shape_render_facts(Doc *d, Shape *s) {
+gboolean shape_text_ink_bounds(Doc *d, Shape *s, double *x, double *y,
+                               double *w, double *h) {
+  if (!s || !*s->label)
+    return FALSE;
+  cairo_surface_t *surface =
+      cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
+  cairo_t *c = cairo_create(surface);
+  TextMetrics m;
+  PangoLayout *l = shape_layout(c, d, s, &m);
+  PangoRectangle ink;
+  pango_layout_get_extents(l, &ink, NULL);
+  gboolean has_ink = ink.width > 0 && ink.height > 0;
+  if (has_ink) {
+    if (x)
+      *x = m.x + (double)ink.x / PANGO_SCALE;
+    if (y)
+      *y = m.y + (double)ink.y / PANGO_SCALE;
+    if (w)
+      *w = (double)ink.width / PANGO_SCALE;
+    if (h)
+      *h = (double)ink.height / PANGO_SCALE;
+  }
+  g_object_unref(l);
+  cairo_destroy(c);
+  cairo_surface_destroy(surface);
+  return has_ink;
+}
+JsonNode *shape_render_facts_ex(Doc *d, Shape *s, gboolean detailed) {
   JsonNode *n = json_object_node();
   JsonObject *o = json_node_get_object(n);
   cairo_surface_t *surface =
@@ -431,10 +458,65 @@ JsonNode *shape_render_facts(Doc *d, Shape *s) {
   json_object_set_double_member(o, "fill_opacity", s->fill_opacity);
   json_object_set_string_member(o, "text_color", label_color(c, s));
   json_object_set_double_member(o, "line_height", s->line_height);
+  if (detailed) {
+    json_object_set_int_member(o, "line_count",
+                               *s->label ? pango_layout_get_line_count(l) : 0);
+    PangoRectangle ink;
+    pango_layout_get_extents(l, &ink, NULL);
+    if (*s->label && ink.width > 0 && ink.height > 0) {
+      JsonObject *ib = json_object_new();
+      json_object_set_double_member(ib, "x",
+                                    m.x + (double)ink.x / PANGO_SCALE);
+      json_object_set_double_member(ib, "y",
+                                    m.y + (double)ink.y / PANGO_SCALE);
+      json_object_set_double_member(ib, "w", (double)ink.width / PANGO_SCALE);
+      json_object_set_double_member(ib, "h", (double)ink.height / PANGO_SCALE);
+      json_object_set_object_member(o, "text_ink", ib);
+    } else {
+      json_object_set_null_member(o, "text_ink");
+    }
+    json_object_set_string_member(o, "requested_font", s->font);
+    JsonArray *resolved = json_array_new();
+    JsonArray *runs = json_array_new();
+    GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (*s->label) {
+      PangoLayoutIter *it = pango_layout_get_iter(l);
+      guint run_count = 0;
+      do {
+        PangoLayoutRun *run = pango_layout_iter_get_run_readonly(it);
+        if (!run || !run->item || !run->item->analysis.font)
+          continue;
+        PangoFontDescription *fd = pango_font_describe(run->item->analysis.font);
+        const char *fam = fd ? pango_font_description_get_family(fd) : NULL;
+        if (fam && *fam) {
+          if (!g_hash_table_contains(seen, fam)) {
+            g_hash_table_add(seen, g_strdup(fam));
+            json_array_add_string_element(resolved, fam);
+          }
+          if (run_count < 64) {
+            JsonObject *ro = json_object_new();
+            json_object_set_string_member(ro, "family", fam);
+            json_object_set_int_member(ro, "bytes", run->item->length);
+            json_array_add_object_element(runs, ro);
+            run_count++;
+          }
+        }
+        if (fd)
+          pango_font_description_free(fd);
+      } while (pango_layout_iter_next_run(it));
+      pango_layout_iter_free(it);
+    }
+    g_hash_table_unref(seen);
+    json_object_set_array_member(o, "resolved_fonts", resolved);
+    json_object_set_array_member(o, "font_runs", runs);
+  }
   g_object_unref(l);
   cairo_destroy(c);
   cairo_surface_destroy(surface);
   return n;
+}
+JsonNode *shape_render_facts(Doc *d, Shape *s) {
+  return shape_render_facts_ex(d, s, FALSE);
 }
 void shape_bounds(Doc *d, Shape *s, double *x, double *y, double *w,
                   double *h) {
