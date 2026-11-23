@@ -856,5 +856,47 @@ class CanvasTests(unittest.TestCase):
                 saved=f.read()
             with open(os.path.join(ev_dir,'shared-headers.ldv.json'),'w',encoding='utf-8') as f:
                 f.write(saved)
+    def test_17_r1_html_layout_invariants(self):
+        # Create card + HTML-owned photo, test compatible resume reflow & incompatible resume atomic rejection
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'r1-fr','type':'frame','label':'R1','x':15000,'y':100,'w':390,'h':500,'fill':'#faf7f2','fill_opacity':1}},
+            {'op':'create','shape':{'id':'r1-card','type':'rounded','parent':'r1-grp','screen':'r1-fr','x':15024,'y':140,'w':220,'h':260,'fill':'#ffffff','fill_opacity':1}},
+            {'op':'create','shape':{'id':'r1-title','type':'text','parent':'r1-grp','screen':'r1-fr','x':15036,'y':220,'w':196,'h':28,'fill':'none','stroke':'#2b2118','fit':'wrap','label':'Croissant'}},
+            {'op':'create','shape':{'id':'r1-price','type':'text','parent':'r1-grp','screen':'r1-fr','x':15036,'y':256,'w':196,'h':24,'fill':'none','stroke':'#8a5a2b','label':'Rp 18.000'}},
+            {'op':'create','shape':{'id':'r1-qty','type':'rounded','parent':'r1-grp','screen':'r1-fr','x':15036,'y':288,'w':196,'h':36,'fill':'#f5efe6','fill_opacity':1,'label':'- 1 +'}},
+        ],include_image=False)
+        self.client.data('compose_html',canvas=self.ref(),page_id='r1-photo-page',x=15036,y=152,width=196,include_image=False,
+            html='<html><body><div id="photo" style="width:196px;height:60px;background:#f2e6d8"></div></body></html>')
+        pg=self.client.data('inspect_html',canvas=self.ref(),page_id='r1-photo-page')
+        photo_id=next(k for k,v in pg['html_page']['members'].items() if v=='#photo')
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'update','id':photo_id,'changes':{'parent':'r1-grp','screen':'r1-fr'}},
+            {'op':'layout','action':'attach','kind':'card_stack','id':'r1-card','padding':12,'gap':8,
+             'members':{'photo':photo_id,'title':'r1-title','price':'r1-price','quantity':'r1-qty'}},
+        ],include_image=False)
+        before_h={o['id']:o for o in self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'r1-fr'},include_image=False)['objects']}['r1-card']['h']
+        # Compatible resume grows #photo 60 -> 110 and reflows r1-card by +50
+        self.client.data('compose_html',canvas=self.ref(),page_id='r1-photo-page',resume=True,include_image=False,
+            html='<html><body><div id="photo" style="width:196px;height:110px;background:#e8d4bc"></div></body></html>')
+        after_h={o['id']:o for o in self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'r1-fr'},include_image=False)['objects']}['r1-card']['h']
+        self.assertAlmostEqual(after_h,before_h+50,places=4)
+        # Incompatible resume removing #photo rejects atomically on dry_run and commit without changing revision/history
+        rev_pre=self.app.state()['revision']
+        hist_pre=len(self.client.data('get_history',canvas=self.ref(),include_image=False)['items'])
+        for dry in (True,False):
+            bad=self.client.call('compose_html',canvas=self.ref(),page_id='r1-photo-page',resume=True,dry_run=dry,include_image=False,
+                html='<html><body><p id="cap">Photo removed</p></body></html>')
+            self.assertTrue(bad['result']['isError'],bad)
+        self.assertEqual(self.app.state()['revision'],rev_pre)
+        self.assertEqual(len(self.client.data('get_history',canvas=self.ref(),include_image=False)['items']),hist_pre)
+        # Save and verify offline export reopens cleanly
+        self.client.data('save_canvas',canvas=self.ref())
+        with tempfile.TemporaryDirectory(prefix='ss-r1-reopen-') as td:
+            copy_f=os.path.join(td,'reopen.ldv.json')
+            out_svg=os.path.join(td,'out.svg')
+            with open(self.app.state()['path'],'rb') as src, open(copy_f,'wb') as dst:
+                dst.write(src.read())
+            ex=subprocess.run([BIN,'export',copy_f,'--format','svg','--output',out_svg],text=True,capture_output=True,timeout=15)
+            self.assertEqual(ex.returncode,0,ex.stderr)
 
 if __name__=='__main__':unittest.main(verbosity=2)

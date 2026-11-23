@@ -1150,6 +1150,178 @@ static void load_element(JsonParser *p, JsonArray *array, gint index,
     fail(&slot->error, "Unsupported document version or object count");
   json_array_remove_element(array, last);
 }
+static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
+  gboolean any = FALSE;
+  for (guint i = 0; i < a->len; i++) {
+    if (((Shape *)a->pdata[i])->layout) {
+      any = TRUE;
+      break;
+    }
+  }
+  if (!any)
+    return TRUE;
+  GHashTable *ids_map = g_hash_table_new(g_str_hash, g_str_equal);
+  GHashTable *groups_map = g_hash_table_new_full(
+      g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+  for (guint i = 0; i < a->len; i++) {
+    Shape *sh = a->pdata[i];
+    g_hash_table_insert(ids_map, sh->id, sh);
+    if (*sh->parent) {
+      GPtrArray *g = g_hash_table_lookup(groups_map, sh->parent);
+      if (!g) {
+        g = g_ptr_array_new();
+        g_hash_table_insert(groups_map, sh->parent, g);
+      }
+      g_ptr_array_add(g, sh);
+    }
+  }
+  GHashTable *claimed = g_hash_table_new(g_str_hash, g_str_equal);
+  gboolean ok = TRUE;
+  for (guint i = 0; ok && i < a->len; i++) {
+    Shape *root = a->pdata[i];
+    if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+      continue;
+    const ShapeLayout *l = root->layout;
+    if ((strcmp(root->type, "rectangle") && strcmp(root->type, "rounded")) ||
+        !*root->parent || root->w - 2 * l->padding < 1) {
+      ok = fail(error, "Invalid card_stack root '%s'", root->id);
+      break;
+    }
+    if (g_hash_table_contains(claimed, root->id)) {
+      ok = fail(error, "Nested or overlapping card_stack '%s'", root->id);
+      break;
+    }
+    g_hash_table_add(claimed, root->id);
+    const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
+                           l->quantity_id, l->badge_id};
+    for (int k = 0; k < 5 && ok; k++) {
+      if (k == 4 && !*mids[k])
+        continue;
+      Shape *m = g_hash_table_lookup(ids_map, mids[k]);
+      if (!m || m == root || shape_is_frame(m) || m->layout ||
+          g_hash_table_contains(claimed, m->id) ||
+          strcmp(m->parent, root->parent) != 0 ||
+          strcmp(m->screen, root->screen) != 0) {
+        ok = fail(error, "Invalid card_stack member '%s' on '%s'", mids[k],
+                  root->id);
+        break;
+      }
+      if (k == 1 &&
+          (strcmp(m->type, "text") != 0 || strcmp(m->fit, "wrap") != 0)) {
+        ok = fail(error, "card_stack title '%s' must be wrapping text", m->id);
+        break;
+      }
+      g_hash_table_add(claimed, m->id);
+    }
+  }
+  GHashTable *inst_parents = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; ok && i < a->len; i++) {
+    Shape *inst = a->pdata[i];
+    if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+      continue;
+    Shape *tpl = g_hash_table_lookup(ids_map, inst->layout->template_id);
+    if (!tpl || tpl == inst || shape_is_frame(inst) || shape_is_frame(tpl) ||
+        !*inst->parent || !*tpl->parent ||
+        !strcmp(inst->parent, tpl->parent) || tpl->layout) {
+      ok = fail(error, "Invalid shared_instance '%s' template '%s'", inst->id,
+                inst->layout->template_id);
+      break;
+    }
+    if (g_hash_table_contains(inst_parents, inst->parent)) {
+      ok = fail(error, "Group '%s' already has a shared_instance root",
+                inst->parent);
+      break;
+    }
+    g_hash_table_add(inst_parents, inst->parent);
+    GPtrArray *tg = g_hash_table_lookup(groups_map, tpl->parent);
+    GPtrArray *ig = g_hash_table_lookup(groups_map, inst->parent);
+    GHashTable *tpl_roles = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTable *inst_roles = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint j = 0; ok && tg && j < tg->len; j++) {
+      Shape *s = tg->pdata[j];
+      if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
+          (s != tpl && s->layout)) {
+        ok = fail(error, "Invalid shared template group member '%s'", s->id);
+        break;
+      }
+      if (s != tpl) {
+        if (!*s->role || g_hash_table_contains(tpl_roles, s->role)) {
+          ok = fail(error, "Template '%s' requires unique non-empty roles",
+                    tpl->id);
+          break;
+        }
+        g_hash_table_insert(tpl_roles, s->role, s);
+      }
+    }
+    for (guint j = 0; ok && ig && j < ig->len; j++) {
+      Shape *s = ig->pdata[j];
+      if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
+          (s != inst && s->layout)) {
+        ok = fail(error, "Invalid shared instance group member '%s'", s->id);
+        break;
+      }
+      if (s != inst) {
+        if (!*s->role || g_hash_table_contains(inst_roles, s->role)) {
+          ok = fail(error, "Instance '%s' requires unique non-empty roles",
+                    inst->id);
+          break;
+        }
+        g_hash_table_insert(inst_roles, s->role, s);
+      }
+    }
+    if (ok) {
+      if (g_hash_table_size(tpl_roles) == 0 ||
+          g_hash_table_size(tpl_roles) != g_hash_table_size(inst_roles)) {
+        ok = fail(error, "Shared instance '%s' roles do not match template '%s'",
+                  inst->id, tpl->id);
+      } else {
+        GHashTableIter rit;
+        gpointer rkey;
+        g_hash_table_iter_init(&rit, tpl_roles);
+        while (g_hash_table_iter_next(&rit, &rkey, NULL)) {
+          if (!g_hash_table_contains(inst_roles, rkey)) {
+            ok = fail(error,
+                      "Shared instance '%s' missing role '%s' from template '%s'",
+                      inst->id, (const char *)rkey, tpl->id);
+            break;
+          }
+        }
+      }
+    }
+    g_hash_table_unref(tpl_roles);
+    g_hash_table_unref(inst_roles);
+  }
+  g_hash_table_unref(inst_parents);
+  g_hash_table_unref(claimed);
+  g_hash_table_unref(groups_map);
+  g_hash_table_unref(ids_map);
+  return ok;
+}
+static gboolean shape_in_active_layout(Doc *d, const Shape *s) {
+  if (!d || !s)
+    return FALSE;
+  if (s->layout)
+    return TRUE;
+  if (!*s->parent)
+    return FALSE;
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *sh = d->shapes->pdata[i];
+    if (!sh->layout)
+      continue;
+    if (sh->layout->kind == SHAPE_LAYOUT_CARD_STACK) {
+      if (!strcmp(sh->parent, s->parent))
+        return TRUE;
+    } else if (sh->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
+      if (!strcmp(sh->parent, s->parent))
+        return TRUE;
+      Shape *tpl = doc_find(d, sh->layout->template_id);
+      if (tpl && !strcmp(tpl->parent, s->parent))
+        return TRUE;
+    }
+  }
+  return FALSE;
+}
+
 gboolean doc_load(Doc *d, const char *path, GError **error) {
   GStatBuf info;
   if (g_stat(path, &info) == 0 && info.st_size > LD_MAX_DOCUMENT)
@@ -1315,135 +1487,12 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
     json_node_free(n);
     return fail(error, "Drawing features require a newer format version");
   }
-  /* Validate loaded format-6 layout relationships before publishing. */
-  {
-    GHashTable *ids_map = g_hash_table_new(g_str_hash, g_str_equal);
-    GHashTable *claimed = g_hash_table_new(g_str_hash, g_str_equal);
-    for (guint i = 0; i < a->len; i++) {
-      Shape *sh = a->pdata[i];
-      g_hash_table_insert(ids_map, sh->id, sh);
-    }
-    gboolean layout_ok = TRUE;
-    for (guint i = 0; layout_ok && i < a->len; i++) {
-      Shape *root = a->pdata[i];
-      if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
-        continue;
-      const ShapeLayout *l = root->layout;
-      if ((strcmp(root->type, "rectangle") && strcmp(root->type, "rounded")) ||
-          !*root->parent || root->w - 2 * l->padding < 1) {
-        layout_ok = fail(error, "Invalid card_stack root '%s'", root->id);
-        break;
-      }
-      if (g_hash_table_contains(claimed, root->id)) {
-        layout_ok = fail(error, "Nested or overlapping card_stack '%s'", root->id);
-        break;
-      }
-      g_hash_table_add(claimed, root->id);
-      const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
-                             l->quantity_id, l->badge_id};
-      for (int k = 0; k < 5 && layout_ok; k++) {
-        if (k == 4 && !*mids[k])
-          continue;
-        Shape *m = g_hash_table_lookup(ids_map, mids[k]);
-        if (!m || m == root || shape_is_frame(m) || m->layout ||
-            g_hash_table_contains(claimed, m->id) ||
-            strcmp(m->parent, root->parent) != 0 ||
-            strcmp(m->screen, root->screen) != 0) {
-          layout_ok = fail(error, "Invalid card_stack member '%s' on '%s'",
-                           mids[k], root->id);
-          break;
-        }
-        if (k == 1 && (strcmp(m->type, "text") != 0 || strcmp(m->fit, "wrap") != 0)) {
-          layout_ok = fail(error, "card_stack title '%s' must be wrapping text",
-                           m->id);
-          break;
-        }
-        g_hash_table_add(claimed, m->id);
-      }
-    }
-    /* Validate loaded format-6 shared_instance relationships. */
-    for (guint i = 0; layout_ok && i < a->len; i++) {
-      Shape *inst = a->pdata[i];
-      if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
-        continue;
-      Shape *tpl = g_hash_table_lookup(ids_map, inst->layout->template_id);
-      if (!tpl || tpl == inst || shape_is_frame(inst) || shape_is_frame(tpl) ||
-          !*inst->parent || !*tpl->parent ||
-          !strcmp(inst->parent, tpl->parent) || tpl->layout) {
-        layout_ok = fail(error, "Invalid shared_instance '%s' template '%s'",
-                         inst->id, inst->layout->template_id);
-        break;
-      }
-      GHashTable *tpl_roles = g_hash_table_new(g_str_hash, g_str_equal);
-      GHashTable *inst_roles = g_hash_table_new(g_str_hash, g_str_equal);
-      for (guint j = 0; layout_ok && j < a->len; j++) {
-        Shape *s = a->pdata[j];
-        if (!strcmp(s->parent, tpl->parent)) {
-          if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
-              (s != tpl && s->layout)) {
-            layout_ok = fail(error, "Invalid shared template group member '%s'",
-                             s->id);
-            break;
-          }
-          if (s != tpl) {
-            if (!*s->role || g_hash_table_contains(tpl_roles, s->role)) {
-              layout_ok =
-                  fail(error, "Template '%s' requires unique non-empty roles",
-                       tpl->id);
-              break;
-            }
-            g_hash_table_insert(tpl_roles, s->role, s);
-          }
-        }
-        if (!strcmp(s->parent, inst->parent)) {
-          if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
-              (s != inst && s->layout)) {
-            layout_ok = fail(error, "Invalid shared instance group member '%s'",
-                             s->id);
-            break;
-          }
-          if (s != inst) {
-            if (!*s->role || g_hash_table_contains(inst_roles, s->role)) {
-              layout_ok =
-                  fail(error, "Instance '%s' requires unique non-empty roles",
-                       inst->id);
-              break;
-            }
-            g_hash_table_insert(inst_roles, s->role, s);
-          }
-        }
-      }
-      if (layout_ok) {
-        if (g_hash_table_size(tpl_roles) == 0 ||
-            g_hash_table_size(tpl_roles) != g_hash_table_size(inst_roles)) {
-          layout_ok = fail(error,
-                           "Shared instance '%s' roles do not match template '%s'",
-                           inst->id, tpl->id);
-        } else {
-          GHashTableIter rit;
-          gpointer rkey;
-          g_hash_table_iter_init(&rit, tpl_roles);
-          while (g_hash_table_iter_next(&rit, &rkey, NULL)) {
-            if (!g_hash_table_contains(inst_roles, rkey)) {
-              layout_ok = fail(
-                  error, "Shared instance '%s' missing role '%s' from template '%s'",
-                  inst->id, (const char *)rkey, tpl->id);
-              break;
-            }
-          }
-        }
-      }
-      g_hash_table_unref(tpl_roles);
-      g_hash_table_unref(inst_roles);
-    }
-    g_hash_table_unref(claimed);
-    g_hash_table_unref(ids_map);
-    if (!layout_ok) {
-      g_clear_pointer(&pages, g_hash_table_unref);
-      g_ptr_array_unref(a);
-      json_node_free(n);
-      return FALSE;
-    }
+  /* Validate loaded format-6 layout relationships via shared validator. */
+  if (!doc_validate_layouts_array(a, error)) {
+    g_clear_pointer(&pages, g_hash_table_unref);
+    g_ptr_array_unref(a);
+    json_node_free(n);
+    return FALSE;
   }
   /* Strict startup acquires the same-path lock before reading, so a writer
    * cannot save between our read and publication of the loaded document. */
@@ -1960,6 +2009,12 @@ static gboolean html_stage(Doc *copy, Doc *d, const char *id, HtmlPage *page,
         shape_string_set(&next->screen, previous->screen);
         shape_string_set(&next->action, previous->action);
         shape_string_set(&next->target, previous->target);
+        if (!*next->role && *previous->role)
+          shape_string_set(&next->role, previous->role);
+        if (!next->layout && previous->layout)
+          next->layout = shape_layout_ref(previous->layout);
+        if (shape_in_active_layout(d, previous))
+          shape_string_set(&next->parent, previous->parent);
         next->rev = previous->rev;
         if (shape_equal(next, previous)) {
           shape_free(next);
@@ -2091,7 +2146,7 @@ typedef struct {
   int role; /* 0=root, 1=photo, 2=title, 3=price, 4=quantity, 5=badge */
 } LayoutMemberRef;
 static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
-                                   GError **error) {
+                                   gboolean from_html, GError **error) {
   gboolean any_layout = FALSE;
   for (guint i = 0; i < orig->shapes->len && !any_layout; i++)
     if (((Shape *)orig->shapes->pdata[i])->layout)
@@ -2112,9 +2167,10 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
       g_hash_table_add(explicit_layout, (gpointer)jstr(c, "id", ""));
   }
 
-  /* Pass 1: Auto-detach pre-existing card_stack roots when delete or ungroup
-   * breaks a required membership relationship; preserve remaining geometry. */
-  for (guint i = 0; i < copy->shapes->len; i++) {
+  /* Pass 1: Auto-detach pre-existing card_stack roots when an explicit native
+   * delete or ungroup breaks membership. HTML replacement never silently
+   * detaches; incompatible HTML changes reject atomically in Pass 3. */
+  for (guint i = 0; !from_html && i < copy->shapes->len; i++) {
     Shape *root = copy->shapes->pdata[i];
     if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
       continue;
@@ -2357,8 +2413,10 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
   if (!ok)
     return FALSE;
 
-  /* Pass 4 (shared_instance): Auto-detach pre-existing instances when template
-   * is deleted/ungrouped or instance root/member group membership breaks. */
+  /* Pass 4 (shared_instance): Auto-detach pre-existing instances when an
+   * explicit native delete/ungroup breaks template or member membership.
+   * HTML replacement never silently detaches; incompatible HTML changes reject
+   * atomically in Pass 6. */
   GHashTable *explicit_shared = g_hash_table_new(g_str_hash, g_str_equal);
   for (guint i = 0; i < json_array_get_length(cmds); i++) {
     JsonNode *n = json_array_get_element(cmds, i);
@@ -2368,7 +2426,7 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
     if (!strcmp(jstr(c, "op", ""), "layout"))
       g_hash_table_add(explicit_shared, (gpointer)jstr(c, "id", ""));
   }
-  for (guint i = 0; i < copy->shapes->len; i++) {
+  for (guint i = 0; !from_html && i < copy->shapes->len; i++) {
     Shape *inst = copy->shapes->pdata[i];
     if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
       continue;
@@ -2707,16 +2765,21 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
       return FALSE;
     }
   }
-  if (!doc_layout_process(d, copy, cmds, error)) {
-    doc_free(copy);
-    return FALSE;
-  }
   if (html_id) {
     if (!html_stage(copy, d, html_id, html_page, desired, error)) {
       doc_free(copy);
       return FALSE;
     }
-  } else if (d->html_pages) {
+  }
+  if (!doc_layout_process(d, copy, cmds, html_id != NULL, error)) {
+    doc_free(copy);
+    return FALSE;
+  }
+  if (!doc_validate_layouts_array(copy->shapes, error)) {
+    doc_free(copy);
+    return FALSE;
+  }
+  if (!html_id && d->html_pages) {
     GHashTableIter it;
     gpointer key, value;
     g_hash_table_iter_init(&it, d->html_pages);

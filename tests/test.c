@@ -3155,6 +3155,172 @@ static void layout_shared_header_and_ten_screen_scale(void) {
   g_free(dir);
 }
 
+static void layout_html_replacement_invariants(void) {
+  Doc *d = card_stack_fixture();
+  /* 1. HTML-owned photo attached to card_stack */
+  JsonNode *objs1 = json_parse(
+      "[{\"id\":\"html-photo\",\"type\":\"rounded\",\"x\":36,\"y\":92,"
+      "\"w\":196,\"h\":80,\"fill\":\"#ff0000\",\"fill_opacity\":1,"
+      "\"_html_element\":\"#photo\"}]",
+      NULL);
+  HtmlPage *p1 = html_page_new("card-html", "<div id=\"photo\"></div>",
+                               json_node_get_array(objs1), 36, 92, 196, 80, 96,
+                               NULL);
+  g_assert_nonnull(p1);
+  g_assert_true(doc_apply_html(d, "card-html", p1, json_node_get_array(objs1),
+                               "test", FALSE, NULL));
+  html_page_unref(p1);
+  json_node_free(objs1);
+
+  apply(d,
+        "[{\"op\":\"update\",\"id\":\"html-photo\",\"changes\":{\"parent\":"
+        "\"grp-card\",\"screen\":\"menu\"}},"
+        "{\"op\":\"layout\",\"action\":\"attach\",\"kind\":\"card_stack\","
+        "\"id\":\"card-root\",\"padding\":12,\"gap\":8,\"badge_offset_x\":8,"
+        "\"badge_offset_y\":8,\"members\":{\"photo\":\"html-photo\","
+        "\"title\":\"card-title\",\"price\":\"card-price\","
+        "\"quantity\":\"card-qty\",\"badge\":\"card-badge\"}}]");
+  double root_h_before = doc_find(d, "card-root")->h;
+
+  /* Compatible HTML resume: update photo height 80 -> 130 reflows card + undoable. */
+  JsonNode *objs_ok = json_parse(
+      "[{\"id\":\"html-photo\",\"type\":\"rounded\",\"x\":36,\"y\":92,"
+      "\"w\":196,\"h\":130,\"fill\":\"#00ff00\",\"fill_opacity\":1,"
+      "\"_html_element\":\"#photo\"}]",
+      NULL);
+  HtmlPage *p_ok = html_page_new("card-html", "<div id=\"photo\" class=\"tall\"></div>",
+                                 json_node_get_array(objs_ok), 36, 92, 196, 130,
+                                 96, NULL);
+  g_assert_nonnull(p_ok);
+  g_assert_true(doc_apply_html(d, "card-html", p_ok, json_node_get_array(objs_ok),
+                               "test", TRUE, NULL));
+  g_assert_true(doc_apply_html(d, "card-html", p_ok, json_node_get_array(objs_ok),
+                               "test", FALSE, NULL));
+  html_page_unref(p_ok);
+  json_node_free(objs_ok);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->h,
+                                 root_h_before + 50, 1e-6);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->h, root_h_before,
+                                 1e-6);
+  g_assert_true(doc_undo(d, TRUE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->h,
+                                 root_h_before + 50, 1e-6);
+
+  /* Incompatible HTML resume deleting html-photo rejects atomically on dry-run & commit. */
+  guint64 rev_before = d->rev;
+  guint undo_before = d->undo.length;
+  char *snap_before = doc_serialize(d, NULL);
+  JsonNode *objs_bad = json_parse(
+      "[{\"id\":\"html-caption\",\"type\":\"text\",\"x\":36,\"y\":92,"
+      "\"w\":196,\"h\":28,\"label\":\"Photo removed\",\"_html_element\":\"#cap\"}]",
+      NULL);
+  HtmlPage *p_bad = html_page_new("card-html", "<p id=\"cap\">Photo removed</p>",
+                                  json_node_get_array(objs_bad), 36, 92, 196, 28,
+                                  96, NULL);
+  g_assert_nonnull(p_bad);
+  GError *err = NULL;
+  g_assert_false(doc_apply_html(d, "card-html", p_bad,
+                                json_node_get_array(objs_bad), "test", TRUE,
+                                &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  g_assert_false(doc_apply_html(d, "card-html", p_bad,
+                                json_node_get_array(objs_bad), "test", FALSE,
+                                &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  html_page_unref(p_bad);
+  json_node_free(objs_bad);
+  g_assert_cmpuint(d->rev, ==, rev_before);
+  g_assert_cmpuint(d->undo.length, ==, undo_before);
+  char *snap_after = doc_serialize(d, NULL);
+  g_assert_cmpstr(snap_before, ==, snap_after);
+  g_free(snap_before);
+  g_free(snap_after);
+
+  /* 2. HTML-owned shared_instance template part: compatible resize propagates, deletion rejects. */
+  JsonNode *h_objs = json_parse(
+      "[{\"id\":\"tpl-btn\",\"type\":\"rounded\",\"x\":180,\"y\":20,"
+      "\"w\":90,\"h\":36,\"fill\":\"#c86d3b\",\"fill_opacity\":1,"
+      "\"label\":\"Orders\",\"_html_element\":\"#orders\"}]",
+      NULL);
+  HtmlPage *hp = html_page_new("hdr-html", "<button id=\"orders\">Orders</button>",
+                               json_node_get_array(h_objs), 180, 20, 90, 36, 96,
+                               NULL);
+  g_assert_true(doc_apply_html(d, "hdr-html", hp, json_node_get_array(h_objs),
+                               "test", FALSE, NULL));
+  html_page_unref(hp);
+  json_node_free(h_objs);
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"s2\",\"type\":\"frame\","
+        "\"label\":\"S2\",\"x\":500,\"y\":0,\"w\":390,\"h\":400}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"th-root\",\"type\":\"rectangle\","
+        "\"parent\":\"th-g\",\"screen\":\"menu\",\"x\":16,\"y\":16,\"w\":350,\"h\":48}},"
+        "{\"op\":\"update\",\"id\":\"tpl-btn\",\"changes\":{\"parent\":\"th-g\","
+        "\"screen\":\"menu\",\"role\":\"cta\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"ih-root\",\"type\":\"rectangle\","
+        "\"parent\":\"ih-g\",\"screen\":\"s2\",\"x\":516,\"y\":16,\"w\":300,\"h\":48}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"ih-btn\",\"type\":\"rounded\","
+        "\"parent\":\"ih-g\",\"screen\":\"s2\",\"role\":\"cta\",\"x\":600,\"y\":20,"
+        "\"w\":60,\"h\":36,\"label\":\"Orders\"}},"
+        "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\","
+        "\"id\":\"ih-root\",\"template_id\":\"th-root\"}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "ih-btn")->w, 90, 1e-6);
+
+  /* Compatible HTML update resizes tpl-btn 90 -> 120 and propagates to ih-btn. */
+  JsonNode *h_ok = json_parse(
+      "[{\"id\":\"tpl-btn\",\"type\":\"rounded\",\"x\":180,\"y\":20,"
+      "\"w\":120,\"h\":36,\"fill\":\"#c86d3b\",\"fill_opacity\":1,"
+      "\"label\":\"Orders\",\"_html_element\":\"#orders\"}]",
+      NULL);
+  HtmlPage *hp_ok = html_page_new("hdr-html", "<button id=\"orders\" class=\"w\">Orders</button>",
+                                  json_node_get_array(h_ok), 180, 20, 120, 36,
+                                  96, NULL);
+  g_assert_true(doc_apply_html(d, "hdr-html", hp_ok, json_node_get_array(h_ok),
+                               "test", FALSE, NULL));
+  html_page_unref(hp_ok);
+  json_node_free(h_ok);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "ih-btn")->w, 120, 1e-6);
+
+  /* Incompatible HTML update deleting tpl-btn rejects atomically. */
+  guint64 rev2 = d->rev;
+  JsonNode *h_bad = json_parse(
+      "[{\"id\":\"other-el\",\"type\":\"text\",\"x\":180,\"y\":20,"
+      "\"w\":90,\"h\":28,\"label\":\"Gone\",\"_html_element\":\"#gone\"}]",
+      NULL);
+  HtmlPage *hp_bad = html_page_new("hdr-html", "<span id=\"gone\">Gone</span>",
+                                   json_node_get_array(h_bad), 180, 20, 90, 28,
+                                   96, NULL);
+  g_assert_false(doc_apply_html(d, "hdr-html", hp_bad, json_node_get_array(h_bad),
+                                "test", FALSE, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  html_page_unref(hp_bad);
+  json_node_free(h_bad);
+  g_assert_cmpuint(d->rev, ==, rev2);
+
+  /* Save and reopen verifies final file passes doc_load cleanly. */
+  char *dir = g_dir_make_tmp("ss-r1-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "r1.ldv.json", NULL);
+  g_assert_true(doc_save_as(d, path, NULL));
+  doc_free(d);
+  Doc *reopen = doc_new("Reopen");
+  g_assert_true(doc_load(reopen, path, &err));
+  g_assert_no_error(err);
+  g_assert_cmpfloat_with_epsilon(doc_find(reopen, "ih-btn")->w, 120, 1e-6);
+  doc_free(reopen);
+  const char *suf[] = {"", ".bak", ".v6.bak", ".pre-v6.bak", ".lock"};
+  for (int i = 0; i < 5; i++) {
+    char *p = g_strconcat(path, suf[i], NULL);
+    g_unlink(p);
+    g_free(p);
+  }
+  g_rmdir(dir);
+  g_free(path);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -3228,6 +3394,8 @@ int main(int argc, char **argv) {
                   render_detailed_text_metrics_and_staged_preview);
   g_test_add_func("/layout/shared-header-and-ten-screen-scale",
                   layout_shared_header_and_ten_screen_scale);
+  g_test_add_func("/layout/html-replacement-invariants",
+                  layout_html_replacement_invariants);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */
