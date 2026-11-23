@@ -274,11 +274,15 @@ Coordinates are world coordinates; zoom and panning never alter them.
     `.ldv.json` path (or restore it over `<path>`) to reopen the pre-upgrade
     format 1–5 drawing in an older SideSketch release.
   - **Corrupt vs. newer-version files:** if a supported file is unreadable or
-    corrupt, startup and Open recover the newest-revision valid backup across
-    `.v6.bak`, `.bak`, and `.pre-v6.bak` (breaking revision ties in that order),
-    preserving all valid backup bytes; if the restored file cannot be saved, its
-    contents remain open as dirty data for retry or Save As. Valid drawings
-    using a newer format version (`> 6`) check their document version before
+    corrupt, startup and Open recover the newest valid backup across
+    `.v6.bak`, `.bak`, and `.pre-v6.bak`: revision numbers order backups of the
+    same document ID, and backup timestamps (with `.bak > .v6.bak > .pre-v6.bak`
+    recency tie-breaking) order backups across different document IDs left by
+    Save As replacements, preserving all valid backup bytes; format-6 `.bak`
+    migration applies the same document-identity rule before unlinking `.bak`.
+    If the restored file cannot be saved, its contents remain open as dirty data
+    for retry or Save As. Valid drawings using any newer integer format version
+    (`> 6`, with no arbitrary upper cap) check their document version before
     shape-level validation, returning `UNSUPPORTED_VERSION` with upgrade
     guidance even when unfamiliar shapes or fields are present, and never
     trigger startup or explicit recovery, leaving both the newer drawing and all

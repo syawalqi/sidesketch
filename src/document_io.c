@@ -7,12 +7,44 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+typedef struct {
+  gboolean present;
+  gint64 sec;
+  gint64 nsec;
+} FileMtime;
+
+static FileMtime stat_mtime(const char *path) {
+  struct stat st;
+  if (!path || stat(path, &st) != 0)
+    return (FileMtime){0};
+  return (FileMtime){TRUE, (gint64)st.st_mtim.tv_sec,
+                     (gint64)st.st_mtim.tv_nsec};
+}
+
+static FileMtime sibling_mtime(FileTarget *target, const char *suffix) {
+  FileMtime m = {0};
+  m.present = file_target_sibling_mtime(target, suffix, &m.sec, &m.nsec);
+  return m;
+}
+
+static int compare_mtime(FileMtime a, FileMtime b) {
+  if (a.present != b.present)
+    return a.present ? 1 : -1;
+  if (a.sec != b.sec)
+    return a.sec > b.sec ? 1 : -1;
+  if (a.nsec != b.nsec)
+    return a.nsec > b.nsec ? 1 : -1;
+  return 0;
+}
+
 static gboolean parse_snapshot_meta(const char *data, gsize length, int *out_ver,
-                                    guint64 *out_rev) {
+                                    guint64 *out_rev, char **out_id) {
   if (out_ver)
     *out_ver = 0;
   if (out_rev)
     *out_rev = 0;
+  if (out_id)
+    *out_id = NULL;
   if (!data || strlen(data) != length)
     return FALSE;
   JsonNode *metadata = json_parse_metadata(data, NULL, NULL);
@@ -24,14 +56,16 @@ static gboolean parse_snapshot_meta(const char *data, gsize length, int *out_ver
     JsonNode *objects = json_object_has_member(o, "objects")
                             ? json_object_get_member(o, "objects")
                             : NULL;
-    if (isfinite(v) && floor(v) == v && v >= 1 && v <= 1000000 && objects &&
+    if (isfinite(v) && floor(v) == v && v >= 1 && objects &&
         JSON_NODE_HOLDS_ARRAY(objects)) {
       valid = TRUE;
       if (out_ver)
-        *out_ver = (int)v;
+        *out_ver = v > (double)INT_MAX ? INT_MAX : (int)v;
       if (out_rev && isfinite(r) && floor(r) == r && r >= 0 &&
           r <= 9007199254740990.)
         *out_rev = (guint64)r;
+      if (out_id)
+        *out_id = g_strdup(jstr(o, "id", "document"));
     }
   }
   if (metadata)
@@ -41,8 +75,38 @@ static gboolean parse_snapshot_meta(const char *data, gsize length, int *out_ver
 
 static int parse_snapshot_version(const char *data, gsize length) {
   int ver = 0;
-  parse_snapshot_meta(data, length, &ver, NULL);
+  parse_snapshot_meta(data, length, &ver, NULL, NULL);
   return ver;
+}
+
+/* Decide whether legacy .bak bytes (`leg_*`) should migrate into `slot` before
+ * removing `.bak`. Revision numbers only order snapshots with matching `id`. */
+static gboolean should_replace_slot(const char *leg_id, guint64 leg_rev,
+                                    FileMtime leg_mtime, gboolean slot_valid,
+                                    int slot_ver, const char *slot_id,
+                                    guint64 slot_rev, FileMtime slot_mtime,
+                                    gboolean wrote_slot,
+                                    gboolean preserve_backup,
+                                    const char *target_id) {
+  if (!slot_valid)
+    return TRUE;
+  if (slot_ver > 6)
+    return FALSE;
+  if (g_strcmp0(leg_id, slot_id) == 0)
+    return leg_rev > slot_rev ||
+           (!wrote_slot && !preserve_backup && leg_rev == slot_rev);
+  if (wrote_slot)
+    return FALSE;
+  if (target_id && *target_id) {
+    gboolean leg_is_target = g_strcmp0(leg_id, target_id) == 0;
+    gboolean slot_is_target = g_strcmp0(slot_id, target_id) == 0;
+    if (leg_is_target != slot_is_target)
+      return leg_is_target;
+  }
+  int mcmp = compare_mtime(leg_mtime, slot_mtime);
+  if (mcmp != 0)
+    return mcmp > 0;
+  return !preserve_backup;
 }
 
 static gboolean write_sibling_bytes(FileTarget *target, const char *suffix,
@@ -58,7 +122,7 @@ static gboolean write_sibling_bytes(FileTarget *target, const char *suffix,
 }
 
 static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
-                                     int target_format,
+                                     int target_format, const char *target_id,
                                      gboolean preserve_backup, GError **error) {
   FileTarget *target = file_target_open(path, NULL, error);
   if (!target)
@@ -93,38 +157,52 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
       ok = file_target_read_sibling(target, ".bak", LD_MAX_DOCUMENT, &leg,
                                     &leg_len, error);
       if (ok && leg) {
+        FileMtime leg_mtime = sibling_mtime(target, ".bak");
         int leg_ver = 0;
         guint64 leg_rev = 0;
-        parse_snapshot_meta(leg, leg_len, &leg_ver, &leg_rev);
-        if (leg_ver >= 1 && leg_ver <= 5) {
+        char *leg_id = NULL;
+        gboolean leg_valid = parse_snapshot_meta(leg, leg_len, &leg_ver,
+                                                 &leg_rev, &leg_id);
+        gboolean keep_legacy = leg_valid && leg_ver > 6;
+        if (leg_valid && leg_ver >= 1 && leg_ver <= 5) {
           char *pre = NULL;
           gsize pre_len = 0;
           int pre_ver = 0;
           guint64 pre_rev = 0;
-          if (file_target_read_sibling(target, ".pre-v6.bak", LD_MAX_DOCUMENT,
+          char *pre_id = NULL;
+          FileMtime pre_mtime = sibling_mtime(target, ".pre-v6.bak");
+          gboolean pre_valid =
+              file_target_read_sibling(target, ".pre-v6.bak", LD_MAX_DOCUMENT,
                                        &pre, &pre_len, NULL) &&
-              pre)
-            parse_snapshot_meta(pre, pre_len, &pre_ver, &pre_rev);
+              pre &&
+              parse_snapshot_meta(pre, pre_len, &pre_ver, &pre_rev, &pre_id);
           g_free(pre);
-          if (pre_ver < 1 || pre_ver > 6 || leg_rev > pre_rev ||
-              (!wrote_pre && leg_rev == pre_rev))
+          if (should_replace_slot(leg_id, leg_rev, leg_mtime, pre_valid,
+                                  pre_ver, pre_id, pre_rev, pre_mtime,
+                                  wrote_pre, preserve_backup, target_id))
             ok = write_sibling_bytes(target, ".pre-v6.bak", leg, leg_len,
                                      error);
-        } else if (leg_ver == 6) {
+          g_free(pre_id);
+        } else if (leg_valid && leg_ver == 6) {
           char *v6 = NULL;
           gsize v6_len = 0;
           int v6_ver = 0;
           guint64 v6_rev = 0;
-          if (file_target_read_sibling(target, ".v6.bak", LD_MAX_DOCUMENT, &v6,
+          char *v6_id = NULL;
+          FileMtime v6_mtime = sibling_mtime(target, ".v6.bak");
+          gboolean v6_valid =
+              file_target_read_sibling(target, ".v6.bak", LD_MAX_DOCUMENT, &v6,
                                        &v6_len, NULL) &&
-              v6)
-            parse_snapshot_meta(v6, v6_len, &v6_ver, &v6_rev);
+              v6 && parse_snapshot_meta(v6, v6_len, &v6_ver, &v6_rev, &v6_id);
           g_free(v6);
-          if (v6_ver < 1 || v6_ver > 6 || leg_rev > v6_rev ||
-              (!preserve_backup && !wrote_v6 && leg_rev == v6_rev))
+          if (should_replace_slot(leg_id, leg_rev, leg_mtime, v6_valid, v6_ver,
+                                  v6_id, v6_rev, v6_mtime, wrote_v6,
+                                  preserve_backup, target_id))
             ok = write_sibling_bytes(target, ".v6.bak", leg, leg_len, error);
+          g_free(v6_id);
         }
-        if (ok)
+        g_free(leg_id);
+        if (ok && !keep_legacy)
           ok = file_target_unlink_sibling(target, ".bak", error);
       }
       g_free(leg);
@@ -144,13 +222,17 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
 gboolean doc_write_snapshot(const char *path, const char *data,
                             GError **error) {
   gsize len = strlen(data);
-  int target_format = parse_snapshot_version(data, len);
+  int target_format = 0;
+  char *target_id = NULL;
+  parse_snapshot_meta(data, len, &target_format, NULL, &target_id);
   if (target_format <= 0)
     target_format = 1;
   GPtrArray *parts =
       g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
   g_ptr_array_add(parts, g_bytes_new_static(data, len));
-  gboolean ok = write_snapshot_parts(path, parts, target_format, FALSE, error);
+  gboolean ok = write_snapshot_parts(path, parts, target_format, target_id,
+                                     FALSE, error);
+  g_free(target_id);
   g_ptr_array_unref(parts);
   return ok;
 }
@@ -158,7 +240,8 @@ gboolean doc_write_segments(const char *path, DocSnapshot *snapshot,
                             GError **error) {
   return write_snapshot_parts(path, snapshot->parts,
                               snapshot->format > 0 ? snapshot->format : 1,
-                              snapshot->preserve_backup, error);
+                              snapshot->doc_id, snapshot->preserve_backup,
+                              error);
 }
 gboolean doc_save(Doc *d, GError **error) {
   if (!d->path)
@@ -203,6 +286,41 @@ gboolean doc_has_backup(const char *path) {
   }
   return FALSE;
 }
+typedef struct {
+  Doc *doc;
+  guint slot; /* 0 = .v6.bak, 1 = .bak, 2 = .pre-v6.bak */
+  FileMtime mtime;
+  FileMtime doc_mtime;
+} RecoveryCandidate;
+
+/* Slot recency tie-breaker across different documents: `.pre-v6.bak` is a
+ * pre-upgrade tier; `.bak` cannot remain from an earlier document once a
+ * format-6 save has replaced it, so `.bak` outranks `.v6.bak` on tie. */
+static int cross_doc_slot_rank(guint slot) {
+  if (slot == 1)
+    return 0; /* .bak */
+  if (slot == 0)
+    return 1; /* .v6.bak */
+  return 2;   /* .pre-v6.bak */
+}
+
+static gboolean recovery_candidate_better(const RecoveryCandidate *cand,
+                                          const RecoveryCandidate *best) {
+  if (!best)
+    return TRUE;
+  if (g_strcmp0(cand->doc->id, best->doc->id) == 0) {
+    if (cand->doc->rev != best->doc->rev)
+      return cand->doc->rev > best->doc->rev;
+    if (cand->doc->format != best->doc->format)
+      return cand->doc->format > best->doc->format;
+    return cand->slot < best->slot;
+  }
+  int mcmp = compare_mtime(cand->doc_mtime, best->doc_mtime);
+  if (mcmp != 0)
+    return mcmp > 0;
+  return cross_doc_slot_rank(cand->slot) < cross_doc_slot_rank(best->slot);
+}
+
 Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
   *saved = FALSE;
   int newer = 0;
@@ -220,7 +338,8 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
     return NULL;
   }
   const char *sufs[] = {".v6.bak", ".bak", ".pre-v6.bak"};
-  Doc *best = NULL;
+  RecoveryCandidate candidates[G_N_ELEMENTS(sufs)] = {0};
+  guint count = 0;
   GError *last_err = NULL;
   for (guint i = 0; i < G_N_ELEMENTS(sufs); i++) {
     char *backup = g_strconcat(path, sufs[i], NULL);
@@ -228,30 +347,35 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
       g_free(backup);
       continue;
     }
+    FileMtime mtime = stat_mtime(backup);
     Doc *cand = doc_new("Recovered drawing");
     GError *cand_err = NULL;
     gboolean loaded = doc_load_unlocked(cand, backup, &cand_err);
     g_free(backup);
     if (loaded) {
       g_clear_error(&cand_err);
-      if (!best || cand->rev > best->rev ||
-          (cand->rev == best->rev && cand->format > best->format)) {
-        doc_free(best);
-        best = cand;
-      } else {
-        doc_free(cand);
-      }
+      candidates[count++] = (RecoveryCandidate){
+          .doc = cand, .slot = i, .mtime = mtime, .doc_mtime = mtime};
     } else {
-      if (!best) {
-        g_clear_error(&last_err);
-        last_err = cand_err;
-      } else {
-        g_clear_error(&cand_err);
-      }
+      g_clear_error(&last_err);
+      last_err = cand_err;
       doc_free(cand);
     }
   }
-  if (!best) {
+  for (guint i = 0; i < count; i++) {
+    for (guint j = 0; j < count; j++) {
+      if (g_strcmp0(candidates[i].doc->id, candidates[j].doc->id) == 0 &&
+          compare_mtime(candidates[j].mtime, candidates[i].doc_mtime) > 0)
+        candidates[i].doc_mtime = candidates[j].mtime;
+    }
+  }
+  int best_idx = -1;
+  for (guint i = 0; i < count; i++) {
+    if (best_idx < 0 ||
+        recovery_candidate_better(&candidates[i], &candidates[best_idx]))
+      best_idx = (int)i;
+  }
+  if (best_idx < 0) {
     doc_free(guard);
     if (last_err)
       g_propagate_error(error, last_err);
@@ -259,6 +383,10 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
       fail(error, "No readable backup found for '%s'", path);
     return NULL;
   }
+  Doc *best = candidates[best_idx].doc;
+  for (guint i = 0; i < count; i++)
+    if ((int)i != best_idx)
+      doc_free(candidates[i].doc);
   g_clear_error(&last_err);
   best->lock_fd = guard->lock_fd;
   guard->lock_fd = -1;

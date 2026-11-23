@@ -182,6 +182,21 @@ gboolean file_target_read_sibling(FileTarget *parent, const char *suffix,
   g_free(view.name);
   return ok;
 }
+gboolean file_target_sibling_mtime(FileTarget *parent, const char *suffix,
+                                   gint64 *out_sec, gint64 *out_nsec) {
+  *out_sec = 0;
+  *out_nsec = 0;
+  char *name = g_strconcat(parent->name, suffix, NULL);
+  struct stat st;
+  gboolean ok =
+      fstatat(parent->directory, name, &st, 0) == 0 && S_ISREG(st.st_mode);
+  if (ok) {
+    *out_sec = (gint64)st.st_mtim.tv_sec;
+    *out_nsec = (gint64)st.st_mtim.tv_nsec;
+  }
+  g_free(name);
+  return ok;
+}
 gboolean file_target_unlink_sibling(FileTarget *parent, const char *suffix,
                                     GError **error) {
   char *name = g_strconcat(parent->name, suffix, NULL);

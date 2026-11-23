@@ -69,6 +69,7 @@ typedef struct {
   gsize size;
   int format;
   gboolean preserve_backup;
+  char *doc_id;
 } DocSnapshot;
 GQuark ld_doc_error_quark(void);
 #define LD_DOC_ERROR (ld_doc_error_quark())

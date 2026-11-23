@@ -1390,6 +1390,184 @@ static void recovery_prefers_newest_revision_and_preserves_bytes(void) {
   g_free(dir);
 }
 
+static void save_as_identity_and_version_range(void) {
+  char *dir = g_dir_make_tmp("ss-saveas-vrange-io-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "replaced.ldv.json", NULL);
+  char *bak = g_strconcat(path, ".bak", NULL);
+  char *v6bak = g_strconcat(path, ".v6.bak", NULL);
+  char *prev6 = g_strconcat(path, ".pre-v6.bak", NULL);
+
+  /* 1. Old drawing at `path`: .pre-v6.bak at rev 49 (f5), .v6.bak and primary
+   * at rev 50 (f6). */
+  Doc *old_doc = doc_new("Old Drawing");
+  g_free(old_doc->id);
+  old_doc->id = g_strdup("old-drawing");
+  g_assert_true(doc_lock(old_doc, path, NULL));
+  JsonNode *oc = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"r-old\",\"type\":\"rectangle\","
+      "\"x\":10,\"y\":10,\"w\":80,\"h\":40,\"role\":\"hero\"}}]",
+      NULL);
+  g_assert_true(doc_apply(old_doc, json_node_get_array(oc), "test", NULL));
+  json_node_free(oc);
+  old_doc->rev = 49;
+  old_doc->format = 5;
+  {
+    /* Seed .pre-v6.bak cleanly at rev 49, then save format 6 at rev 50 & 51. */
+    char *s49 = doc_serialize(old_doc, NULL);
+    g_assert_nonnull(s49);
+    g_assert_true(g_file_set_contents(prev6, s49, -1, NULL));
+    g_free(s49);
+  }
+  old_doc->rev = 50;
+  old_doc->format = 6;
+  g_assert_true(doc_save(old_doc, NULL));
+  g_assert_true(doc_save(old_doc, NULL)); /* Wait for .v6.bak at rev 50 */
+  g_usleep(2000);
+  {
+    /* Ensure primary is at rev 50 f6 and .v6.bak is rev 50 f6 before Save As. */
+    char *cur = NULL;
+    gsize cur_len = 0;
+    g_assert_true(g_file_get_contents(path, &cur, &cur_len, NULL));
+    g_assert_true(g_file_set_contents(v6bak, cur, cur_len, NULL));
+    g_free(cur);
+  }
+  doc_free(old_doc);
+
+  /* 2. Replace via doc_save_as with a format-2 drawing (distinct id), edit to
+   * rev 2, save -> .bak holds replacement rev 1, .v6.bak holds old rev 50. */
+  g_usleep(2000);
+  Doc *rep = doc_new("Replacement Drawing");
+  JsonNode *rc1 = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"r-new\",\"type\":\"rectangle\","
+      "\"x\":20,\"y\":20,\"w\":120,\"h\":60,\"label\":\"Rep Rev1\"}}]",
+      NULL);
+  g_assert_true(doc_apply(rep, json_node_get_array(rc1), "test", NULL));
+  json_node_free(rc1);
+  g_assert_cmpint(rep->format, ==, 2);
+  g_assert_cmpuint(rep->rev, ==, 1);
+  GError *err = NULL;
+  g_assert_true(doc_save_as(rep, path, &err));
+  g_assert_no_error(err);
+
+  g_usleep(2000);
+  JsonNode *rc2 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r-new\",\"changes\":{\"label\":\"Rep Rev2\"}}]",
+      NULL);
+  g_assert_true(doc_apply(rep, json_node_get_array(rc2), "test", NULL));
+  json_node_free(rc2);
+  g_assert_cmpuint(rep->rev, ==, 2);
+  g_assert_true(doc_save(rep, &err));
+  g_assert_no_error(err);
+  char *rep_id = g_strdup(rep->id);
+  doc_free(rep);
+
+  gchar *bak_bytes = NULL, *v6_bytes = NULL, *pre_bytes = NULL;
+  gsize bak_len = 0, v6_len = 0, pre_len = 0;
+  g_assert_true(g_file_get_contents(bak, &bak_bytes, &bak_len, NULL));
+  g_assert_true(g_file_get_contents(v6bak, &v6_bytes, &v6_len, NULL));
+  g_assert_true(g_file_get_contents(prev6, &pre_bytes, &pre_len, NULL));
+
+  /* Corrupt primary: recovery MUST pick replacement rev 1 (.bak), NOT old rev
+   * 50 (.v6.bak), and MUST preserve all sidecar backups byte-identically. */
+  g_assert_true(g_file_set_contents(path, "{corrupt replacement", -1, NULL));
+  gboolean saved = FALSE;
+  Doc *rec = doc_recover(path, &saved, &err);
+  g_assert_nonnull(rec);
+  g_assert_no_error(err);
+  g_assert_true(saved);
+  g_assert_cmpstr(rec->id, ==, rep_id);
+  g_assert_cmpuint(rec->rev, ==, 1);
+  g_assert_cmpint(rec->format, ==, 2);
+  g_assert_cmpstr(doc_find(rec, "r-new")->label, ==, "Rep Rev1");
+
+  gchar *cur_bak = NULL, *cur_v6 = NULL, *cur_pre = NULL;
+  gsize cur_bak_len = 0, cur_v6_len = 0, cur_pre_len = 0;
+  g_assert_true(g_file_get_contents(bak, &cur_bak, &cur_bak_len, NULL));
+  g_assert_cmpuint(cur_bak_len, ==, bak_len);
+  g_assert_cmpmem(cur_bak, cur_bak_len, bak_bytes, bak_len);
+  g_free(cur_bak);
+  g_assert_true(g_file_get_contents(v6bak, &cur_v6, &cur_v6_len, NULL));
+  g_assert_cmpuint(cur_v6_len, ==, v6_len);
+  g_assert_cmpmem(cur_v6, cur_v6_len, v6_bytes, v6_len);
+  g_free(cur_v6);
+  g_assert_true(g_file_get_contents(prev6, &cur_pre, &cur_pre_len, NULL));
+  g_assert_cmpuint(cur_pre_len, ==, pre_len);
+  g_assert_cmpmem(cur_pre, cur_pre_len, pre_bytes, pre_len);
+  g_free(cur_pre);
+
+  /* 3. Format-6 migration must NOT let old-drawing rev 49 in .pre-v6.bak block
+   * migrating replacement's own rev 1 .bak into .pre-v6.bak! */
+  JsonNode *rc3 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r-new\",\"changes\":{\"role\":\"hero\"}}]",
+      NULL);
+  g_assert_true(doc_apply(rec, json_node_get_array(rc3), "test", NULL));
+  json_node_free(rc3);
+  g_assert_cmpint(rec->format, ==, 6);
+  /* Simulate having only old-drawing rev 49 in .pre-v6.bak while .bak has
+   * replacement rev 1 and current primary is already format 6. */
+  g_assert_true(doc_save(rec, &err)); /* First format-6 save puts rev 1 in .pre-v6.bak */
+  g_assert_no_error(err);
+  g_assert_true(g_file_set_contents(bak, bak_bytes, bak_len, NULL));
+  g_assert_true(g_file_set_contents(prev6, pre_bytes, pre_len, NULL));
+  JsonNode *rc4 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r-new\",\"changes\":{\"label\":\"Rep Rev3\"}}]",
+      NULL);
+  g_assert_true(doc_apply(rec, json_node_get_array(rc4), "test", NULL));
+  json_node_free(rc4);
+  g_assert_true(doc_save(rec, &err));
+  g_assert_no_error(err);
+  doc_free(rec);
+
+  expect_exists(bak, FALSE);
+  g_assert_true(g_file_get_contents(prev6, &cur_pre, &cur_pre_len, NULL));
+  g_assert_cmpuint(cur_pre_len, ==, bak_len);
+  g_assert_cmpmem(cur_pre, cur_pre_len, bak_bytes, bak_len);
+  g_free(cur_pre);
+
+  /* 4. Format-7 / 1,000,000 / 1,000,001 / 3,000,000,000 boundary check:
+   * doc_load and doc_recover MUST refuse recovery across the full range. */
+  g_assert_true(g_file_set_contents(bak, bak_bytes, bak_len, NULL));
+  const char *versions[] = {"1000000", "1000001", "3000000000"};
+  for (guint i = 0; i < G_N_ELEMENTS(versions); i++) {
+    char *future = g_strdup_printf(
+        "{\"objects\":[{\"id\":\"u%u\",\"type\":\"future_table\",\"rows\":2}],"
+        "\"version\":%s,\"id\":\"fut-%s\",\"name\":\"Future\",\"revision\":1}",
+        i, versions[i], versions[i]);
+    g_assert_true(g_file_set_contents(path, future, -1, NULL));
+    Doc *probe = doc_new("Future Probe");
+    g_assert_false(doc_load(probe, path, &err));
+    g_assert_true(
+        g_error_matches(err, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+    g_assert_nonnull(strstr(err->message, "upgrade"));
+    g_clear_error(&err);
+    doc_free(probe);
+
+    saved = FALSE;
+    g_assert_null(doc_recover(path, &saved, &err));
+    g_assert_false(saved);
+    g_assert_true(
+        g_error_matches(err, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+    g_clear_error(&err);
+
+    gchar *after = NULL;
+    g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+    g_assert_cmpstr(after, ==, future);
+    g_free(after);
+    g_free(future);
+  }
+
+  g_free(rep_id);
+  g_free(bak_bytes);
+  g_free(v6_bytes);
+  g_free(pre_bytes);
+  g_free(path);
+  g_free(bak);
+  g_free(v6bak);
+  g_free(prev6);
+  remove_tree(dir);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -1410,5 +1588,7 @@ int main(int argc, char **argv) {
                   format6_upgrade_backup_and_future_version_guard);
   g_test_add_func("/io/recovery-prefers-newest-revision-and-preserves-bytes",
                   recovery_prefers_newest_revision_and_preserves_bytes);
+  g_test_add_func("/io/save-as-identity-and-version-range",
+                  save_as_identity_and_version_range);
   return g_test_run();
 }

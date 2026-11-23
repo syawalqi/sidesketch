@@ -303,6 +303,36 @@ class SavedOpenTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(fut_bak.read_bytes()).hexdigest(), h_bak)
         self.assertEqual(hashlib.sha256(fut_v6bak.read_bytes()).hexdigest(), h_v6)
 
+        # 4. Version above the old 1,000,000 cap (1,000,001) also returns UNSUPPORTED_VERSION
+        fut_path.write_text(json.dumps({
+            "objects": [{"id": "u2", "type": "future_table", "columns": 6}],
+            "version": 1000001,
+            "id": "future-v1m1-doc",
+            "name": "Future Schema 1000001",
+            "revision": 2,
+        }))
+        h_doc_hi = hashlib.sha256(fut_path.read_bytes()).hexdigest()
+        ex_hi = subprocess.run([BIN, "export", str(fut_path), "--output", str(self.app.root / "fut-hi.svg")],
+                               text=True, capture_output=True, env=self.app.env, timeout=15)
+        self.assertNotEqual(ex_hi.returncode, 0)
+        self.assertIn("UNSUPPORTED_VERSION", ex_hi.stderr + ex_hi.stdout)
+        self.assertIn("upgrade", (ex_hi.stderr + ex_hi.stdout).lower())
+        for proto in ("2025-11-25", "2026-07-28"):
+            client = MCP(self.app.env, version=proto)
+            try:
+                reply = client.call("open_canvas", path=str(fut_path))
+                self.assertNotIn("error", reply, reply)
+                res = reply["result"]
+                self.assertTrue(res["isError"], reply)
+                sc = res["structuredContent"]
+                self.assertEqual(sc["code"], "UNSUPPORTED_VERSION", reply)
+                self.assertIn("upgrade", sc["message"].lower(), reply)
+            finally:
+                client.close()
+        self.assertEqual(hashlib.sha256(fut_path.read_bytes()).hexdigest(), h_doc_hi)
+        self.assertEqual(hashlib.sha256(fut_bak.read_bytes()).hexdigest(), h_bak)
+        self.assertEqual(hashlib.sha256(fut_v6bak.read_bytes()).hexdigest(), h_v6)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

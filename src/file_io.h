@@ -11,6 +11,8 @@ FileTarget *file_target_sibling(FileTarget *parent, const char *suffix,
 gboolean file_target_read_sibling(FileTarget *parent, const char *suffix,
                                   gsize maximum, char **data, gsize *length,
                                   GError **error);
+gboolean file_target_sibling_mtime(FileTarget *parent, const char *suffix,
+                                   gint64 *out_sec, gint64 *out_nsec);
 gboolean file_target_unlink_sibling(FileTarget *parent, const char *suffix,
                                     GError **error);
 int file_target_fd(FileTarget *target);

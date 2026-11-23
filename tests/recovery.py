@@ -293,6 +293,143 @@ class RecoveryTests(unittest.TestCase):
     def test_failed_recovery_write_preserves_newer_bak_and_older_v6bak(self):
         self._run_downgraded_backup_recovery(True)
 
+    def test_save_as_recovery_prefers_replacement_doc_and_preserves_backups(self):
+        """Replacing an older format-6 rev-50 drawing with a rev-2 format-2 drawing must recover replacement rev 1."""
+        with tempfile.TemporaryDirectory(prefix='ss-saveas-rec-') as root:
+            root = Path(root)
+            directory = root / 'drawing'
+            directory.mkdir()
+            source = directory / 'replaced.ldv.json'
+            bak = Path(str(source) + '.bak')
+            v6bak = Path(str(source) + '.v6.bak')
+            prev6 = Path(str(source) + '.pre-v6.bak')
+
+            old_prev6 = json.dumps({
+                'version': 5, 'id': 'old-drawing', 'name': 'Old drawing',
+                'revision': 49, 'objects': [],
+            })
+            old_v6 = json.dumps({
+                'version': 6, 'id': 'old-drawing', 'name': 'Old drawing',
+                'revision': 50,
+                'objects': [{'id': 'o1', 'type': 'rectangle', 'x': 10, 'y': 10, 'w': 60, 'h': 40, 'role': 'hero'}],
+            })
+            prev6.write_text(old_prev6)
+            v6bak.write_text(old_v6)
+            time.sleep(0.01)
+
+            # Save a distinct-ID replacement drawing at rev 1, then rev 2 through real BIN
+            source.write_text(json.dumps({
+                'version': 2, 'id': '7ee36811-09c0-4fec-95d4-b9779d182361',
+                'name': 'Replacement drawing', 'revision': 0, 'objects': [],
+            }))
+            env = os.environ | {'XDG_CONFIG_HOME': str(root / 'config'),
+                                'XDG_DATA_HOME': str(root / 'data')}
+            with (root / 'prep_stderr').open('w+') as log:
+                process = subprocess.Popen([BIN, str(source)], env=env, stdout=subprocess.DEVNULL, stderr=log)
+                sock, state = find_app_socket(process.pid, time.monotonic() + 5)
+                try:
+                    self.assertIsNotNone(state)
+                    conn = Connection(sock)
+                    try:
+                        r1 = conn.request(
+                            method='apply', document=state['id'], generation=state['generation'],
+                            expected_revision=0,
+                            commands=[{'op': 'create', 'shape': {
+                                'id': 'rep-r1', 'type': 'rectangle', 'x': 20, 'y': 20, 'w': 100, 'h': 50, 'label': 'Rep Rev1'}}])
+                        self.assertTrue(r1['ok'], r1)
+                        st = conn.request(method='state')['result']
+                        self.assertEqual(st['revision'], 1)
+                        self.assertTrue(conn.request(
+                            method='save', document=st['id'], generation=st['generation'])['ok'])
+
+                        obj_rev = next(o['revision'] for o in st['objects'] if o['id'] == 'rep-r1')
+                        r2 = conn.request(
+                            method='apply', document=st['id'], generation=st['generation'],
+                            expected_revision=st['revision'],
+                            commands=[{'op': 'update', 'id': 'rep-r1', 'expected_revision': obj_rev,
+                                       'changes': {'label': 'Rep Rev2'}}])
+                        self.assertTrue(r2['ok'], r2)
+                        st = conn.request(method='state')['result']
+                        self.assertEqual(st['revision'], 2)
+                        self.assertTrue(conn.request(
+                            method='save', document=st['id'], generation=st['generation'])['ok'])
+                    finally:
+                        conn.close()
+                finally:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    if state:
+                        (SOCKET_DIR / f'live-{state["session"]}.sock').unlink(missing_ok=True)
+
+            self.assertTrue(bak.exists())
+            self.assertEqual(json.loads(bak.read_text())['id'], '7ee36811-09c0-4fec-95d4-b9779d182361')
+            self.assertEqual(json.loads(bak.read_text())['revision'], 1)
+            bak_sha = sha256(bak)
+            v6_sha = sha256(v6bak)
+            pre_sha = sha256(prev6)
+            bak_bytes = bak.read_bytes()
+
+            source.write_text('{corrupt replacement rev 2')
+            with (root / 'recover_stderr').open('w+') as log:
+                process = subprocess.Popen([BIN, str(source)], env=env, stdout=subprocess.DEVNULL, stderr=log)
+                state = None
+                try:
+                    sock, state = find_app_socket(process.pid, time.monotonic() + 5)
+                    self.assertIsNotNone(state)
+                    self.assertEqual(state['id'], '7ee36811-09c0-4fec-95d4-b9779d182361')
+                    self.assertEqual(state['revision'], 1)
+                    self.assertFalse(state['dirty'])
+                    self.assertEqual(source.read_bytes(), bak_bytes)
+                    self.assertEqual(sha256(bak), bak_sha)
+                    self.assertEqual(sha256(v6bak), v6_sha)
+                    self.assertEqual(sha256(prev6), pre_sha)
+                finally:
+                    if process.poll() is None:
+                        os.kill(process.pid, signal.SIGKILL)
+                    process.wait(timeout=3)
+                    if state:
+                        (SOCKET_DIR / f'live-{state["session"]}.sock').unlink(missing_ok=True)
+
+    def test_startup_preserves_future_version_above_one_million(self):
+        """Desktop startup must refuse recovery and preserve primaries across version 1000000, 1000001, and 3000000000."""
+        for ver in (1000000, 1000001, 3000000000):
+            with self.subTest(version=ver):
+                with tempfile.TemporaryDirectory(prefix=f'ss-fut-{ver}-') as root:
+                    root = Path(root)
+                    source = root / 'future.ldv.json'
+                    backup = Path(str(source) + '.bak')
+                    backup.write_text(json.dumps({
+                        'version': 5, 'id': 'future-drawing', 'name': 'Old backup',
+                        'revision': 0, 'objects': [],
+                    }))
+                    source.write_text(json.dumps({
+                        'version': ver, 'id': 'future-drawing', 'name': 'Future drawing',
+                        'revision': 1, 'objects': [{'id': 'u1', 'type': 'future_table'}],
+                    }))
+                    src_sha = sha256(source)
+                    bak_sha = sha256(backup)
+                    env = os.environ | {'XDG_CONFIG_HOME': str(root / 'config'),
+                                        'XDG_DATA_HOME': str(root / 'data')}
+                    with (root / 'stderr').open('w+') as log:
+                        process = subprocess.Popen([BIN, str(source)], env=env, stdout=subprocess.DEVNULL, stderr=log)
+                        state = None
+                        try:
+                            sock, state = find_app_socket(process.pid, time.monotonic() + 5)
+                            self.assertIsNotNone(state)
+                            self.assertNotEqual(state['path'], str(source))
+                            self.assertEqual(sha256(source), src_sha)
+                            self.assertEqual(sha256(backup), bak_sha)
+                        finally:
+                            if process.poll() is None:
+                                os.kill(process.pid, signal.SIGKILL)
+                            process.wait(timeout=3)
+                            if state:
+                                (SOCKET_DIR / f'live-{state["session"]}.sock').unlink(missing_ok=True)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

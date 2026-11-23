@@ -1964,6 +1964,10 @@ static void incremental_load_atomic(void) {
       "\"future_chart\",\"rows\":3}]}",
       "{\"objects\":[{\"id\":\"u2\",\"type\":\"quantum_table\",\"bad\":true}],"
       "\"version\":8,\"id\":\"f8\"}",
+      "{\"objects\":[{\"id\":\"u3\",\"type\":\"future_table\",\"rows\":2}],"
+      "\"version\":1000001,\"id\":\"f1m1\"}",
+      "{\"objects\":[{\"id\":\"u4\",\"type\":\"future_table\",\"rows\":2}],"
+      "\"version\":3000000000,\"id\":\"f3b\"}",
   };
   for (guint i = 0; i < G_N_ELEMENTS(future_shapes); i++) {
     g_file_set_contents(path, future_shapes[i], -1, NULL);

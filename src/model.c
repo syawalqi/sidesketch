@@ -1056,6 +1056,7 @@ void doc_snapshot_free(DocSnapshot *snapshot) {
   if (!snapshot)
     return;
   g_ptr_array_unref(snapshot->parts);
+  g_free(snapshot->doc_id);
   g_free(snapshot);
 }
 DocSnapshot *doc_snapshot(Doc *d, GError **error) {
@@ -1075,6 +1076,7 @@ DocSnapshot *doc_snapshot(Doc *d, GError **error) {
   snapshot->size = strlen(prefix) + 2;
   snapshot->format = MAX(d->format, doc_required_format(d));
   snapshot->preserve_backup = d->preserve_backup;
+  snapshot->doc_id = g_strdup(d->id);
   g_ptr_array_add(snapshot->parts, g_bytes_new_take(prefix, strlen(prefix)));
   GBytes *comma = g_bytes_new_static(",", 1);
   for (guint i = 0; i < d->shapes->len; i++) {
@@ -1476,17 +1478,24 @@ static gboolean doc_load_internal(Doc *d, const char *path, gboolean acquire_loc
   JsonObject *o = json_node_get_object(n);
   JsonNode *on = member(o, "objects");
   double ver = jnum(o, "version", 0);
-  if (isfinite(ver) && floor(ver) == ver && ver > 6 && ver <= 1000000 && on &&
+  if (isfinite(ver) && floor(ver) == ver && ver > 6 && on &&
       JSON_NODE_HOLDS_ARRAY(on)) {
     if (loaded)
       load_array_free(loaded);
     json_node_free(n);
     g_clear_error(error);
-    g_set_error(
-        error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION,
-        "UNSUPPORTED_VERSION: Drawing uses newer format version %.0f (this "
-        "SideSketch supports formats 1-6); upgrade SideSketch to open it",
-        ver);
+    if (ver <= 9007199254740990.)
+      g_set_error(
+          error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION,
+          "UNSUPPORTED_VERSION: Drawing uses newer format version %.0f (this "
+          "SideSketch supports formats 1-6); upgrade SideSketch to open it",
+          ver);
+    else
+      g_set_error(
+          error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION,
+          "UNSUPPORTED_VERSION: Drawing uses newer format version %.6g (this "
+          "SideSketch supports formats 1-6); upgrade SideSketch to open it",
+          ver);
     return FALSE;
   }
   if (loaded && loaded->error) {
