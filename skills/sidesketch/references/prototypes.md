@@ -63,15 +63,27 @@ or first frame. Width fits without enlargement above 100%; tall screens scroll.
 Back restores the prior scroll, Restart returns to the preview's initial screen,
 and Escape restores the editor view and selection. History is bounded to 100 steps.
 
-Use actual native UI interaction when available to verify the intended click
-paths. Inspecting valid metadata alone does not prove that the screen looks good
-or every link was clicked. If native interaction is unavailable, review scoped
-images and links, and report that playback remains for the user to verify.
-There is no MCP Play tool. During playback state reports `mode:"preview"` and
-`active_screen`; edits and camera changes return BUSY. Inspection, history, saving,
-and static exports remain available. Do not repeatedly retry a BUSY mutation.
+Use actual native Play verification to test authored click paths:
+
+- On SideSketch 1.1+, MCP and `bridge agent` expose four native preview tools:
+  `start_preview` (optional `frame_id`), `activate_preview_control` (`control_id`
+  plus `preview_revision`), `preview_back` (`preview_revision`), and
+  `exit_preview` (`preview_revision`). They reuse the native transition and
+  scroll-restoration handler, keep preview state out of document revisions and
+  undo history, and restore the editor camera/selection on exit.
+- Pass the latest `preview_revision` returned by discovery, inspection, or the
+  prior preview call; stale or wrong-screen controls fail safely.
+- During playback, state reports `mode:"preview"`, `active_screen`,
+  `preview_revision`, and `can_go_back`; document edits and camera changes
+  return `BUSY` until `exit_preview`. Do not repeatedly retry a `BUSY` mutation.
+- On older editors (`< 1.1.0`) that lack the preview tools, review scoped images
+  and interaction links and report that interactive Play verification remains
+  for the user.
+- ID activation tests authored navigation semantics; use native pointer tests
+  separately when verifying hit targets or occlusion.
 
 Save with `save_canvas`. Keep the editable drawing as the source; SVG/PNG and
 Figma handoff remain static and do not carry SideSketch interactions. This is a
 native navigation prototype, with no working forms, JavaScript, animations,
-nested frames, responsive auto-layout, or interactive website export.
+nested frames, or interactive website export. For persistent `card_stack` and
+`shared_instance` header layouts on SideSketch 1.1+, see [layout.md](layout.md).

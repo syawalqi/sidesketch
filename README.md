@@ -2,6 +2,14 @@
 
 A native Linux drawing app inspired by LazyDraw. C23 + GTK 4 + Cairo/Pango,
 with an embedded local agent bridge. No browser or terminal window is needed.
+Version `1.1.0-dev` expands the shared MCP and CLI catalog to 21 tools with
+native Play preview controls (`start_preview`, `activate_preview_control`,
+`preview_back`, `exit_preview`), explicit edit outcomes and 256 KiB expanded
+byte preflight, Home/editor realized renderer reporting, opt-in rendered text
+ink/font-run metrics and bounded pairwise `spacing_checks`, opt-in staged
+`dry_run` + `preview_changes` previews, and format-6 persistent `card_stack`
+product-card reflow, semantic `role` filtering, and bounded `shared_instance`
+header geometry sharing (with Properties UI controls and clipboard v4 handling).
 Version `1.0.0-dev` modernizes the build to `-std=c23` and GTK 4 (`GtkDrawingArea`,
 event controllers, async `GtkAlertDialog`/`GtkFileDialog`, virtualized
 `GtkListView` navigator, and Cairo fallback software rendering), adds `--renderer`

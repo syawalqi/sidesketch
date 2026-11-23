@@ -52,9 +52,12 @@ assign a new parent to a whole screen and break its recipe group membership.
 
 Arrange related controls as rows, columns, or grids, then position each section
 within the planned screen. Alignment and distribution do not resize elements.
-Layout is a one-time operation; editing text does not reflow its neighboring
-controls. Inspect and correct spacing after changes. Use `apply_edits` to resize
-panels or reposition individual recipe members when a precise repair is needed.
+One-time `arrange` / `compose` layouts do not reflow after text edits; inspect
+and correct spacing after changes, or on SideSketch 1.1+ attach a persistent
+`card_stack` (for product cards) or link a `shared_instance` header (for
+multi-screen headers) and label repeatable parts with semantic `role` values
+(see [layout.md](layout.md)). Use `apply_edits` to resize panels or reposition
+individual recipe members when a precise repair is needed.
 
 ## Adapt useful Figma practices
 

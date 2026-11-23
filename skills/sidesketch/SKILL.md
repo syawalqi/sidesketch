@@ -51,20 +51,29 @@ the user's editors and connections.
   [diagrams.md](references/diagrams.md).
 - Screens, forms, dashboards, and UI wireframes:
   [wireframes.md](references/wireframes.md).
-- Clickable app flows and connected screen frames (SideSketch 0.6+):
-  [prototypes.md](references/prototypes.md).
+- Clickable app flows and connected screen frames (SideSketch 0.6+; native MCP
+  preview controls in 1.1+): [prototypes.md](references/prototypes.md).
 - Agent-authored HTML/CSS for editable UI pages (SideSketch 0.4+):
   [html.md](references/html.md). Read it when using the HTML workflow; native artwork
   edits pause HTML replacement and must be preserved.
+- Schema-first validation, edit outcomes, byte preflight, spacing checks,
+  proposed previews, persistent `card_stack` layouts, semantic `role` filters,
+  and `shared_instance` headers (SideSketch 1.1+):
+  [layout.md](references/layout.md).
 
 When the user asks to try HTML in SideSketch, create the page through
 `compose_html` (or `bridge compose-html`). Ordinary shape composition alone does
 not demonstrate HTML authoring. Source is saved inside the drawing.
 
-Inspect the existing composition or supplied reference first. Establish a small
-set of text, spacing, surface, border, and accent roles before building. Reuse
-existing conventions. These are shared choices applied through style patches;
-SideSketch has no persistent design tokens or constraint-based auto-layout.
+Inspect the existing composition or supplied reference first. Check
+`editor_version` and consult the live tool schemas (`sidesketch bridge tools`)
+before constructing unfamiliar arguments (for example: shape outline `width` vs
+vector `stroke_width`, `#RRGGBB` hex colors, `stroke_opacity`, native `M/L/C/Z`
+vectors vs HTML/SVG normalization, and frame property restrictions). Reuse
+existing conventions. SideSketch 1.1+ supports bounded persistent `card_stack`
+layouts, semantic `role` filtering, and `shared_instance` header geometry
+sharing (format 6), while remaining an explicit native shape editor rather than
+an arbitrary nested constraint engine; older editors use one-time style patches.
 
 Build coherent sections from editable shapes. Use `compose` for primitives and
 button/input/card recipes; `arrange` for rows, columns, grids, alignment, and
@@ -89,19 +98,29 @@ step. Mutations are sequential; do not issue concurrent writes to the canvas.
 
 On `CONFLICT` or a document switch, inspect again and reconsider the remaining
 work. On `BUSY`, wait for the affected human interaction to finish. A cancelled
-or disconnected write may already have committed: inspect before retrying. A
-successful `dry_run` validates commands; its image shows the current canvas,
-not the proposed layout. Never clear an existing drawing to start over without
-an explicit request. Inspect shared history before undoing another transaction.
+or disconnected write may already have committed: inspect before retrying.
+Verify `outcome` (`validated`/`no_change`/`applied`) and `created_count` /
+`updated_count` / `deleted_count` on edit replies rather than assuming transport
+success created objects. Use `dry_run: true` to preflight `expanded_bytes`
+against the 256 KiB / 1,000-command caps (and split on `EXPANDED_SIZE_LIMIT`).
+Plain `dry_run: true` returns the current canvas image; on SideSketch 1.1+, add
+`preview_changes: true` on `apply_edits` with `dry_run: true` to inspect a
+staged proposed preview without mutating live state. Never clear an existing
+drawing to start over without an explicit request. Inspect shared history before
+undoing another transaction.
 
 ## Review and finish
 
-Inspect the full composition with an image, then use object/group/region previews
-where body text is too small to judge. Pair visual evidence with measured facts:
+Inspect the full composition with an image, then use object/group/frame/region
+previews where body text is too small to judge. Pair visual evidence with
+measured facts:
 
 - Check all pages (`next_offset` until `-1`); warnings apply only to returned
   objects. Compare `effective_font_size` with the intended size and check
-  `overflow`, not just whether commands succeeded.
+  `overflow`, not just whether commands succeeded. On SideSketch 1.1+, request
+  `include_text_metrics: true` and targeted `spacing_checks` (see
+  [layout.md](references/layout.md)) to verify real text-ink gaps and font
+  fallback runs separately from overflow.
 - Look for text and arrow overlaps, clipped content, awkward wrapping, cramped
   notes, inconsistent alignment, weak contrast, and unintended placeholders.
   An overlap between an input frame and its own text is intentional; judge the

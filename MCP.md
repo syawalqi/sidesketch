@@ -1,12 +1,26 @@
-# SideSketch MCP (0.6)
+# SideSketch MCP (1.1)
 
-The existing 17 tools also author screen frames and click interactions; no new
-tool is required. See [PROTOTYPING.md](PROTOTYPING.md) and the frame fields in
-[BRIDGE.md](BRIDGE.md). `inspect_canvas`/`focus_canvas` support `frame` scopes,
-and composition recipes accept `screen`. State includes `mode` (`editor` or
-`preview`), `active_screen`, and `prototype_editing`. Preview is started through
-the native Play control. During playback, document mutations and camera changes
-return BUSY; inspection, history, saving and static exports remain available.
+SideSketch 1.1 expands the shared MCP and `bridge agent` catalog to **21 tools**
+(retaining all 17 existing tools and signatures, plus 4 native Play preview
+controls: `start_preview`, `activate_preview_control`, `preview_back`,
+`exit_preview`). Ordinary edit tools now report explicit `outcome`
+(`validated`/`no_change`/`applied`), committed `created_count` / `updated_count`
+/ `deleted_count`, `metadata_only`, and dry-run `expanded_bytes` /
+`command_count` preflight metrics (`EXPANDED_SIZE_LIMIT` above 256 KiB).
+`inspect_canvas` adds opt-in `include_text_metrics` (`line_count`, world
+`text_ink`, `requested_font`, `resolved_fonts`, `font_runs`), bounded
+`spacing_checks` (max 100 pairs), exact `role` filtering, and
+`inherited_geometry` reporting. `apply_edits` adds opt-in `preview_changes`
+(`dry_run: true` only) and the typed `layout` command (`card_stack` and
+`shared_instance`, drawing format 6). See [PROTOTYPING.md](PROTOTYPING.md),
+[BRIDGE.md](BRIDGE.md), and
+[skills/sidesketch/references/layout.md](skills/sidesketch/references/layout.md).
+
+`inspect_canvas`/`focus_canvas` support `frame` scopes, and composition recipes
+accept `screen`. State includes `mode` (`editor` or `preview`),
+`active_screen`, `preview_revision`, `can_go_back`, and `prototype_editing`.
+During playback, document mutations and camera changes return BUSY; inspection,
+history, saving, static exports, and preview controls remain available.
 
 SideSketch exposes local tools through `sidesketch mcp`. The executable speaks
 JSON-RPC on stdin/stdout and uses the existing private Unix-socket bridge to the
@@ -83,8 +97,8 @@ Undo remains chronological across authors, so inspect history before using it.
 | `list_canvases` | Discover sessions, document identities and editor versions |
 | `create_canvas` | Open a separate empty canvas, preserving other windows |
 | `open_canvas` | Open an existing absolute drawing path, or reuse its live canvas |
-| `inspect_canvas` | Read objects, text facts, group bounds and a PNG |
-| `apply_edits` | Batch native create/update/move/resize/connect/group/reorder/delete commands |
+| `inspect_canvas` | Read objects, text/font-run metrics, spacing checks, role filters, group bounds and a PNG |
+| `apply_edits` | Batch native create/update/move/resize/connect/group/reorder/delete/unframe/layout commands, with optional `dry_run` + `preview_changes` |
 | `compose` | Create primitives and recipes with an optional row/column/grid layout |
 | `compose_html` | Generate/update native objects from saved native-2 HTML/CSS; canvas revisions pause replacement |
 | `inspect_html` | Read one page's saved source, element mapping and paused state |
@@ -96,6 +110,10 @@ Undo remains chronological across authors, so inspect history before using it.
 | `save_canvas` | Save the editable `.ldv.json` document durably |
 | `export_canvas` | Export SVG, PNG or text to an explicit path |
 | `focus_canvas` | Deliberately frame the document, object, group, viewport or region |
+| `start_preview` | Enter native Play at an explicit `frame_id` or the default starting screen |
+| `activate_preview_control` | Activate an authored `navigate`/`back` control on the active Play screen (checked by `preview_revision`) |
+| `preview_back` | Go back in native Play history, restoring scroll (checked by `preview_revision`) |
+| `exit_preview` | Leave native Play and restore editor camera, selection, and chrome (checked by `preview_revision`) |
 
 ### Opening saved drawings
 
@@ -228,4 +246,4 @@ Tests use temporary canvases/settings, real subprocess pipes, modern/legacy MCP,
 and inline-image decoding. Python is a development dependency only. Client
 registration and measured resource results are recorded in `VALIDATION.md`.
 
-Native paint/vector fields and HTML profile migration are documented in [HTML.md](HTML.md). Tool count remains 16; `bridge tools` is the authoritative schema.
+Native paint/vector fields and HTML profile migration are documented in [HTML.md](HTML.md). The catalog exposes 21 tools; `sidesketch bridge tools` is the authoritative schema.

@@ -6,7 +6,7 @@
 #include <json-glib/json-glib.h>
 #include <math.h>
 
-#define LD_VERSION "1.0.0-dev"
+#define LD_VERSION "1.1.0-dev"
 #define LD_MIN_ZOOM 0.00001
 #define LD_MAX_ZOOM 8.0
 #define LD_MAX_CAMERA 1000000000.0

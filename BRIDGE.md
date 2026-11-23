@@ -1,5 +1,16 @@
 # Local agent interface, version 1
 
+SideSketch 1.1 extends the shared agent catalog (`bridge agent <tool>` and
+`sidesketch mcp`) to 21 tools, adding `start_preview`,
+`activate_preview_control`, `preview_back`, and `exit_preview` (bounded by
+transient `preview_revision`), explicit edit outcomes and dry-run byte preflight
+(`EXPANDED_SIZE_LIMIT`), opt-in `include_text_metrics` and `spacing_checks` on
+`inspect_canvas`, opt-in staged `preview_changes` (`dry_run: true` only) on
+`apply_edits`, semantic `role` fields and exact `role` inspection filtering, and
+the typed `{"op":"layout",...}` command for format-6 persistent `card_stack`
+and `shared_instance` header geometry. Older format 1–5 drawings retain their
+existing formats and semantics; format-6 metadata requires a 1.1+ reader.
+
 Screen frames use shape type `frame`, with the name in `label` and dimensions in
 `x/y/w/h`. Assign ordinary objects with `screen: FRAME_ID`; existing `parent`
 groups remain flat and cannot span screens. Moving a frame moves its contents;

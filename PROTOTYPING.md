@@ -79,10 +79,19 @@ and interactions for retained IDs; new members inherit an existing page's unifor
 screen assignment. Native geometry edits still pause HTML replacement. Inspect
 before resuming, and resize the screen explicitly if the HTML page height changes.
 
-Play remains a native UI control. Inspect state to see `mode:"preview"` and
-`active_screen`; mutations and viewport changes return BUSY until preview exits.
-Use `save_canvas` to save successfully before handing the design over.
+Play can be driven either natively in the UI or (in SideSketch 1.1+) via the
+shared MCP and `bridge agent` preview tools: `start_preview`,
+`activate_preview_control`, `preview_back`, and `exit_preview`. All four reuse
+the native transition and scroll-restoration handler, track a transient
+monotonic `preview_revision`, keep preview state out of document revisions and
+undo history, and restore the editor camera, selection, and chrome on exit.
+Inspect state to see `mode:"preview"`, `active_screen`, `preview_revision`, and
+`can_go_back`; document mutations and viewport changes return BUSY until
+preview exits. Use `save_canvas` to save successfully before handing the design
+over.
 
-Screen/prototype drawings use format 5 in the existing `.ldv.json` files. Older
-drawings still open; existing formats remain in use when no new features need
-format 5. Older SideSketch releases reject format-5 files.
+Screen/prototype drawings use format 5 in the existing `.ldv.json` files (or
+format 6 when persistent `card_stack`, `role`, or `shared_instance` layout
+metadata is present). Older drawings still open; existing formats remain in use
+when no new features need a newer format. Older SideSketch releases reject newer
+format files.
