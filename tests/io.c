@@ -1049,6 +1049,205 @@ static void draft_rollback_recovery(void) {
   g_free(dir);
 }
 
+static void format6_upgrade_backup_and_future_version_guard(void) {
+  char *dir = g_dir_make_tmp("ss-r2-io-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "upgrade.ldv.json", NULL);
+  char *bak = g_strconcat(path, ".bak", NULL);
+  char *v6bak = g_strconcat(path, ".v6.bak", NULL);
+  char *prev6 = g_strconcat(path, ".pre-v6.bak", NULL);
+
+  /* 1. Format 5 saves keep normal .bak behavior. */
+  Doc *d = doc_new("Upgrade Doc");
+  g_assert_true(doc_lock(d, path, NULL));
+  JsonNode *c1 = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"f1\",\"type\":\"frame\","
+      "\"label\":\"S1\",\"x\":0,\"y\":0,\"w\":390,\"h\":600}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c1), "test", NULL));
+  json_node_free(c1);
+  g_assert_cmpint(d->format, ==, 5);
+  g_assert_true(doc_save(d, NULL));
+  JsonNode *c2 = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"r1\",\"type\":\"rectangle\","
+      "\"screen\":\"f1\",\"x\":20,\"y\":20,\"w\":120,\"h\":40}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c2), "test", NULL));
+  json_node_free(c2);
+  g_assert_true(doc_save(d, NULL));
+  expect_exists(path, TRUE);
+  expect_exists(bak, TRUE);
+  expect_exists(v6bak, FALSE);
+  expect_exists(prev6, FALSE);
+
+  gchar *f5_bytes = NULL;
+  gsize f5_len = 0;
+  g_assert_true(g_file_get_contents(path, &f5_bytes, &f5_len, NULL));
+
+  /* 2a. Failed upgrade during .pre-v6.bak commit (IO_RENAME call 0) leaves
+   * format-5 drawing and legacy .bak completely intact. */
+  JsonNode *c3 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r1\",\"changes\":{\"role\":\"hero\"}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c3), "test", NULL));
+  json_node_free(c3);
+  g_assert_cmpint(d->format, ==, 6);
+  file_io_test_fail(IO_RENAME, 0);
+  GError *err = NULL;
+  g_assert_false(doc_save(d, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  file_io_test_reset();
+  expect_exists(bak, TRUE);
+  expect_exists(prev6, FALSE);
+
+  /* 2b. Failed upgrade on final drawing rename (IO_RENAME call 1, after
+   * .pre-v6.bak commit & .bak removal) still leaves format-5 drawing intact
+   * and preserves the exact format-5 copy at .pre-v6.bak. */
+  file_io_test_fail(IO_RENAME, 1);
+  g_assert_false(doc_save(d, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  file_io_test_reset();
+  gchar *after_fail = NULL;
+  gsize after_fail_len = 0;
+  g_assert_true(g_file_get_contents(path, &after_fail, &after_fail_len, NULL));
+  g_assert_cmpuint(after_fail_len, ==, f5_len);
+  g_assert_cmpmem(after_fail, after_fail_len, f5_bytes, f5_len);
+  g_free(after_fail);
+  expect_exists(prev6, TRUE);
+  expect_exists(bak, FALSE);
+
+  /* 3. Successful first upgrade to format 6 moves format-5 backup to
+   * .pre-v6.bak and removes legacy .bak before committing format 6. */
+  g_assert_true(doc_save(d, &err));
+  g_assert_no_error(err);
+  expect_exists(path, TRUE);
+  expect_exists(bak, FALSE);
+  expect_exists(prev6, TRUE);
+  expect_exists(v6bak, FALSE);
+  gchar *pre_bytes = NULL;
+  gsize pre_len = 0;
+  g_assert_true(g_file_get_contents(prev6, &pre_bytes, &pre_len, NULL));
+  g_assert_cmpuint(pre_len, ==, f5_len);
+  g_assert_cmpmem(pre_bytes, pre_len, f5_bytes, f5_len);
+  g_free(pre_bytes);
+  g_free(f5_bytes);
+
+  /* 4. Repeated format-6 save rotates previous format-6 save into .v6.bak,
+   * keeps .bak absent, and preserves .pre-v6.bak untouched. */
+  gchar *v6_first = NULL;
+  gsize v6_first_len = 0;
+  g_assert_true(g_file_get_contents(path, &v6_first, &v6_first_len, NULL));
+  JsonNode *c4 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r1\",\"changes\":{\"label\":\"Saved v6\"}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c4), "test", NULL));
+  json_node_free(c4);
+  g_assert_true(doc_save(d, &err));
+  g_assert_no_error(err);
+  expect_exists(bak, FALSE);
+  expect_exists(v6bak, TRUE);
+  expect_exists(prev6, TRUE);
+  gchar *v6bak_bytes = NULL;
+  gsize v6bak_len = 0;
+  g_assert_true(g_file_get_contents(v6bak, &v6bak_bytes, &v6bak_len, NULL));
+  g_assert_cmpuint(v6bak_len, ==, v6_first_len);
+  g_assert_cmpmem(v6bak_bytes, v6bak_len, v6_first, v6_first_len);
+  g_free(v6bak_bytes);
+  g_free(v6_first);
+  doc_free(d);
+
+  /* 5. Corrupt format-6 drawing recovers cleanly from .v6.bak. */
+  g_assert_true(g_file_set_contents(path, "{corrupt", -1, NULL));
+  gboolean saved = FALSE;
+  Doc *rec = doc_recover(path, &saved, &err);
+  g_assert_no_error(err);
+  g_assert_nonnull(rec);
+  g_assert_true(saved);
+  g_assert_cmpint(rec->format, ==, 6);
+  g_assert_cmpstr(doc_find(rec, "r1")->role, ==, "hero");
+  expect_exists(bak, FALSE);
+  expect_exists(v6bak, TRUE);
+  doc_free(rec);
+
+  /* 6. Future format 7 returns distinct LD_DOC_ERROR_UNSUPPORTED_VERSION and
+   * refuses recovery while preserving both drawing and backup bytes. */
+  const char *v7 = "{\"version\":7,\"id\":\"future\",\"name\":\"Future\",\"revision\":1,\"objects\":[]}";
+  g_assert_true(g_file_set_contents(path, v7, -1, NULL));
+  Doc *future = doc_new("Future");
+  g_assert_false(doc_load(future, path, &err));
+  g_assert_true(
+      g_error_matches(err, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+  g_clear_error(&err);
+  doc_free(future);
+  saved = FALSE;
+  g_assert_null(doc_recover(path, &saved, &err));
+  g_assert_false(saved);
+  g_assert_true(
+      g_error_matches(err, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+  g_clear_error(&err);
+  gchar *still_v7 = NULL;
+  g_assert_true(g_file_get_contents(path, &still_v7, NULL, NULL));
+  g_assert_cmpstr(still_v7, ==, v7);
+  g_free(still_v7);
+
+  /* 7. Save As overwrite of an existing format-5 destination (with .bak)
+   * preserves destination's format-5 bytes in .pre-v6.bak and removes .bak. */
+  char *sa_dest = g_build_filename(dir, "save-as-dest.ldv.json", NULL);
+  char *sa_bak = g_strconcat(sa_dest, ".bak", NULL);
+  char *sa_prev6 = g_strconcat(sa_dest, ".pre-v6.bak", NULL);
+  Doc *dest_f5 = doc_new("Dest F5");
+  g_assert_true(doc_lock(dest_f5, sa_dest, NULL));
+  JsonNode *cd = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"f1\",\"type\":\"frame\","
+      "\"label\":\"D\",\"x\":0,\"y\":0,\"w\":300,\"h\":400}}]",
+      NULL);
+  g_assert_true(doc_apply(dest_f5, json_node_get_array(cd), "test", NULL));
+  json_node_free(cd);
+  g_assert_true(doc_save(dest_f5, NULL));
+  g_assert_true(doc_save(dest_f5, NULL));
+  doc_free(dest_f5);
+  expect_exists(sa_dest, TRUE);
+  expect_exists(sa_bak, TRUE);
+  gchar *dest_f5_bytes = NULL;
+  gsize dest_f5_len = 0;
+  g_assert_true(
+      g_file_get_contents(sa_dest, &dest_f5_bytes, &dest_f5_len, NULL));
+  Doc *src_v6 = doc_new("Src V6");
+  JsonNode *cs = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"s1\",\"type\":\"rectangle\","
+      "\"x\":10,\"y\":10,\"w\":80,\"h\":40,\"role\":\"hero\"}}]",
+      NULL);
+  g_assert_true(doc_apply(src_v6, json_node_get_array(cs), "test", NULL));
+  json_node_free(cs);
+  g_assert_cmpint(src_v6->format, ==, 6);
+  g_assert_true(doc_lock(src_v6, sa_dest, &err));
+  g_assert_no_error(err);
+  g_assert_true(doc_save(src_v6, &err));
+  g_assert_no_error(err);
+  doc_free(src_v6);
+  expect_exists(sa_bak, FALSE);
+  expect_exists(sa_prev6, TRUE);
+  gchar *sa_pre_bytes = NULL;
+  gsize sa_pre_len = 0;
+  g_assert_true(
+      g_file_get_contents(sa_prev6, &sa_pre_bytes, &sa_pre_len, NULL));
+  g_assert_cmpuint(sa_pre_len, ==, dest_f5_len);
+  g_assert_cmpmem(sa_pre_bytes, sa_pre_len, dest_f5_bytes, dest_f5_len);
+  g_free(sa_pre_bytes);
+  g_free(dest_f5_bytes);
+  g_free(sa_dest);
+  g_free(sa_bak);
+  g_free(sa_prev6);
+
+  g_free(path);
+  g_free(bak);
+  g_free(v6bak);
+  g_free(prev6);
+  remove_tree(dir);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -1065,5 +1264,7 @@ int main(int argc, char **argv) {
                   draft_replacement_during_cleanup);
   g_test_add_func("/io/draft-preclaim-identity", draft_preclaim_identity);
   g_test_add_func("/io/draft-rollback-recovery", draft_rollback_recovery);
+  g_test_add_func("/io/format6-upgrade-backup-and-future-version-guard",
+                  format6_upgrade_backup_and_future_version_guard);
   return g_test_run();
 }

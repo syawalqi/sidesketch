@@ -2900,8 +2900,8 @@ static void layout_card_stack_persistence_format6(void) {
 
   const char *paths[] = {path, copy_path, v5_path};
   for (int i = 0; i < 3; i++) {
-    const char *suf[] = {"", ".bak", ".lock", ".bak.lock"};
-    for (int j = 0; j < 4; j++) {
+    const char *suf[] = {"", ".bak", ".v6.bak", ".pre-v6.bak", ".lock", ".bak.lock", ".v6.bak.lock"};
+    for (int j = 0; j < 7; j++) {
       char *p = g_strconcat(paths[i], suf[j], NULL);
       g_unlink(p);
       g_free(p);

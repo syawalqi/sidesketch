@@ -67,8 +67,14 @@ typedef struct Shape {
 typedef struct {
   GPtrArray *parts; /* immutable GBytes, safe to hand to a save worker */
   gsize size;
+  int format;
   gboolean preserve_backup;
 } DocSnapshot;
+GQuark ld_doc_error_quark(void);
+#define LD_DOC_ERROR (ld_doc_error_quark())
+enum {
+  LD_DOC_ERROR_UNSUPPORTED_VERSION = 1,
+};
 typedef struct {
   char *before, *after;
   char *actor;
@@ -432,3 +438,5 @@ void bridge_client_cancel(GCancellable *cancel);
 
 /* Normal desktop recovery only; strict connector opening never calls this. */
 Doc *doc_recover(const char *path, gboolean *saved, GError **error);
+gboolean doc_has_backup(const char *path);
+gboolean doc_is_newer_version(const char *path, int *out_version);

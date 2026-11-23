@@ -172,6 +172,30 @@ FileTarget *file_target_sibling(FileTarget *parent, const char *suffix,
   file_target_free(t);
   return NULL;
 }
+gboolean file_target_read_sibling(FileTarget *parent, const char *suffix,
+                                  gsize maximum, char **data, gsize *length,
+                                  GError **error) {
+  FileTarget view = {0};
+  view.directory = parent->directory;
+  view.name = g_strconcat(parent->name, suffix, NULL);
+  gboolean ok = file_target_read(&view, maximum, data, length, error);
+  g_free(view.name);
+  return ok;
+}
+gboolean file_target_unlink_sibling(FileTarget *parent, const char *suffix,
+                                    GError **error) {
+  char *name = g_strconcat(parent->name, suffix, NULL);
+  gboolean ok = TRUE;
+  if (unlinkat(parent->directory, name, 0) < 0) {
+    if (errno != ENOENT)
+      ok = fail(error, "Cannot remove legacy backup '%s': %s", name,
+                g_strerror(errno));
+  } else {
+    ok = sync_directory(parent->directory, error);
+  }
+  g_free(name);
+  return ok;
+}
 int file_target_fd(FileTarget *target) { return target->fd; }
 gboolean file_target_write(FileTarget *t, const void *bytes, gsize size,
                            GError **error) {

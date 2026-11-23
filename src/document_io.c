@@ -7,7 +7,40 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int parse_snapshot_version(const char *data, gsize length) {
+  if (!data || strlen(data) != length)
+    return 0;
+  JsonNode *metadata = json_parse_metadata(data, NULL, NULL);
+  int ver = 0;
+  if (metadata && JSON_NODE_HOLDS_OBJECT(metadata)) {
+    JsonObject *o = json_node_get_object(metadata);
+    double v = jnum(o, "version", 0);
+    JsonNode *objects = json_object_has_member(o, "objects")
+                            ? json_object_get_member(o, "objects")
+                            : NULL;
+    if (isfinite(v) && floor(v) == v && v >= 1 && v <= 1000000 && objects &&
+        JSON_NODE_HOLDS_ARRAY(objects))
+      ver = (int)v;
+  }
+  if (metadata)
+    json_node_free(metadata);
+  return ver;
+}
+
+static gboolean write_sibling_bytes(FileTarget *target, const char *suffix,
+                                    const char *data, gsize length,
+                                    GError **error) {
+  FileTarget *backup = file_target_sibling(target, suffix, error);
+  gboolean ok = backup && file_target_write(backup, data, length, error) &&
+                file_target_commit(backup, error);
+  file_target_free(backup);
+  if (!ok)
+    g_prefix_error(error, "Drawing not replaced; backup update failed: ");
+  return ok;
+}
+
 static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
+                                     int target_format,
                                      gboolean preserve_backup, GError **error) {
   FileTarget *target = file_target_open(path, NULL, error);
   if (!target)
@@ -22,26 +55,59 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
   gsize length = 0;
   if (ok && !preserve_backup)
     ok = file_target_read(target, LD_MAX_DOCUMENT, &old, &length, error);
-  if (ok && old && strlen(old) == length) {
-    JsonNode *metadata = json_parse_metadata(old, NULL, NULL);
-    if (metadata && JSON_NODE_HOLDS_OBJECT(metadata)) {
-      JsonObject *o = json_node_get_object(metadata);
-      double version = jnum(o, "version", 0);
-      JsonNode *objects = json_object_has_member(o, "objects")
-                              ? json_object_get_member(o, "objects")
-                              : NULL;
-      if (version >= 1 && version <= 6 && floor(version) == version &&
-          objects && JSON_NODE_HOLDS_ARRAY(objects)) {
-        FileTarget *backup = file_target_sibling(target, ".bak", error);
-        ok = backup && file_target_write(backup, old, length, error) &&
-             file_target_commit(backup, error);
-        file_target_free(backup);
-        if (!ok)
-          g_prefix_error(error, "Drawing not replaced; backup update failed: ");
-      }
+  int old_ver = (ok && old) ? parse_snapshot_version(old, length) : 0;
+  if (ok && target_format >= 6) {
+    /* Format-6 saves keep backups at .v6.bak and pre-upgrade legacy saves at
+     * .pre-v6.bak, and remove any legacy .bak BEFORE committing format 6 so an
+     * older 1.0.0-dev reader can never auto-recover a legacy .bak over it. */
+    gboolean wrote_pre = FALSE;
+    gboolean wrote_v6 = FALSE;
+    if (!preserve_backup && old_ver == 6) {
+      ok = write_sibling_bytes(target, ".v6.bak", old, length, error);
+      wrote_v6 = ok;
+    } else if (!preserve_backup && old_ver >= 1 && old_ver <= 5) {
+      ok = write_sibling_bytes(target, ".pre-v6.bak", old, length, error);
+      wrote_pre = ok;
     }
-    if (metadata)
-      json_node_free(metadata);
+    if (ok) {
+      char *leg = NULL;
+      gsize leg_len = 0;
+      ok = file_target_read_sibling(target, ".bak", LD_MAX_DOCUMENT, &leg,
+                                    &leg_len, error);
+      if (ok && leg) {
+        int leg_ver = parse_snapshot_version(leg, leg_len);
+        if (leg_ver >= 1 && leg_ver <= 5 && !wrote_pre) {
+          char *pre = NULL;
+          gsize pre_len = 0;
+          gboolean have_pre =
+              file_target_read_sibling(target, ".pre-v6.bak", LD_MAX_DOCUMENT,
+                                       &pre, &pre_len, NULL) &&
+              pre != NULL;
+          g_free(pre);
+          if (!have_pre)
+            ok = write_sibling_bytes(target, ".pre-v6.bak", leg, leg_len,
+                                     error);
+        } else if (leg_ver == 6 && !wrote_v6) {
+          char *v6 = NULL;
+          gsize v6_len = 0;
+          gboolean have_v6 =
+              file_target_read_sibling(target, ".v6.bak", LD_MAX_DOCUMENT, &v6,
+                                       &v6_len, NULL) &&
+              v6 != NULL;
+          g_free(v6);
+          if (!have_v6)
+            ok = write_sibling_bytes(target, ".v6.bak", leg, leg_len, error);
+        }
+        if (ok)
+          ok = file_target_unlink_sibling(target, ".bak", error);
+      }
+      g_free(leg);
+    }
+  } else if (ok && !preserve_backup) {
+    if (old_ver >= 1 && old_ver <= 5)
+      ok = write_sibling_bytes(target, ".bak", old, length, error);
+    else if (old_ver == 6)
+      ok = write_sibling_bytes(target, ".v6.bak", old, length, error);
   }
   g_free(old);
   if (ok)
@@ -51,17 +117,22 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
 }
 gboolean doc_write_snapshot(const char *path, const char *data,
                             GError **error) {
+  gsize len = strlen(data);
+  int target_format = parse_snapshot_version(data, len);
+  if (target_format <= 0)
+    target_format = 1;
   GPtrArray *parts =
       g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
-  g_ptr_array_add(parts, g_bytes_new_static(data, strlen(data)));
-  gboolean ok = write_snapshot_parts(path, parts, FALSE, error);
+  g_ptr_array_add(parts, g_bytes_new_static(data, len));
+  gboolean ok = write_snapshot_parts(path, parts, target_format, FALSE, error);
   g_ptr_array_unref(parts);
   return ok;
 }
 gboolean doc_write_segments(const char *path, DocSnapshot *snapshot,
                             GError **error) {
-  return write_snapshot_parts(path, snapshot->parts, snapshot->preserve_backup,
-                              error);
+  return write_snapshot_parts(path, snapshot->parts,
+                              snapshot->format > 0 ? snapshot->format : 1,
+                              snapshot->preserve_backup, error);
 }
 gboolean doc_save(Doc *d, GError **error) {
   if (!d->path)
@@ -77,13 +148,74 @@ gboolean doc_save(Doc *d, GError **error) {
   }
   return ok;
 }
+gboolean doc_is_newer_version(const char *path, int *out_version) {
+  if (!path || !*path)
+    return FALSE;
+  gchar *raw = NULL;
+  gsize len = 0;
+  if (!g_file_get_contents(path, &raw, &len, NULL))
+    return FALSE;
+  int ver = parse_snapshot_version(raw, len);
+  g_free(raw);
+  if (ver > 6) {
+    if (out_version)
+      *out_version = ver;
+    return TRUE;
+  }
+  return FALSE;
+}
+gboolean doc_has_backup(const char *path) {
+  if (!path || !*path)
+    return FALSE;
+  const char *sufs[] = {".v6.bak", ".bak", ".pre-v6.bak"};
+  for (guint i = 0; i < G_N_ELEMENTS(sufs); i++) {
+    char *p = g_strconcat(path, sufs[i], NULL);
+    gboolean found = g_file_test(p, G_FILE_TEST_IS_REGULAR);
+    g_free(p);
+    if (found)
+      return TRUE;
+  }
+  return FALSE;
+}
 Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
   *saved = FALSE;
-  char *backup = g_strconcat(path, ".bak", NULL);
-  Doc *d = doc_new("Recovered drawing");
-  gboolean loaded = doc_load(d, backup, error);
-  g_free(backup);
-  if (!loaded || !doc_lock(d, path, error)) {
+  int newer = 0;
+  if (doc_is_newer_version(path, &newer)) {
+    g_set_error(
+        error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION,
+        "UNSUPPORTED_VERSION: Refusing recovery because '%s' is a valid "
+        "newer format %d drawing; upgrade SideSketch to open it",
+        path, newer);
+    return NULL;
+  }
+  const char *sufs[] = {".v6.bak", ".bak", ".pre-v6.bak"};
+  Doc *d = NULL;
+  GError *last_err = NULL;
+  for (guint i = 0; i < G_N_ELEMENTS(sufs); i++) {
+    char *backup = g_strconcat(path, sufs[i], NULL);
+    if (!g_file_test(backup, G_FILE_TEST_IS_REGULAR)) {
+      g_free(backup);
+      continue;
+    }
+    Doc *cand = doc_new("Recovered drawing");
+    g_clear_error(&last_err);
+    gboolean loaded = doc_load(cand, backup, &last_err);
+    g_free(backup);
+    if (loaded) {
+      d = cand;
+      break;
+    }
+    doc_free(cand);
+  }
+  if (!d) {
+    if (last_err)
+      g_propagate_error(error, last_err);
+    else
+      fail(error, "No readable backup found for '%s'", path);
+    return NULL;
+  }
+  g_clear_error(&last_err);
+  if (!doc_lock(d, path, error)) {
     doc_free(d);
     return NULL;
   }
@@ -483,23 +615,31 @@ gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
                 g_strerror(saved));
   }
 
-  struct stat dest_st = {0}, dest_bak_st = {0};
-  const struct stat *dest_st_ptr = NULL, *dest_bak_st_ptr = NULL;
+  struct stat dest_st = {0}, dest_bak_st[3] = {{0}};
+  const struct stat *dest_st_ptr = NULL;
+  const struct stat *dest_bak_ptrs[3] = {NULL, NULL, NULL};
+  const char *bak_sufs[3] = {".bak", ".v6.bak", ".pre-v6.bak"};
   if (dest_path && *dest_path) {
     if (g_lstat(dest_path, &dest_st) == 0)
       dest_st_ptr = &dest_st;
-    char *dest_bak = g_strconcat(dest_path, ".bak", NULL);
-    if (g_lstat(dest_bak, &dest_bak_st) == 0)
-      dest_bak_st_ptr = &dest_bak_st;
-    g_free(dest_bak);
+    for (int k = 0; k < 3; k++) {
+      char *dest_bak = g_strconcat(dest_path, bak_sufs[k], NULL);
+      if (g_lstat(dest_bak, &dest_bak_st[k]) == 0)
+        dest_bak_ptrs[k] = &dest_bak_st[k];
+      g_free(dest_bak);
+    }
   }
 
   char *marker_name = draft_marker_path(base);
-  char *bak_name = g_strconcat(base, ".bak", NULL);
-  /* Claim marker first, then draft, then matching backup. Delete in reverse. */
-  DraftCleanupEntry entries[] = {{.name = marker_name, .fd = -1},
-                                 {.name = base, .fd = -1},
-                                 {.name = bak_name, .fd = -1}};
+  char *bak_names[3] = {g_strconcat(base, bak_sufs[0], NULL),
+                        g_strconcat(base, bak_sufs[1], NULL),
+                        g_strconcat(base, bak_sufs[2], NULL)};
+  /* Claim marker first, then draft, then matching backups. Delete in reverse. */
+  DraftCleanupEntry entries[5] = {{.name = marker_name, .fd = -1},
+                                  {.name = base, .fd = -1},
+                                  {.name = NULL, .fd = -1},
+                                  {.name = NULL, .fd = -1},
+                                  {.name = NULL, .fd = -1}};
   char *doc_id = NULL, *draft_id = NULL, *bak_id = NULL;
   GError *local_error = NULL;
   gboolean ok = FALSE;
@@ -513,10 +653,19 @@ gboolean doc_remove_owned_draft(const char *path, const char *expected_doc_id,
     fail(&local_error, "Previous draft could not be verified for removal");
     goto finish;
   }
-  if (read_document_id_at(dir_fd, bak_name, dest_bak_st_ptr, &entries[2].fd,
-                          &entries[2].verified, &bak_id, NULL) &&
-      !strcmp(bak_id, doc_id))
-    count = 3;
+  for (int k = 0; k < 3; k++) {
+    g_clear_pointer(&bak_id, g_free);
+    if (read_document_id_at(dir_fd, bak_names[k], dest_bak_ptrs[k],
+                            &entries[count].fd, &entries[count].verified,
+                            &bak_id, NULL) &&
+        !strcmp(bak_id, doc_id)) {
+      entries[count].name = bak_names[k];
+      count++;
+    } else if (entries[count].fd >= 0) {
+      close(entries[count].fd);
+      entries[count].fd = -1;
+    }
+  }
 
   /* Check every name before performing any rename. Long names fail closed. */
   for (guint i = 0; i < count; i++)
@@ -595,7 +744,8 @@ finish:
   g_free(doc_id);
   g_free(draft_id);
   g_free(bak_id);
-  g_free(bak_name);
+  for (int k = 0; k < 3; k++)
+    g_free(bak_names[k]);
   g_free(marker_name);
   g_free(parent);
   g_free(base);

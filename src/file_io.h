@@ -8,6 +8,11 @@ FileTarget *file_target_open(const char *path, const char *protected_path,
                              GError **error);
 FileTarget *file_target_sibling(FileTarget *parent, const char *suffix,
                                 GError **error);
+gboolean file_target_read_sibling(FileTarget *parent, const char *suffix,
+                                  gsize maximum, char **data, gsize *length,
+                                  GError **error);
+gboolean file_target_unlink_sibling(FileTarget *parent, const char *suffix,
+                                    GError **error);
 int file_target_fd(FileTarget *target);
 gboolean file_target_write(FileTarget *target, const void *data, gsize length,
                            GError **error);

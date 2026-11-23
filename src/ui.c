@@ -1887,10 +1887,11 @@ static void open_doc(App *a, const char *path) {
   Doc *d = doc_new("Untitled");
   GError *error = NULL;
   if (!doc_load(d, path, &error)) {
-    char *bak = g_strconcat(path, ".bak", NULL);
     gboolean locked_err =
         error && error->message && strstr(error->message, "already open");
-    if (!locked_err && g_file_test(bak, G_FILE_TEST_IS_REGULAR) && a->window) {
+    gboolean unsupported_ver =
+        g_error_matches(error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION);
+    if (!locked_err && !unsupported_ver && doc_has_backup(path) && a->window) {
       const char *buttons[] = {"Cancel", "Recover", NULL};
       ui_async_alert(
           a, 0,
@@ -1899,11 +1900,9 @@ static void open_doc(App *a, const char *path) {
           error ? error->message : NULL, buttons, 0, 1,
           on_open_recover_confirmed, g_strdup(path), g_free);
       g_clear_error(&error);
-      g_free(bak);
       doc_free(d);
       return;
     }
-    g_free(bak);
     doc_free(d);
     report_error(a, error);
     return;
@@ -5035,11 +5034,8 @@ static void load_settings_file(App *a, gboolean *pref_objects,
     if (last_path && !*last_path) {
       const char *lp = jstr(o, "last", "");
       if (lp && *lp) {
-        char *bak = g_strconcat(lp, ".bak", NULL);
-        if (g_file_test(lp, G_FILE_TEST_EXISTS) ||
-            g_file_test(bak, G_FILE_TEST_IS_REGULAR))
+        if (g_file_test(lp, G_FILE_TEST_EXISTS) || doc_has_backup(lp))
           *last_path = g_strdup(lp);
-        g_free(bak);
       }
     }
   }
@@ -5172,10 +5168,11 @@ static int app_run_full(int argc, char **argv, const char *path,
                  : doc_new(new_name && *new_name ? new_name : "Untitled");
   a.next_generation = 1;
   a.doc->generation = a.next_generation;
-  char *initial_bak = initial ? g_strconcat(initial, ".bak", NULL) : NULL;
   if (!strict && initial && g_file_test(initial, G_FILE_TEST_EXISTS)) {
     if (!doc_load(a.doc, initial, &startup_error) &&
-        g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR)) {
+        !g_error_matches(startup_error, LD_DOC_ERROR,
+                         LD_DOC_ERROR_UNSUPPORTED_VERSION) &&
+        doc_has_backup(initial)) {
       GError *e = NULL;
       gboolean saved = FALSE;
       Doc *rec = doc_recover(initial, &saved, &e);
@@ -5191,7 +5188,7 @@ static int app_run_full(int argc, char **argv, const char *path,
       g_clear_error(&e);
     }
   } else if (!strict && initial) {
-    if (g_file_test(initial_bak, G_FILE_TEST_IS_REGULAR)) {
+    if (doc_has_backup(initial)) {
       GError *e = NULL;
       gboolean saved = FALSE;
       Doc *rec = doc_recover(initial, &saved, &e);
@@ -5209,7 +5206,6 @@ static int app_run_full(int argc, char **argv, const char *path,
       doc_save(a.doc, &startup_error);
     }
   }
-  g_free(initial_bak);
   if (!a.doc->path) {
     char *p = data_path();
     GError *e = NULL;

@@ -996,6 +996,7 @@ DocSnapshot *doc_snapshot(Doc *d, GError **error) {
   snapshot->parts =
       g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
   snapshot->size = strlen(prefix) + 2;
+  snapshot->format = MAX(d->format, doc_required_format(d));
   snapshot->preserve_backup = d->preserve_backup;
   g_ptr_array_add(snapshot->parts, g_bytes_new_take(prefix, strlen(prefix)));
   GBytes *comma = g_bytes_new_static(",", 1);
@@ -1149,6 +1150,9 @@ static void load_element(JsonParser *p, JsonArray *array, gint index,
   if (slot->count > LD_MAX_OBJECTS && !slot->error)
     fail(&slot->error, "Unsupported document version or object count");
   json_array_remove_element(array, last);
+}
+GQuark ld_doc_error_quark(void) {
+  return g_quark_from_static_string("sidesketch-doc-error");
 }
 static gboolean doc_validate_layouts_array(GPtrArray *a, GError **error) {
   gboolean any = FALSE;
@@ -1391,9 +1395,20 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   }
   JsonObject *o = json_node_get_object(n);
   JsonNode *on = member(o, "objects");
-  if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2 &&
-       jnum(o, "version", 0) != 3 && jnum(o, "version", 0) != 4 &&
-       jnum(o, "version", 0) != 5 && jnum(o, "version", 0) != 6) ||
+  double ver = jnum(o, "version", 0);
+  if (isfinite(ver) && floor(ver) == ver && ver > 6 && on &&
+      JSON_NODE_HOLDS_ARRAY(on)) {
+    if (loaded)
+      load_array_free(loaded);
+    json_node_free(n);
+    g_set_error(
+        error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION,
+        "UNSUPPORTED_VERSION: Drawing uses newer format version %.0f (this "
+        "SideSketch supports formats 1-6); upgrade SideSketch to open it",
+        ver);
+    return FALSE;
+  }
+  if ((ver != 1 && ver != 2 && ver != 3 && ver != 4 && ver != 5 && ver != 6) ||
       !loaded || !on || !JSON_NODE_HOLDS_ARRAY(on) ||
       json_array_get_length(json_node_get_array(on)) > LD_MAX_OBJECTS) {
     if (loaded)
