@@ -167,6 +167,18 @@ void prototype_exit(App *a);
 void prototype_back(App *a);
 void prototype_restart(App *a);
 const char *prototype_active(App *a);
+guint64 prototype_revision(App *a);
+gboolean prototype_can_go_back(App *a);
+gboolean prototype_busy(App *a);
+gboolean prototype_start_frame(App *a, const char *frame_id, gboolean *changed,
+                               GError **error);
+gboolean prototype_activate_control(App *a, const char *control_id,
+                                    guint64 expected_preview_rev,
+                                    gboolean *changed, GError **error);
+gboolean prototype_back_checked(App *a, guint64 expected_preview_rev,
+                                gboolean *changed, GError **error);
+gboolean prototype_exit_checked(App *a, guint64 expected_preview_rev,
+                                gboolean *changed, GError **error);
 void prototype_resize(App *a);
 gboolean prototype_draw(App *a, cairo_t *cr);
 void prototype_overlay(App *a, cairo_t *cr);

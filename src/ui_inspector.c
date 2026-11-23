@@ -2049,6 +2049,14 @@ void ui_inspector_cancel_pending(App *a, const char *status_msg) {
   insp->cancelling = FALSE;
 }
 
+gboolean ui_inspector_has_pending(App *a) {
+  if (!a || !a->inspector)
+    return FALSE;
+  UiInspector *insp = a->inspector;
+  return insp->pending_id >= 0 && insp->pending_id < PROP_COUNT &&
+         insp->fields[insp->pending_id].dirty;
+}
+
 const char *ui_inspector_error_text(App *a) {
   if (!a || !a->inspector || !a->inspector->error_label ||
       !gtk_widget_get_visible(a->inspector->error_label))

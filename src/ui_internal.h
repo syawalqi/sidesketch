@@ -91,6 +91,7 @@ gboolean ui_inspector_owns_widget(App *a, GtkWidget *w);
 gboolean ui_inspector_commit_focused(App *a);
 gboolean ui_inspector_revert_focused(App *a);
 void ui_inspector_cancel_pending(App *a, const char *status_msg);
+gboolean ui_inspector_has_pending(App *a);
 const char *ui_inspector_error_text(App *a);
 
 /* Editor shell and visibility state controller. */

@@ -530,7 +530,56 @@ static void prototype_native_interactions(App *a) {
   g_hash_table_remove_all(a->selection);
   g_assert_true(prototype_play(a));
   g_assert_cmpstr(prototype_active(a), ==, "screen-b");
-  prototype_exit(a);
+  /* Verify CP1 transient preview_revision, pending pointer activation guard,
+   * and scroll restoration through prototype_*_checked helpers. */
+  guint64 pv_rev = prototype_revision(a);
+  g_assert_cmpuint(pv_rev, >, 0);
+  UiPointerEvent hold = {.button = 1,
+                         .x = 2760 * a->zoom + a->pan_x,
+                         .y = 2310 * a->zoom + a->pan_y,
+                         .n_press = 1};
+  ui_input_pointer_press(a, &hold);
+  GError *busy_err = NULL;
+  gboolean pv_changed = FALSE;
+  g_assert_false(
+      prototype_activate_control(a, "register-next", pv_rev, &pv_changed,
+                                 &busy_err));
+  g_assert_nonnull(busy_err);
+  g_assert_nonnull(strstr(busy_err->message, "BUSY"));
+  g_clear_error(&busy_err);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-b");
+  g_assert_cmpuint(prototype_revision(a), ==, pv_rev);
+  /* Cancel pointer press by releasing away from control. */
+  UiPointerEvent cancel_rel = {.button = 1, .x = 5, .y = 5, .n_press = 1};
+  ui_input_pointer_release(a, &cancel_rel);
+  /* Scroll on B, activate control to C via API, then Back via API restores scroll. */
+  UiScrollEvent wheel2 = {.dx = 0, .dy = 1.0, .state = 0, .is_surface = FALSE};
+  ui_input_scroll(a, &wheel2);
+  double b_scroll_pan_y = a->pan_y;
+  g_assert_true(
+      prototype_activate_control(a, "register-next", pv_rev, &pv_changed,
+                                 &busy_err));
+  g_assert_true(pv_changed);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-c");
+  guint64 pv_rev_c = prototype_revision(a);
+  g_assert_cmpuint(pv_rev_c, >, pv_rev);
+  g_assert_true(prototype_back_checked(a, pv_rev_c, &pv_changed, &busy_err));
+  g_assert_true(pv_changed);
+  g_assert_cmpstr(prototype_active(a), ==, "screen-b");
+  g_assert_cmpfloat(a->pan_y, ==, b_scroll_pan_y);
+  guint64 pv_rev_b2 = prototype_revision(a);
+  g_assert_cmpuint(pv_rev_b2, >, pv_rev_c);
+  g_assert_true(prototype_exit_checked(a, pv_rev_b2, &pv_changed, &busy_err));
+  g_assert_true(pv_changed);
+  g_assert_false(a->playing);
+  g_assert_cmpuint(prototype_revision(a), >, pv_rev_b2);
+  /* Active gesture blocks start_preview without changing state. */
+  a->dragging = TRUE;
+  g_assert_false(prototype_start_frame(a, "screen-a", &pv_changed, &busy_err));
+  g_assert_nonnull(busy_err);
+  g_assert_nonnull(strstr(busy_err->message, "BUSY"));
+  g_clear_error(&busy_err);
+  a->dragging = FALSE;
   navigator_toggle(a, FALSE);
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(prototype_toggle), FALSE);
   g_test_message("Prototype linking, scrolling, Back, BUSY guards and editor "

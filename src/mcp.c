@@ -40,6 +40,8 @@ static const char *instructions =
     "Inspect scoped images and text overflow. "
     "Edits are atomic, one shared undo step, and preserve the human viewport. "
     "Only focus_canvas navigates. "
+    "Use start_preview, activate_preview_control, preview_back, and "
+    "exit_preview to exercise native Play navigation using preview_revision. "
     "Never blindly retry a disconnected/cancelled write: it may have "
     "committed. "
     "Coordinate units are canvas units; font_size is points. Layout gap "

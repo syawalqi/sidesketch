@@ -1261,6 +1261,11 @@ void ui_shell_prototype_exit(App *a) {
     s->have_area_alloc = s->play_saved_have_area;
     s->prev_area_w = s->play_saved_area_w;
     s->prev_area_h = s->play_saved_area_h;
+    if (s->play_saved_have_area && s->play_saved_area_w > 0 &&
+        s->play_saved_area_h > 0) {
+      a->width = s->play_saved_area_w;
+      a->height = s->play_saved_area_h;
+    }
     s->play_saved = FALSE;
   }
   apply_effective_state(s);

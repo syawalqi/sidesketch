@@ -243,6 +243,8 @@ static JsonNode *state_page(App *a, guint offset, guint limit, gboolean facts,
   json_object_set_string_member(o, "mode", a->playing ? "preview" : "editor");
   json_object_set_boolean_member(o, "start_screen", ui_start_is_visible(a));
   json_object_set_string_member(o, "active_screen", prototype_active(a));
+  json_object_set_int_member(o, "preview_revision", prototype_revision(a));
+  json_object_set_boolean_member(o, "can_go_back", prototype_can_go_back(a));
   json_object_set_boolean_member(o, "prototype_editing", a->prototype_editing);
   json_object_set_boolean_member(o, "can_undo",
                                  !g_queue_is_empty(&a->doc->undo));
@@ -864,12 +866,85 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
       return NULL;
     }
   }
-  if (a->playing && strcmp(tool, "inspect_canvas") &&
+  gboolean preview_tool = !strcmp(tool, "start_preview") ||
+                          !strcmp(tool, "activate_preview_control") ||
+                          !strcmp(tool, "preview_back") ||
+                          !strcmp(tool, "exit_preview");
+  if (a->playing && !preview_tool && strcmp(tool, "inspect_canvas") &&
       strcmp(tool, "inspect_html") && strcmp(tool, "get_history") &&
       strcmp(tool, "save_canvas") && strcmp(tool, "export_canvas")) {
     fail(error,
          "BUSY: exit prototype preview before editing or moving the camera");
     return NULL;
+  }
+  if (preview_tool) {
+    gboolean changed = FALSE;
+    gboolean ok = FALSE;
+    if (!strcmp(tool, "start_preview")) {
+      const char *frame_id = json_object_has_member(args, "frame_id")
+                                 ? jstr(args, "frame_id", "")
+                                 : NULL;
+      ok = prototype_start_frame(a, frame_id, &changed, error);
+    } else if (!strcmp(tool, "activate_preview_control")) {
+      const char *control_id = jstr(args, "control_id", "");
+      guint64 expected_preview = (guint64)jnum(args, "preview_revision", 0);
+      ok = prototype_activate_control(a, control_id, expected_preview, &changed,
+                                      error);
+    } else if (!strcmp(tool, "preview_back")) {
+      guint64 expected_preview = (guint64)jnum(args, "preview_revision", 0);
+      ok = prototype_back_checked(a, expected_preview, &changed, error);
+    } else if (!strcmp(tool, "exit_preview")) {
+      guint64 expected_preview = (guint64)jnum(args, "preview_revision", 0);
+      ok = prototype_exit_checked(a, expected_preview, &changed, error);
+    }
+    if (!ok)
+      return NULL;
+    if (!c->bridge->preview_path)
+      c->bridge->preview_path =
+          g_strconcat(c->bridge->path, ".preview.png", NULL);
+    JsonNode *out = json_object_node();
+    JsonObject *po = json_node_get_object(out);
+    JsonObject *ref = json_object_new();
+    json_object_set_string_member(ref, "session", c->bridge->session);
+    json_object_set_string_member(ref, "document", a->doc->id);
+    json_object_set_int_member(ref, "generation", a->doc->generation);
+    json_object_set_int_member(ref, "revision", a->doc->rev);
+    json_object_set_object_member(po, "canvas", ref);
+    json_object_set_string_member(po, "editor_version", LD_VERSION);
+    json_object_set_string_member(po, "mode", a->playing ? "preview" : "editor");
+    const char *active_screen = prototype_active(a);
+    json_object_set_string_member(po, "active_screen", active_screen);
+    json_object_set_int_member(po, "preview_revision", prototype_revision(a));
+    json_object_set_boolean_member(po, "can_go_back", prototype_can_go_back(a));
+    json_object_set_boolean_member(po, "changed", changed);
+    if (jbool(args, "include_image", TRUE)) {
+      JsonNode *compact = state_page(a, 0, 0, FALSE, FALSE);
+      JsonNode *feedback = json_object_node();
+      JsonObject *fo = json_node_get_object(feedback);
+      json_object_set_boolean_member(fo, "include_image", TRUE);
+      json_object_set_int_member(fo, "limit", 1);
+      if (a->playing && *active_screen) {
+        JsonObject *sc = json_object_new();
+        json_object_set_string_member(sc, "kind", "frame");
+        json_object_set_string_member(sc, "id", active_screen);
+        json_object_set_object_member(fo, "scope", sc);
+      }
+      JsonNode *snap =
+          agent_inspect(a, fo, compact, c->bridge->preview_path, NULL);
+      if (snap) {
+        JsonObject *so = json_node_get_object(snap);
+        if (json_object_has_member(so, "image"))
+          json_object_set_member(po, "image",
+                                 json_node_copy(json_object_get_member(so, "image")));
+        if (json_object_has_member(so, "preview_warning"))
+          json_object_set_string_member(po, "preview_warning",
+                                        jstr(so, "preview_warning", ""));
+        json_node_free(snap);
+      }
+      json_node_free(feedback);
+      json_node_free(compact);
+    }
+    return out;
   }
   if (!strcmp(tool, "inspect_html") || !strcmp(tool, "detach_html") ||
       !strcmp(tool, "compose_html"))

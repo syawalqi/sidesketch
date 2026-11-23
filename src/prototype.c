@@ -33,6 +33,7 @@ struct Prototype {
   GHashTable *hidden;
   GHashTable *selection;
   GQueue history;
+  guint64 preview_revision;
   gboolean toolbar_hidden;
   gboolean sidebar;
   gboolean editing;
@@ -62,6 +63,26 @@ const char *prototype_active(App *a) {
   return a && a->playing && a->prototype && a->prototype->active
              ? a->prototype->active
              : "";
+}
+
+guint64 prototype_revision(App *a) {
+  return a && a->prototype ? a->prototype->preview_revision : 0;
+}
+
+gboolean prototype_can_go_back(App *a) {
+  return a && a->playing && a->prototype &&
+         !g_queue_is_empty(&a->prototype->history);
+}
+
+gboolean prototype_busy(App *a) {
+  if (!a)
+    return FALSE;
+  Prototype *p = a->prototype;
+  return a->dragging || a->panning ||
+         (a->locked && g_hash_table_size(a->locked) > 0) ||
+         ui_inspector_has_pending(a) ||
+         (p && (p->pressed != NULL || p->interaction_win != NULL ||
+                p->link_source != NULL));
 }
 
 static void layout(App *a) {
@@ -113,9 +134,38 @@ static void go(App *a, const char *screen, double scroll, gboolean remember) {
   gtk_label_set_text(GTK_LABEL(p->title),
                      *target->label ? target->label : "Screen");
   gtk_widget_set_sensitive(p->back, !g_queue_is_empty(&p->history));
+  p->preview_revision++;
   layout(a);
   app_navigation_changed(a);
   app_refresh(a);
+}
+
+static gboolean prototype_activate_shape(App *a, Shape *s, gboolean *changed,
+                                         GError **error) {
+  Prototype *p = a ? a->prototype : NULL;
+  if (changed)
+    *changed = FALSE;
+  if (!p || !a->playing || !s || !*s->action)
+    return fail(error, "Control has no authored interaction");
+  if (!strcmp(s->action, "back")) {
+    if (g_queue_is_empty(&p->history))
+      return TRUE;
+    prototype_back(a);
+    if (changed)
+      *changed = TRUE;
+    return TRUE;
+  }
+  if (!strcmp(s->action, "navigate")) {
+    Shape *target = doc_find(a->doc, s->target);
+    if (!shape_is_frame(target))
+      return fail(error, "Interaction destination is not a frame: %s",
+                  s->target);
+    go(a, s->target, 0, TRUE);
+    if (changed)
+      *changed = TRUE;
+    return TRUE;
+  }
+  return fail(error, "Unsupported control interaction: %s", s->action);
 }
 
 void prototype_back(App *a) {
@@ -142,11 +192,7 @@ static void editor_controls(App *a, gboolean enabled) {
     gtk_widget_set_sensitive(p->play_btn, enabled);
 }
 
-gboolean prototype_play(App *a) {
-  Prototype *p = a ? a->prototype : NULL;
-  if (!p || !a->doc || a->playing || a->dragging || a->panning ||
-      g_hash_table_size(a->locked))
-    return FALSE;
+static Shape *prototype_resolve_default_start(App *a) {
   Shape *start = selected_shape(a), *first = NULL, *marked = NULL;
   for (guint i = 0; i < a->doc->shapes->len; i++) {
     Shape *s = a->doc->shapes->pdata[i];
@@ -159,12 +205,13 @@ gboolean prototype_play(App *a) {
   }
   if (!shape_is_frame(start))
     start = marked ? marked : first;
-  if (!start) {
-    if (a->status)
-      gtk_label_set_text(GTK_LABEL(a->status),
-                         "Create a screen frame before playing a prototype.");
+  return start;
+}
+
+static gboolean prototype_enter(App *a, Shape *start) {
+  Prototype *p = a ? a->prototype : NULL;
+  if (!p || !a->doc || !shape_is_frame(start) || a->playing)
     return FALSE;
-  }
   p->zoom = a->zoom;
   p->px = a->pan_x;
   p->py = a->pan_y;
@@ -189,6 +236,137 @@ gboolean prototype_play(App *a) {
   go(a, p->start, 0, FALSE);
   if (a->area)
     gtk_widget_grab_focus(a->area);
+  return TRUE;
+}
+
+gboolean prototype_play(App *a) {
+  Prototype *p = a ? a->prototype : NULL;
+  if (!p || !a->doc || a->playing || prototype_busy(a))
+    return FALSE;
+  Shape *start = prototype_resolve_default_start(a);
+  if (!start) {
+    if (a->status)
+      gtk_label_set_text(GTK_LABEL(a->status),
+                         "Create a screen frame before playing a prototype.");
+    return FALSE;
+  }
+  return prototype_enter(a, start);
+}
+
+gboolean prototype_start_frame(App *a, const char *frame_id, gboolean *changed,
+                               GError **error) {
+  if (changed)
+    *changed = FALSE;
+  Prototype *p = a ? a->prototype : NULL;
+  if (!p || !a->doc)
+    return fail(error, "Prototype preview is unavailable");
+  if (prototype_busy(a))
+    return fail(error,
+                "BUSY: finish the active gesture, modal edit, or pointer "
+                "activation before starting preview");
+  if (a->playing)
+    return fail(error,
+                "CONFLICT: prototype preview is already active; exit_preview "
+                "before starting again");
+  Shape *start = NULL;
+  if (frame_id) {
+    if (!*frame_id)
+      return fail(error, "frame_id must not be empty");
+    start = doc_find(a->doc, frame_id);
+    if (!shape_is_frame(start))
+      return fail(error, "Frame not found: %s", frame_id);
+  } else {
+    start = prototype_resolve_default_start(a);
+    if (!start)
+      return fail(error, "Create a screen frame before playing a prototype");
+  }
+  app_reveal_editor(a, FALSE);
+  if (!prototype_enter(a, start))
+    return fail(error, "Could not enter prototype preview");
+  if (changed)
+    *changed = TRUE;
+  return TRUE;
+}
+
+gboolean prototype_activate_control(App *a, const char *control_id,
+                                    guint64 expected_preview_rev,
+                                    gboolean *changed, GError **error) {
+  if (changed)
+    *changed = FALSE;
+  Prototype *p = a ? a->prototype : NULL;
+  if (!p || !a->doc)
+    return fail(error, "Prototype preview is unavailable");
+  if (prototype_busy(a))
+    return fail(error,
+                "BUSY: finish the active gesture, modal edit, or pointer "
+                "activation before activating a preview control");
+  if (!a->playing || !p->active)
+    return fail(error, "CONFLICT: prototype preview is not active");
+  if (expected_preview_rev != p->preview_revision)
+    return fail(error,
+                "CONFLICT: preview_revision mismatch (expected %" G_GUINT64_FORMAT
+                ", current %" G_GUINT64_FORMAT "); inspect_canvas to refresh",
+                expected_preview_rev, p->preview_revision);
+  if (!control_id || !*control_id)
+    return fail(error, "control_id must not be empty");
+  Shape *s = doc_find(a->doc, control_id);
+  if (!s)
+    return fail(error, "Object not found: %s", control_id);
+  if (shape_is_frame(s) || strcmp(s->screen, p->active) != 0)
+    return fail(error, "Control %s is not on the active screen %s", control_id,
+                p->active);
+  if (!*s->action)
+    return fail(error, "Control %s has no authored interaction", control_id);
+  return prototype_activate_shape(a, s, changed, error);
+}
+
+gboolean prototype_back_checked(App *a, guint64 expected_preview_rev,
+                                gboolean *changed, GError **error) {
+  if (changed)
+    *changed = FALSE;
+  Prototype *p = a ? a->prototype : NULL;
+  if (!p || !a->doc)
+    return fail(error, "Prototype preview is unavailable");
+  if (prototype_busy(a))
+    return fail(error,
+                "BUSY: finish the active gesture, modal edit, or pointer "
+                "activation before navigating back");
+  if (!a->playing || !p->active)
+    return fail(error, "CONFLICT: prototype preview is not active");
+  if (expected_preview_rev != p->preview_revision)
+    return fail(error,
+                "CONFLICT: preview_revision mismatch (expected %" G_GUINT64_FORMAT
+                ", current %" G_GUINT64_FORMAT "); inspect_canvas to refresh",
+                expected_preview_rev, p->preview_revision);
+  if (g_queue_is_empty(&p->history))
+    return TRUE;
+  prototype_back(a);
+  if (changed)
+    *changed = TRUE;
+  return TRUE;
+}
+
+gboolean prototype_exit_checked(App *a, guint64 expected_preview_rev,
+                                gboolean *changed, GError **error) {
+  if (changed)
+    *changed = FALSE;
+  Prototype *p = a ? a->prototype : NULL;
+  if (!p || !a->doc)
+    return fail(error, "Prototype preview is unavailable");
+  if (prototype_busy(a))
+    return fail(error,
+                "BUSY: finish the active gesture, modal edit, or pointer "
+                "activation before exiting preview");
+  if (!a->playing || !p->active)
+    return fail(error, "CONFLICT: prototype preview is not active");
+  if (expected_preview_rev != p->preview_revision)
+    return fail(error,
+                "CONFLICT: preview_revision mismatch (expected %" G_GUINT64_FORMAT
+                ", current %" G_GUINT64_FORMAT "); inspect_canvas to refresh",
+                expected_preview_rev, p->preview_revision);
+  prototype_exit(a);
+  if (changed)
+    *changed = TRUE;
   return TRUE;
 }
 
@@ -226,6 +404,7 @@ void prototype_exit(App *a) {
   g_clear_pointer(&p->active, g_free);
   g_clear_pointer(&p->start, g_free);
   g_clear_pointer(&p->pressed, g_free);
+  p->preview_revision++;
   gtk_widget_set_visible(p->controls, FALSE);
   gtk_widget_set_visible(p->scrollbar, FALSE);
   gtk_widget_set_visible(p->inspector, p->editing);
@@ -352,12 +531,11 @@ gboolean prototype_release(App *a, const UiPointerEvent *ev) {
                    ? action_at(a, ev->x, ev->y)
                    : NULL;
     if (s && !g_strcmp0(s->id, p->pressed)) {
-      if (!strcmp(s->action, "back"))
-        prototype_back(a);
-      else
-        go(a, s->target, 0, TRUE);
+      g_clear_pointer(&p->pressed, g_free);
+      prototype_activate_shape(a, s, NULL, NULL);
+    } else {
+      g_clear_pointer(&p->pressed, g_free);
     }
-    g_clear_pointer(&p->pressed, g_free);
     return TRUE;
   }
   if (!p->link_source)

@@ -300,6 +300,23 @@ static const Tool tools[] = {
      "Explicitly change the human viewport to the drawing, a "
      "group/object/region or an explicit viewport. Other tools preserve the "
      "viewport.",
+     TRUE},
+    {"start_preview",
+     "Enter native Play mode at an explicit screen frame or the default "
+     "selected/marked/first screen frame. Preserves editor camera and "
+     "selection until exit_preview.",
+     TRUE},
+    {"activate_preview_control",
+     "Invoke the authored navigate or back interaction of a control on the "
+     "active Play screen. Requires current preview_revision.",
+     TRUE},
+    {"preview_back",
+     "Navigate back through native Play history, restoring that visit's "
+     "scroll position. Reports changed=false when history is empty.",
+     TRUE},
+    {"exit_preview",
+     "Leave native Play mode and restore the editor camera, selection, and "
+     "workspace chrome. Requires current preview_revision.",
      TRUE}};
 JsonNode *agent_catalog(void) {
   JsonNode *catalog = json_array_node();
@@ -396,6 +413,16 @@ JsonNode *agent_catalog(void) {
               "dash apostrophe backticks four-spaces semicolon"),
           FALSE);
     }
+    if (!strcmp(t->name, "start_preview"))
+      property(s, "frame_id", string_schema(128), FALSE);
+    if (!strcmp(t->name, "activate_preview_control")) {
+      property(s, "control_id", string_schema(128), TRUE);
+      property(s, "preview_revision",
+               numeric("integer", 0, 9007199254740991.), TRUE);
+    }
+    if (!strcmp(t->name, "preview_back") || !strcmp(t->name, "exit_preview"))
+      property(s, "preview_revision",
+               numeric("integer", 0, 9007199254740991.), TRUE);
     JsonNode *example = json_object_node();
     JsonObject *example_args = json_node_get_object(example);
     if (strcmp(t->name, "list_canvases") && strcmp(t->name, "create_canvas") &&
@@ -457,6 +484,14 @@ JsonNode *agent_catalog(void) {
     if (!strcmp(t->name, "export_canvas"))
       json_object_set_string_member(example_args, "output",
                                     "/tmp/sidesketch-design.svg");
+    if (!strcmp(t->name, "start_preview"))
+      json_object_set_string_member(example_args, "frame_id", "screen-home");
+    if (!strcmp(t->name, "activate_preview_control")) {
+      json_object_set_string_member(example_args, "control_id", "btn-next");
+      json_object_set_int_member(example_args, "preview_revision", 1);
+    }
+    if (!strcmp(t->name, "preview_back") || !strcmp(t->name, "exit_preview"))
+      json_object_set_int_member(example_args, "preview_revision", 2);
     JsonArray *examples = json_array_new();
     json_array_add_element(examples, example);
     json_object_set_array_member(json_node_get_object(s), "examples", examples);

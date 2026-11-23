@@ -70,6 +70,14 @@ class MCP:
         self.log.seek(0);errors=self.log.read();self.log.close();self.temp.cleanup()
         assert not errors.strip(),errors
 
+EXPECTED_TOOLS={
+    'compose_html','inspect_html','detach_html',
+    'list_canvases','create_canvas','open_canvas',
+    'inspect_canvas','apply_edits','compose','arrange','style',
+    'get_history','undo','redo','save_canvas','export_canvas','focus_canvas',
+    'start_preview','activate_preview_control','preview_back','exit_preview',
+}
+
 class ProtocolTests(unittest.TestCase):
     def test_01_versions_and_discovery_without_gui(self):
         with tempfile.TemporaryDirectory() as root:
@@ -78,8 +86,8 @@ class ProtocolTests(unittest.TestCase):
                 client=MCP(env,version)
                 try:
                     catalog=client.rpc('tools/list',{})['result']['tools']
-                    self.assertEqual(len(catalog),17)
-                    self.assertEqual(len({t['name'] for t in catalog}),17)
+                    self.assertEqual({t['name'] for t in catalog},EXPECTED_TOOLS)
+                    self.assertEqual(len(catalog),len(EXPECTED_TOOLS))
                     for tool in catalog:
                         self.assertFalse(tool['inputSchema']['additionalProperties'])
                     self.assertEqual(client.data('list_canvases')['items'],[])
@@ -129,7 +137,7 @@ class ProtocolTests(unittest.TestCase):
                         client.write({'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':'slow'}})
                         self.assertEqual(client.rpc('ping',{})['result'],{})
                         time.sleep(.1)
-                        self.assertEqual(len(client.rpc('tools/list',{})['result']['tools']),17)
+                        self.assertEqual({t['name'] for t in client.rpc('tools/list',{})['result']['tools']},EXPECTED_TOOLS)
                     thread.join(timeout=3);self.assertFalse(thread.is_alive());self.assertEqual(len(received),1)
                 finally:client.close();server.close()
 
@@ -268,5 +276,135 @@ class CanvasTests(unittest.TestCase):
             {'op':'create','shape':{'id':'batch-id','type':'ellipse'}},
             {'op':'move','id':'batch-id','dx':20}],include_image=False)
         self.assertEqual(next(o for o in self.app.state()['objects'] if o['id']=='batch-id')['x'],20)
+    def test_11_native_preview_tools_mcp_and_cli(self):
+        # Build scratch A -> B -> C prototype with Back control on C and passive text on A
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'pv-a','type':'frame','label':'Screen A','x':5000,'y':0,'w':390,'h':844,'prototype_start':True}},
+            {'op':'create','shape':{'id':'pv-b','type':'frame','label':'Screen B','x':5500,'y':0,'w':390,'h':1400}},
+            {'op':'create','shape':{'id':'pv-c','type':'frame','label':'Screen C','x':6000,'y':0,'w':390,'h':844}},
+            {'op':'create','shape':{'id':'pv-a-next','type':'rounded','label':'Go B','screen':'pv-a','x':5040,'y':120,'w':160,'h':44,'interaction':{'action':'navigate','target':'pv-b'}}},
+            {'op':'create','shape':{'id':'pv-a-plain','type':'text','label':'Passive','screen':'pv-a','x':5040,'y':200,'w':160,'h':30}},
+            {'op':'create','shape':{'id':'pv-b-next','type':'rounded','label':'Go C','screen':'pv-b','x':5540,'y':120,'w':160,'h':44,'interaction':{'action':'navigate','target':'pv-c'}}},
+            {'op':'create','shape':{'id':'pv-c-back','type':'rounded','label':'Back','screen':'pv-c','x':6040,'y':120,'w':120,'h':44,'interaction':{'action':'back'}}},
+        ],include_image=False)
+        self.client.data('save_canvas',canvas=self.ref(),include_image=False)
+        before_state=self.app.state()
+        disk_before=Path(before_state['path']).read_bytes()
+        history_before=self.client.data('get_history',canvas=self.ref())['items']
+        viewport_before=before_state['viewport']
+        rev_before=before_state['revision']
+        prev_rev0=before_state['preview_revision']
+        # Invalid explicit frame fails without entering preview
+        bad_frame=self.client.call('start_preview',canvas=self.ref(),frame_id='no-such-frame',include_image=False)
+        self.assertTrue(bad_frame['result']['isError'])
+        self.assertEqual(self.app.state()['mode'],'editor')
+        self.assertEqual(self.app.state()['preview_revision'],prev_rev0)
+        # Actions outside Play fail cleanly
+        not_playing=self.client.call('exit_preview',canvas=self.ref(),preview_revision=prev_rev0,include_image=False)
+        self.assertTrue(not_playing['result']['isError'])
+        self.assertEqual(not_playing['result']['structuredContent']['code'],'CONFLICT')
+        # Start preview at default marked frame pv-a
+        started=self.client.data('start_preview',canvas=self.ref(),include_image=True)
+        self.assertEqual(started['mode'],'preview')
+        self.assertEqual(started['active_screen'],'pv-a')
+        self.assertFalse(started['can_go_back'])
+        self.assertTrue(started['changed'])
+        self.assertGreater(started['preview_revision'],prev_rev0)
+        self.assertEqual(started['image_revision'],rev_before)
+        p1=started['preview_revision']
+        # Discovery and inspection expose preview state
+        listed=self.client.data('list_canvases')['items']
+        me=next(c for c in listed if c['session']==self.ref()['session'])
+        self.assertEqual(me['mode'],'preview')
+        self.assertEqual(me['active_screen'],'pv-a')
+        self.assertEqual(me['preview_revision'],p1)
+        self.assertFalse(me['can_go_back'])
+        insp=self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'pv-a'},include_image=False)
+        self.assertEqual(insp['preview_revision'],p1)
+        self.assertEqual(insp['active_screen'],'pv-a')
+        # Repeated start fails cleanly without changing preview_revision
+        rep=self.client.call('start_preview',canvas=self.ref(),frame_id='pv-b',include_image=False)
+        self.assertTrue(rep['result']['isError'])
+        self.assertEqual(rep['result']['structuredContent']['code'],'CONFLICT')
+        self.assertEqual(self.app.state()['active_screen'],'pv-a')
+        self.assertEqual(self.app.state()['preview_revision'],p1)
+        # Existing Play edit & camera guards remain enforced
+        for tool,kw in (('apply_edits',{'commands':[{'op':'move','id':'pv-a-plain','dx':5}]}),
+                        ('focus_canvas',{'scope':{'kind':'document'}}),
+                        ('undo',{})):
+            r=self.client.call(tool,canvas=self.ref(),include_image=False,**kw)
+            self.assertTrue(r['result']['isError'])
+            self.assertEqual(r['result']['structuredContent']['code'],'BUSY')
+        # Empty Back is a no-op with changed=False and unchanged preview_revision
+        empty_back=self.client.data('preview_back',canvas=self.ref(),preview_revision=p1,include_image=False)
+        self.assertFalse(empty_back['changed'])
+        self.assertEqual(empty_back['active_screen'],'pv-a')
+        self.assertEqual(empty_back['preview_revision'],p1)
+        # Wrong-screen and missing-action controls rejected
+        wrong=self.client.call('activate_preview_control',canvas=self.ref(),control_id='pv-b-next',preview_revision=p1,include_image=False)
+        self.assertTrue(wrong['result']['isError'])
+        no_act=self.client.call('activate_preview_control',canvas=self.ref(),control_id='pv-a-plain',preview_revision=p1,include_image=False)
+        self.assertTrue(no_act['result']['isError'])
+        # Stale document revision rejected
+        stale_doc=copy.deepcopy(self.ref());stale_doc['revision']-=1
+        st_doc=self.client.call('activate_preview_control',canvas=stale_doc,control_id='pv-a-next',preview_revision=p1,include_image=False)
+        self.assertTrue(st_doc['result']['isError'])
+        self.assertEqual(st_doc['result']['structuredContent']['code'],'CONFLICT')
+        # Navigate A -> B via MCP
+        to_b=self.client.data('activate_preview_control',canvas=self.ref(),control_id='pv-a-next',preview_revision=p1,include_image=False)
+        self.assertEqual(to_b['active_screen'],'pv-b')
+        self.assertTrue(to_b['can_go_back'])
+        self.assertTrue(to_b['changed'])
+        p2=to_b['preview_revision']
+        self.assertGreater(p2,p1)
+        # Stale preview_revision rejected
+        stale_pv=self.client.call('preview_back',canvas=self.ref(),preview_revision=p1,include_image=False)
+        self.assertTrue(stale_pv['result']['isError'])
+        self.assertEqual(stale_pv['result']['structuredContent']['code'],'CONFLICT')
+        # Navigate B -> C via CLI `bridge agent`
+        cli_c=subprocess.run([BIN,'bridge','agent','activate_preview_control'],
+                             input=json.dumps({'canvas':self.ref(),'control_id':'pv-b-next','preview_revision':p2,'include_image':False}),
+                             text=True,capture_output=True,env=self.app.env,timeout=15)
+        self.assertEqual(cli_c.returncode,0,cli_c.stderr)
+        to_c=json.loads(cli_c.stdout)
+        self.assertEqual(to_c['active_screen'],'pv-c')
+        self.assertTrue(to_c['can_go_back'])
+        p3=to_c['preview_revision']
+        self.assertGreater(p3,p2)
+        # Activate Back control on C -> B via MCP
+        back_b=self.client.data('activate_preview_control',canvas=self.ref(),control_id='pv-c-back',preview_revision=p3,include_image=False)
+        self.assertEqual(back_b['active_screen'],'pv-b')
+        self.assertTrue(back_b['can_go_back'])
+        self.assertTrue(back_b['changed'])
+        p4=back_b['preview_revision']
+        self.assertGreater(p4,p3)
+        # preview_back B -> A via CLI `bridge agent`
+        cli_a=subprocess.run([BIN,'bridge','agent','preview_back'],
+                             input=json.dumps({'canvas':self.ref(),'preview_revision':p4,'include_image':False}),
+                             text=True,capture_output=True,env=self.app.env,timeout=15)
+        self.assertEqual(cli_a.returncode,0,cli_a.stderr)
+        back_a=json.loads(cli_a.stdout)
+        self.assertEqual(back_a['active_screen'],'pv-a')
+        self.assertFalse(back_a['can_go_back'])
+        p5=back_a['preview_revision']
+        self.assertGreater(p5,p4)
+        # exit_preview via CLI `bridge agent`
+        cli_exit=subprocess.run([BIN,'bridge','agent','exit_preview'],
+                                input=json.dumps({'canvas':self.ref(),'preview_revision':p5,'include_image':False}),
+                                text=True,capture_output=True,env=self.app.env,timeout=15)
+        self.assertEqual(cli_exit.returncode,0,cli_exit.stderr)
+        exited=json.loads(cli_exit.stdout)
+        self.assertEqual(exited['mode'],'editor')
+        self.assertEqual(exited['active_screen'],'')
+        self.assertFalse(exited['can_go_back'])
+        self.assertTrue(exited['changed'])
+        self.assertGreater(exited['preview_revision'],p5)
+        # Editor camera, document revision, history, and disk bytes survived intact
+        after_state=self.app.state()
+        self.assertEqual(after_state['revision'],rev_before)
+        self.assertEqual(after_state['viewport'],viewport_before)
+        self.assertFalse(after_state['dirty'])
+        self.assertEqual(self.client.data('get_history',canvas=self.ref())['items'],history_before)
+        self.assertEqual(Path(after_state['path']).read_bytes(),disk_before)
 
 if __name__=='__main__':unittest.main(verbosity=2)
