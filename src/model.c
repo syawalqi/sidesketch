@@ -378,10 +378,28 @@ Shape *shape_parse(JsonObject *o, GError **error) {
     shape_string_set(&s->action, jstr(io, "action", ""));
     shape_string_set(&s->target, jstr(io, "target", ""));
   }
-  if (strlen(s->screen) > 128 ||
-      (shape_is_frame(s) && (*s->screen || *s->parent || *s->action)) ||
-      (!shape_is_frame(s) && s->prototype_start)) {
-    fail(error, "Invalid frame membership or starting screen");
+  if (strlen(s->screen) > 128) {
+    fail(error, "screen id exceeds 128 bytes");
+    goto bad;
+  }
+  if (shape_is_frame(s)) {
+    if (*s->screen) {
+      fail(error, "frame shapes cannot set screen (frames cannot nest)");
+      goto bad;
+    }
+    if (*s->parent) {
+      fail(error, "frame shapes cannot set parent (frames cannot be grouped)");
+      goto bad;
+    }
+    if (*s->action) {
+      fail(error,
+           "frame shapes cannot set interaction (attach interactions to "
+           "controls inside a screen)");
+      goto bad;
+    }
+  } else if (s->prototype_start) {
+    fail(error, "prototype_start is only allowed on frame shapes (not %s)",
+         s->type);
     goto bad;
   }
   if (!isfinite(s->font_size) || s->font_size < 10 || s->font_size > 200 ||
@@ -1400,8 +1418,11 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
     g_list_free(keys);
     Shape *next = shape_parse(o, error);
     json_node_free(n);
-    if (!next)
+    if (!next) {
+      if (error && *error)
+        g_prefix_error(error, "object '%s' (%s): ", s->id, s->type);
       return FALSE;
+    }
     if (shape_is_frame(s) && next->w == s->w && next->h == s->h)
       translate_contents(d, s->id, next->x - s->x, next->y - s->y);
     if (!strcmp(next->type, "text")) {

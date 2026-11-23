@@ -406,5 +406,112 @@ class CanvasTests(unittest.TestCase):
         self.assertFalse(after_state['dirty'])
         self.assertEqual(self.client.data('get_history',canvas=self.ref())['items'],history_before)
         self.assertEqual(Path(after_state['path']).read_bytes(),disk_before)
+    def test_12_mutation_outcomes_frame_rules_and_byte_preflight(self):
+        # 1. Mutation outcomes: dry-run, empty, edit-no-op, real create, create+delete net delta, rejected create
+        self.client.data('save_canvas',canvas=self.ref(),include_image=False)
+        rev0=self.app.state()['revision']
+        hist0=len(self.client.data('get_history',canvas=self.ref())['items'])
+        dry=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'cp2-dry','type':'rectangle','x':10,'y':10,'w':80,'h':40}}],
+            dry_run=True,include_image=False)
+        self.assertEqual(dry['outcome'],'validated')
+        self.assertFalse(dry['committed']);self.assertFalse(dry['changed']);self.assertTrue(dry['dry_run'])
+        self.assertEqual((dry['created_count'],dry['updated_count'],dry['deleted_count']),(0,0,0))
+        self.assertGreater(dry['expanded_bytes'],0)
+        self.assertEqual(dry['expanded_bytes_limit'],262144)
+        self.assertEqual(dry['command_count'],1)
+        self.assertEqual(dry['command_count_limit'],1000)
+        self.assertEqual(self.app.state()['revision'],rev0)
+        self.assertFalse(self.app.state()['dirty'])
+        # Empty batch -> no_change
+        empty=self.client.data('apply_edits',canvas=self.ref(),commands=[],include_image=False)
+        self.assertEqual(empty['outcome'],'no_change')
+        self.assertTrue(empty['committed']);self.assertFalse(empty['changed'])
+        self.assertEqual((empty['created_count'],empty['updated_count'],empty['deleted_count']),(0,0,0))
+        self.assertEqual(self.app.state()['revision'],rev0)
+        self.assertEqual(len(self.client.data('get_history',canvas=self.ref())['items']),hist0)
+        # Create then delete same ID in one batch -> net delta is zero (no_change)
+        cancel=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'cp2-temp','type':'rectangle','x':0,'y':0,'w':50,'h':50}},
+            {'op':'delete','id':'cp2-temp'}],include_image=False)
+        self.assertEqual(cancel['outcome'],'no_change')
+        self.assertFalse(cancel['changed'])
+        self.assertEqual((cancel['created_count'],cancel['updated_count'],cancel['deleted_count']),(0,0,0))
+        # Real create -> applied with created_count=2
+        created=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'cp2-a','type':'rectangle','x':10,'y':10,'w':80,'h':40,'label':'A'}},
+            {'op':'create','shape':{'id':'cp2-b','type':'rectangle','x':110,'y':10,'w':80,'h':40,'label':'B'}}],
+            include_image=False)
+        self.assertEqual(created['outcome'],'applied')
+        self.assertTrue(created['committed']);self.assertTrue(created['changed'])
+        self.assertEqual((created['created_count'],created['updated_count'],created['deleted_count']),(2,0,0))
+        self.assertFalse(created['metadata_only'])
+        # Edit no-op (setting same label) -> no_change
+        noop=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'update','id':'cp2-a','changes':{'label':'A'}}],include_image=False)
+        self.assertEqual(noop['outcome'],'no_change')
+        self.assertEqual((noop['created_count'],noop['updated_count'],noop['deleted_count']),(0,0,0))
+        # Mixed create + update + delete -> exact final delta counts
+        mixed=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'cp2-c','type':'rectangle','x':210,'y':10,'w':80,'h':40}},
+            {'op':'update','id':'cp2-a','changes':{'label':'A2'}},
+            {'op':'delete','id':'cp2-b'}],include_image=False)
+        self.assertEqual(mixed['outcome'],'applied')
+        self.assertEqual((mixed['created_count'],mixed['updated_count'],mixed['deleted_count']),(1,1,1))
+        # 2. Frame rules: minimal & styled frames succeed; forbidden fields fail with precise errors
+        styled=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'cp2-fr-min','type':'frame','label':'Min','x':7000,'y':0,'w':390,'h':844}},
+            {'op':'create','shape':{'id':'cp2-fr-sty','type':'frame','label':'Styled','x':7500,'y':0,'w':390,'h':844,
+                                    'fill':'#f8fafc','fill_opacity':1,'stroke':'#cbd5e1','stroke_opacity':0.8,'width':2,
+                                    'screen':'','parent':'','interaction':None}}],
+            include_image=False)
+        self.assertEqual(styled['created_count'],2)
+        # Schema rejects corner_radius, parent, screen, interaction on frame create, and prototype_start on non-frame
+        for bad_shape,needle in (
+            ({'id':'bad-f1','type':'frame','w':390,'h':844,'corner_radius':12},'corner_radius'),
+            ({'id':'bad-f2','type':'frame','w':390,'h':844,'parent':'grp'},'parent'),
+            ({'id':'bad-f3','type':'frame','w':390,'h':844,'screen':'cp2-fr-min'},'screen'),
+            ({'id':'bad-f4','type':'frame','w':390,'h':844,'interaction':{'action':'back'}},'interaction'),
+            ({'id':'bad-r1','type':'rectangle','w':80,'h':40,'prototype_start':True},'prototype_start'),
+            ({'id':'bad-r2','type':'rectangle','w':80,'h':40,'width':0.1},'width'),
+            ({'id':'bad-r3','type':'rectangle','w':80,'h':40,'stroke':'red'},'stroke'),
+            ({'id':'bad-r4','type':'rectangle','w':80,'h':40,'extra_helper':1},'extra_helper'),
+        ):
+            r=self.client.call('apply_edits',canvas=self.ref(),commands=[{'op':'create','shape':bad_shape}],include_image=False)
+            self.assertTrue(r['result']['isError'],bad_shape)
+            self.assertIn(needle,r['result']['structuredContent']['message'],r)
+        # Runtime rejects update to live frame with corner_radius or parent, naming object ID & field & command index
+        r_upd=self.client.call('apply_edits',canvas=self.ref(),commands=[
+            {'op':'update','id':'cp2-fr-sty','changes':{'corner_radius':12}}],include_image=False)
+        self.assertTrue(r_upd['result']['isError'])
+        msg=r_upd['result']['structuredContent']['message']
+        self.assertIn('cp2-fr-sty',msg);self.assertIn('corner_radius',msg)
+        self.assertEqual(r_upd['result']['structuredContent']['command_index'],0)
+        # 3. Byte preflight around 262,144 UTF-8 bytes using multi-byte UTF-8 labels below 1000-item cap
+        # 'é' is 2 bytes in UTF-8; each card expands to 3 shapes so raw request stays < 256 KiB while expanded crosses 256 KiB.
+        rev_pre=self.app.state()['revision']
+        small_items=[{'id':f'mb-ok-{i}','kind':'card','label':'Café 日本語','body':'é'*300} for i in range(100)]
+        ok_dry=self.client.data('compose',canvas=self.ref(),items=small_items,dry_run=True,include_image=False)
+        self.assertEqual(ok_dry['outcome'],'validated')
+        self.assertGreater(ok_dry['expanded_bytes'],100000)
+        self.assertLessEqual(ok_dry['expanded_bytes'],262144)
+        self.assertEqual(ok_dry['command_count'],300)
+        big_items=[{'id':f'mb-big-{i}','kind':'card','label':'Café 日本語','body':'é'*500} for i in range(150)]
+        over=self.client.call('compose',canvas=self.ref(),items=big_items,include_image=False)
+        self.assertTrue(over['result']['isError'])
+        sc=over['result']['structuredContent']
+        self.assertEqual(sc['code'],'EXPANDED_SIZE_LIMIT')
+        self.assertGreater(sc['expanded_bytes'],262144)
+        self.assertEqual(sc['expanded_bytes_limit'],262144)
+        self.assertEqual(sc['command_count'],450)
+        self.assertIn('split',sc['message'].lower())
+        self.assertEqual(self.app.state()['revision'],rev_pre)
+        # Same expanded-size error available on CLI `bridge agent compose`
+        cli_over=subprocess.run([BIN,'bridge','agent','compose'],
+                                input=json.dumps({'canvas':self.ref(),'items':big_items,'include_image':False},ensure_ascii=False),
+                                text=True,capture_output=True,env=self.app.env,timeout=15)
+        self.assertNotEqual(cli_over.returncode,0)
+        self.assertIn('EXPANDED_SIZE_LIMIT',cli_over.stderr)
+        self.assertIn('262144',cli_over.stderr)
 
 if __name__=='__main__':unittest.main(verbosity=2)

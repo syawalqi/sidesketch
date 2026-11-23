@@ -129,6 +129,55 @@ static JsonNode *visual_schema(void) {
   property(n, "fit", enum_schema("wrap shrink"), FALSE);
   return n;
 }
+static JsonNode *const_string_schema(const char *value) {
+  JsonNode *n = json_object_node();
+  json_object_set_string_member(json_node_get_object(n), "const", value);
+  return n;
+}
+static JsonNode *const_bool_schema(gboolean value) {
+  JsonNode *n = json_object_node();
+  json_object_set_boolean_member(json_node_get_object(n), "const", value);
+  return n;
+}
+static JsonNode *not_schema(JsonNode *inner) {
+  JsonNode *n = json_object_node();
+  json_object_set_member(json_node_get_object(n), "not", inner);
+  return n;
+}
+static JsonNode *required_only_schema(const char *field) {
+  JsonNode *n = json_object_node();
+  JsonArray *req = json_array_new();
+  json_array_add_string_element(req, field);
+  json_object_set_array_member(json_node_get_object(n), "required", req);
+  return n;
+}
+static JsonNode *type_match_schema(const char *choices) {
+  JsonNode *n = json_object_node();
+  JsonObject *props = json_object_new();
+  JsonArray *req = json_array_new();
+  json_array_add_string_element(req, "type");
+  json_object_set_member(props, "type",
+                         strchr(choices, ' ') ? enum_schema(choices)
+                                              : const_string_schema(choices));
+  json_object_set_object_member(json_node_get_object(n), "properties", props);
+  json_object_set_array_member(json_node_get_object(n), "required", req);
+  return n;
+}
+static JsonNode *if_then_schema(JsonNode *cond, JsonNode *then_node) {
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_member(o, "if", cond);
+  json_object_set_member(o, "then", then_node);
+  return n;
+}
+static JsonNode *forbid_fields_schema(const char *const *fields) {
+  JsonNode *n = json_object_node();
+  JsonArray *all = json_array_new();
+  for (int i = 0; fields[i]; i++)
+    json_array_add_element(all, not_schema(required_only_schema(fields[i])));
+  json_object_set_array_member(json_node_get_object(n), "allOf", all);
+  return n;
+}
 static JsonNode *shape_schema(gboolean complete) {
   JsonNode *n = visual_schema();
   if (complete) {
@@ -156,6 +205,65 @@ static JsonNode *shape_schema(gboolean complete) {
   JsonNode *point = array_schema(numeric("number", -1000000, 1000000), 2);
   json_object_set_int_member(json_node_get_object(point), "minItems", 2);
   property(n, "points", array_schema(point, 10000), FALSE);
+  if (complete) {
+    JsonArray *rules = json_array_new();
+    /* Frame-specific constraints: no corner_radius/vector/icon_color, and
+     * screen/parent/interaction must be omitted or cleared. */
+    JsonNode *frame_then = json_object_node();
+    JsonObject *fto = json_node_get_object(frame_then);
+    JsonObject *fprops = json_object_new();
+    json_object_set_member(fprops, "screen", const_string_schema(""));
+    json_object_set_member(fprops, "parent", const_string_schema(""));
+    json_object_set_member(fprops, "interaction", schema("null"));
+    json_object_set_object_member(fto, "properties", fprops);
+    const char *frame_forbid[] = {"corner_radius", "vector", "icon_color",
+                                  NULL};
+    JsonArray *frame_all = json_array_new();
+    for (int i = 0; frame_forbid[i]; i++)
+      json_array_add_element(frame_all,
+                             not_schema(required_only_schema(frame_forbid[i])));
+    json_object_set_array_member(fto, "allOf", frame_all);
+    json_array_add_element(rules,
+                           if_then_schema(type_match_schema("frame"), frame_then));
+
+    /* Non-frames cannot set prototype_start: true (omitted or false ok). */
+    JsonNode *nonframe_then = json_object_node();
+    JsonObject *nfprops = json_object_new();
+    json_object_set_member(nfprops, "prototype_start", const_bool_schema(FALSE));
+    json_object_set_object_member(json_node_get_object(nonframe_then),
+                                  "properties", nfprops);
+    json_array_add_element(
+        rules, if_then_schema(not_schema(type_match_schema("frame")),
+                              nonframe_then));
+
+    /* corner_radius applies only to rectangle and rounded shapes. */
+    const char *no_radius[] = {"corner_radius", NULL};
+    json_array_add_element(
+        rules, if_then_schema(
+                   not_schema(type_match_schema("rectangle rounded")),
+                   forbid_fields_schema(no_radius)));
+
+    /* vector and icon_color apply only to vector shapes; vector requires vector. */
+    const char *no_vector[] = {"vector", "icon_color", NULL};
+    json_array_add_element(
+        rules, if_then_schema(not_schema(type_match_schema("vector")),
+                              forbid_fields_schema(no_vector)));
+    json_array_add_element(
+        rules, if_then_schema(type_match_schema("vector"),
+                              required_only_schema("vector")));
+
+    /* fill_gradient does not apply to vector/text/line/arrow/pen (null ok). */
+    JsonNode *nograd_then = json_object_node();
+    JsonObject *ngprops = json_object_new();
+    json_object_set_member(ngprops, "fill_gradient", schema("null"));
+    json_object_set_object_member(json_node_get_object(nograd_then),
+                                  "properties", ngprops);
+    json_array_add_element(
+        rules, if_then_schema(type_match_schema("vector text line arrow pen"),
+                              nograd_then));
+
+    json_object_set_array_member(json_node_get_object(n), "allOf", rules);
+  }
   return n;
 }
 static JsonNode *canvas_schema(void) {
@@ -494,6 +602,27 @@ JsonNode *agent_catalog(void) {
       json_object_set_int_member(example_args, "preview_revision", 2);
     JsonArray *examples = json_array_new();
     json_array_add_element(examples, example);
+    if (!strcmp(t->name, "apply_edits")) {
+      JsonNode *minimal_frame = json_node_copy(example);
+      json_object_set_member(
+          json_node_get_object(minimal_frame), "commands",
+          json_parse("[{\"op\":\"create\",\"shape\":{\"id\":\"screen-home\","
+                     "\"type\":\"frame\",\"label\":\"Home\",\"x\":0,\"y\":0,"
+                     "\"w\":390,\"h\":844,\"prototype_start\":true}}]",
+                     NULL));
+      json_array_add_element(examples, minimal_frame);
+      JsonNode *styled_frame = json_node_copy(example);
+      json_object_set_member(
+          json_node_get_object(styled_frame), "commands",
+          json_parse(
+              "[{\"op\":\"create\",\"shape\":{\"id\":\"screen-styled\","
+              "\"type\":\"frame\",\"label\":\"Styled Screen\",\"x\":460,"
+              "\"y\":0,\"w\":390,\"h\":844,\"fill\":\"#f8fafc\","
+              "\"fill_opacity\":1,\"stroke\":\"#cbd5e1\",\"stroke_opacity\":1,"
+              "\"width\":1}}]",
+              NULL));
+      json_array_add_element(examples, styled_frame);
+    }
     json_object_set_array_member(json_node_get_object(s), "examples", examples);
     json_object_set_member(o, "inputSchema", s);
     JsonObject *annotations = json_object_new();
@@ -512,6 +641,49 @@ JsonNode *agent_catalog(void) {
 }
 static gboolean validate_value(JsonNode *n, JsonObject *s, const char *path,
                                GError **error) {
+  if (json_object_has_member(s, "const")) {
+    JsonNode *expected = json_object_get_member(s, "const");
+    char *ea = json_string(expected, FALSE), *eb = json_string(n, FALSE);
+    gboolean same = !strcmp(ea, eb);
+    if (!same)
+      fail(error, "%s must be %s (got %s)", path, ea, eb);
+    g_free(ea);
+    g_free(eb);
+    if (!same)
+      return FALSE;
+  }
+  if (json_object_has_member(s, "not")) {
+    JsonObject *not_obj = json_object_get_object_member(s, "not");
+    GError *probe = NULL;
+    gboolean matched = validate_value(n, not_obj, path, &probe);
+    g_clear_error(&probe);
+    if (matched) {
+      if (json_object_has_member(not_obj, "required")) {
+        JsonArray *req = json_object_get_array_member(not_obj, "required");
+        if (json_array_get_length(req) == 1) {
+          const char *field = json_array_get_string_element(req, 0);
+          const char *shape_type =
+              JSON_NODE_HOLDS_OBJECT(n)
+                  ? jstr(json_node_get_object(n), "type", "")
+                  : "";
+          if (*shape_type)
+            return fail(error, "%s.%s is not allowed for shape type '%s'", path,
+                        field, shape_type);
+          return fail(error, "%s.%s is not allowed here", path, field);
+        }
+      }
+      return fail(error, "%s violates a schema restriction", path);
+    }
+  }
+  if (json_object_has_member(s, "if") && json_object_has_member(s, "then")) {
+    GError *probe = NULL;
+    gboolean cond = validate_value(
+        n, json_object_get_object_member(s, "if"), path, &probe);
+    g_clear_error(&probe);
+    if (cond && !validate_value(n, json_object_get_object_member(s, "then"),
+                                path, error))
+      return FALSE;
+  }
   if (json_object_has_member(s, "anyOf")) {
     JsonArray *choices = json_object_get_array_member(s, "anyOf");
     for (guint i = 0; i < json_array_get_length(choices); i++) {
@@ -531,17 +703,30 @@ static gboolean validate_value(JsonNode *n, JsonObject *s, const char *path,
   GType actual =
       JSON_NODE_HOLDS_VALUE(n) ? json_node_get_value_type(n) : G_TYPE_INVALID;
   gboolean num = actual == G_TYPE_INT64 || actual == G_TYPE_DOUBLE;
-  if ((!strcmp(type, "object") && !JSON_NODE_HOLDS_OBJECT(n)) ||
-      (!strcmp(type, "array") && !JSON_NODE_HOLDS_ARRAY(n)) ||
-      (!strcmp(type, "string") && actual != G_TYPE_STRING) ||
-      (!strcmp(type, "boolean") && actual != G_TYPE_BOOLEAN) ||
-      ((!strcmp(type, "number") || !strcmp(type, "integer")) && !num))
+  if ((*type) &&
+      ((!strcmp(type, "object") && !JSON_NODE_HOLDS_OBJECT(n)) ||
+       (!strcmp(type, "array") && !JSON_NODE_HOLDS_ARRAY(n)) ||
+       (!strcmp(type, "string") && actual != G_TYPE_STRING) ||
+       (!strcmp(type, "boolean") && actual != G_TYPE_BOOLEAN) ||
+       ((!strcmp(type, "number") || !strcmp(type, "integer")) && !num)))
     return fail(error, "%s must be %s", path, type);
-  if (!strcmp(type, "object")) {
-    JsonObject *o = json_node_get_object(n),
-               *props = json_object_get_object_member(s, "properties");
-    JsonArray *required = json_object_get_array_member(s, "required");
-    for (guint i = 0; i < json_array_get_length(required); i++) {
+  if ((!strcmp(type, "object") ||
+       (!*type && JSON_NODE_HOLDS_OBJECT(n) &&
+        (json_object_has_member(s, "properties") ||
+         json_object_has_member(s, "required"))))) {
+    if (!JSON_NODE_HOLDS_OBJECT(n))
+      return fail(error, "%s must be object", path);
+    JsonObject *o = json_node_get_object(n);
+    JsonObject *props = json_object_has_member(s, "properties")
+                            ? json_object_get_object_member(s, "properties")
+                            : NULL;
+    JsonArray *required = json_object_has_member(s, "required")
+                              ? json_object_get_array_member(s, "required")
+                              : NULL;
+    gboolean forbid_extra =
+        json_object_has_member(s, "additionalProperties") &&
+        !jbool(s, "additionalProperties", TRUE);
+    for (guint i = 0; required && i < json_array_get_length(required); i++) {
       const char *key = json_array_get_string_element(required, i);
       if (!json_object_has_member(o, key))
         return fail(error, "%s.%s is required", path, key);
@@ -549,13 +734,20 @@ static gboolean validate_value(JsonNode *n, JsonObject *s, const char *path,
     GList *keys = json_object_get_members(o);
     for (GList *l = keys; l; l = l->next) {
       const char *key = l->data;
+      if (!props || !json_object_has_member(props, key)) {
+        if (forbid_extra) {
+          char *nested = g_strdup_printf("%s.%s", path, key);
+          fail(error, "Unknown field: %s", nested);
+          g_free(nested);
+          g_list_free(keys);
+          return FALSE;
+        }
+        continue;
+      }
       char *nested = g_strdup_printf("%s.%s", path, key);
-      gboolean ok =
-          json_object_has_member(props, key)
-              ? validate_value(json_object_get_member(o, key),
-                               json_object_get_object_member(props, key),
-                               nested, error)
-              : fail(error, "Unknown field: %s", nested);
+      gboolean ok = validate_value(json_object_get_member(o, key),
+                                   json_object_get_object_member(props, key),
+                                   nested, error);
       g_free(nested);
       if (!ok) {
         g_list_free(keys);
@@ -600,6 +792,14 @@ static gboolean validate_value(JsonNode *n, JsonObject *s, const char *path,
           found = TRUE;
       if (!found)
         return fail(error, "%s has an unknown value: %s", path, value);
+    }
+  }
+  if (json_object_has_member(s, "allOf")) {
+    JsonArray *all = json_object_get_array_member(s, "allOf");
+    for (guint i = 0; i < json_array_get_length(all); i++) {
+      if (!validate_value(n, json_array_get_object_element(all, i), path,
+                          error))
+        return FALSE;
     }
   }
   return TRUE;

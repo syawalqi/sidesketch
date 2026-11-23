@@ -975,20 +975,27 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
   const char *method = NULL;
   gboolean edit = !strcmp(tool, "apply_edits") || !strcmp(tool, "compose") ||
                   !strcmp(tool, "arrange") || !strcmp(tool, "style");
+  gsize expanded_bytes = 0;
+  guint command_count = 0;
   if (edit) {
     JsonArray *commands = agent_compile(a->doc, tool, args, error);
     if (!commands) {
       json_node_free(base);
       return NULL;
     }
+    command_count = json_array_get_length(commands);
     json_object_set_array_member(o, "commands", commands);
     char *expanded = json_string(base, FALSE);
-    gboolean oversized = strlen(expanded) > LD_MAX_REQUEST;
+    expanded_bytes = strlen(expanded);
     g_free(expanded);
-    if (oversized) {
+    if (expanded_bytes > LD_MAX_REQUEST) {
       json_node_free(base);
       fail(error,
-           "Expanded action exceeds 256 KiB; split into explicit transactions");
+           "EXPANDED_SIZE_LIMIT: Expanded action is %zu UTF-8 bytes across %u "
+           "commands, exceeding the %u-byte (256 KiB) expanded-action limit; "
+           "split into smaller atomic batches at independent operations or "
+           "recipe boundaries",
+           expanded_bytes, command_count, (guint)LD_MAX_REQUEST);
       return NULL;
     }
     method = "apply";
@@ -1081,10 +1088,64 @@ static JsonNode *agent_handle(Client *c, JsonObject *request, GError **error) {
   if (!snapshot)
     snapshot = json_object_node();
   JsonObject *so = json_node_get_object(snapshot);
-  json_object_set_boolean_member(so, "committed",
-                                 !jbool(args, "dry_run", FALSE));
-  json_object_set_boolean_member(so, "changed", before != a->doc->rev);
-  json_object_set_boolean_member(so, "dry_run", jbool(args, "dry_run", FALSE));
+  gboolean dry_run = jbool(args, "dry_run", FALSE);
+  gboolean changed = before != a->doc->rev;
+  json_object_set_boolean_member(so, "committed", !dry_run);
+  json_object_set_boolean_member(so, "changed", changed);
+  json_object_set_boolean_member(so, "dry_run", dry_run);
+  if (edit) {
+    guint created_count = 0, updated_count = 0, deleted_count = 0;
+    gboolean metadata_only = FALSE;
+    if (!dry_run && changed && a->doc->last_change &&
+        a->doc->change_revision == a->doc->rev) {
+      History *h = a->doc->last_change;
+      JsonNode *bn = json_parse(a->doc->last_reverse ? h->after : h->before, NULL),
+               *an = json_parse(a->doc->last_reverse ? h->before : h->after, NULL);
+      JsonArray *ba = bn ? json_node_get_array(bn) : NULL,
+                *aa = an ? json_node_get_array(an) : NULL;
+      GHashTable *before_ids = g_hash_table_new(g_str_hash, g_str_equal);
+      GHashTable *after_ids = g_hash_table_new(g_str_hash, g_str_equal);
+      for (guint i = 0; ba && i < json_array_get_length(ba); i++)
+        g_hash_table_add(
+            before_ids,
+            (gpointer)jstr(json_array_get_object_element(ba, i), "id", ""));
+      for (guint i = 0; aa && i < json_array_get_length(aa); i++) {
+        const char *id = jstr(json_array_get_object_element(aa, i), "id", "");
+        g_hash_table_add(after_ids, (gpointer)id);
+        if (g_hash_table_contains(before_ids, id))
+          updated_count++;
+        else
+          created_count++;
+      }
+      for (guint i = 0; ba && i < json_array_get_length(ba); i++) {
+        const char *id = jstr(json_array_get_object_element(ba, i), "id", "");
+        if (!g_hash_table_contains(after_ids, id))
+          deleted_count++;
+      }
+      g_hash_table_unref(before_ids);
+      g_hash_table_unref(after_ids);
+      if (bn)
+        json_node_free(bn);
+      if (an)
+        json_node_free(an);
+      metadata_only =
+          (created_count == 0 && updated_count == 0 && deleted_count == 0);
+    }
+    json_object_set_string_member(so, "outcome",
+                                  dry_run   ? "validated"
+                                  : changed ? "applied"
+                                            : "no_change");
+    json_object_set_int_member(so, "created_count", created_count);
+    json_object_set_int_member(so, "updated_count", updated_count);
+    json_object_set_int_member(so, "deleted_count", deleted_count);
+    json_object_set_boolean_member(so, "metadata_only", metadata_only);
+    if (dry_run) {
+      json_object_set_int_member(so, "expanded_bytes", (gint64)expanded_bytes);
+      json_object_set_int_member(so, "expanded_bytes_limit", LD_MAX_REQUEST);
+      json_object_set_int_member(so, "command_count", command_count);
+      json_object_set_int_member(so, "command_count_limit", 1000);
+    }
+  }
   json_object_set_member(so, "result", result);
   return snapshot;
 }
@@ -1140,15 +1201,28 @@ static gboolean process_line(Client *c, const char *line) {
     json_object_set_member(r, "result", result);
   else {
     const char *message = error ? error->message : "Invalid request";
-    const char *code = strstr(message, "BUSY:")              ? "BUSY"
-                       : strstr(message, "CONFLICT:")        ? "CONFLICT"
-                       : strstr(message, "DRAWING_CHANGED:") ? "DRAWING_CHANGED"
-                                                             : "INVALID";
+    const char *code = strstr(message, "BUSY:")                  ? "BUSY"
+                       : strstr(message, "CONFLICT:")            ? "CONFLICT"
+                       : strstr(message, "DRAWING_CHANGED:")     ? "DRAWING_CHANGED"
+                       : strstr(message, "EXPANDED_SIZE_LIMIT:") ? "EXPANDED_SIZE_LIMIT"
+                                                                 : "INVALID";
     json_object_set_string_member(r, "code", code);
     json_object_set_string_member(r, "error", message);
     guint index;
     if (sscanf(message, "command[%u]:", &index) == 1)
       json_object_set_int_member(r, "command_index", index);
+    unsigned long long obs_bytes = 0, lim_bytes = 0;
+    unsigned obs_cmds = 0;
+    const char *sz = strstr(message, "Expanded action is ");
+    if (sz && sscanf(sz,
+                     "Expanded action is %llu UTF-8 bytes across %u commands, "
+                     "exceeding the %llu-byte",
+                     &obs_bytes, &obs_cmds, &lim_bytes) == 3) {
+      json_object_set_int_member(r, "expanded_bytes", (gint64)obs_bytes);
+      json_object_set_int_member(r, "expanded_bytes_limit", (gint64)lim_bytes);
+      json_object_set_int_member(r, "command_count", obs_cmds);
+      json_object_set_int_member(r, "command_count_limit", 1000);
+    }
   }
   c->handling = FALSE;
   gboolean ok = !c->closing && send_node(c, response);

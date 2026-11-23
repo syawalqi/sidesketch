@@ -177,6 +177,7 @@ static const char *execution_code(const char *message) {
   const char *codes[] = {"BUSY",
                          "CONFLICT",
                          "DRAWING_CHANGED",
+                         "EXPANDED_SIZE_LIMIT",
                          "UPGRADE_REQUIRED",
                          "DISCONNECTED",
                          "FILE_NOT_FOUND",
@@ -226,6 +227,18 @@ static JsonNode *tool_result(JsonNode *data, GError *error, gboolean modern) {
     unsigned command;
     if (index && sscanf(index, "command[%u]", &command) == 1)
       json_object_set_int_member(so, "command_index", command);
+    unsigned long long obs_bytes = 0, lim_bytes = 0;
+    unsigned obs_cmds = 0;
+    const char *sz = strstr(error->message, "Expanded action is ");
+    if (sz && sscanf(sz,
+                     "Expanded action is %llu UTF-8 bytes across %u commands, "
+                     "exceeding the %llu-byte",
+                     &obs_bytes, &obs_cmds, &lim_bytes) == 3) {
+      json_object_set_int_member(so, "expanded_bytes", (gint64)obs_bytes);
+      json_object_set_int_member(so, "expanded_bytes_limit", (gint64)lim_bytes);
+      json_object_set_int_member(so, "command_count", obs_cmds);
+      json_object_set_int_member(so, "command_count_limit", 1000);
+    }
   } else if (data) {
     if (JSON_NODE_HOLDS_OBJECT(data)) {
       json_node_free(structured);

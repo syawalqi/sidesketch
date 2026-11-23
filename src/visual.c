@@ -550,12 +550,26 @@ Visual *visual_parse(JsonObject *o, GError **error) {
   if (!outline && !radius && !gradient && !vector && !icon)
     return NULL;
   const char *type = string(o, "type", "");
-  if ((radius && strcmp(type, "rectangle") && strcmp(type, "rounded")) ||
-      (gradient && (!strcmp(type, "vector") || !strcmp(type, "text") ||
-                    !strcmp(type, "line") || !strcmp(type, "arrow") ||
-                    !strcmp(type, "pen"))) ||
-      ((vector || icon) && strcmp(type, "vector"))) {
-    bad(error, "Visual properties do not apply to this shape type");
+  if (radius && strcmp(type, "rectangle") && strcmp(type, "rounded")) {
+    bad(error,
+        "corner_radius only applies to rectangle and rounded shapes (not %s)",
+        *type ? type : "unknown");
+    return NULL;
+  }
+  if (gradient && (!strcmp(type, "vector") || !strcmp(type, "text") ||
+                   !strcmp(type, "line") || !strcmp(type, "arrow") ||
+                   !strcmp(type, "pen"))) {
+    bad(error, "fill_gradient does not apply to %s shapes", type);
+    return NULL;
+  }
+  if (vector && strcmp(type, "vector")) {
+    bad(error, "vector geometry only applies to vector shapes (not %s)",
+        *type ? type : "unknown");
+    return NULL;
+  }
+  if (icon && strcmp(type, "vector")) {
+    bad(error, "icon_color only applies to vector shapes (not %s)",
+        *type ? type : "unknown");
     return NULL;
   }
   Visual *v = g_new0(Visual, 1);
@@ -563,11 +577,15 @@ Visual *visual_parse(JsonObject *o, GError **error) {
   v->radius = NAN;
   v->stroke_opacity = 1;
   if (outline && (!number(o, "stroke_opacity", &v->stroke_opacity) ||
-                  v->stroke_opacity < 0 || v->stroke_opacity > 1))
+                  v->stroke_opacity < 0 || v->stroke_opacity > 1)) {
+    bad(error, "stroke_opacity must be a number between 0 and 1");
     goto invalid;
+  }
   if (radius && (!number(o, "corner_radius", &v->radius) || v->radius < 0 ||
-                 v->radius > 10000))
+                 v->radius > 10000)) {
+    bad(error, "corner_radius must be a number between 0 and 10000");
     goto invalid;
+  }
   if (gradient) {
     v->gradient =
         gradient_parse(json_object_get_member(o, "fill_gradient"), error);
@@ -581,11 +599,15 @@ Visual *visual_parse(JsonObject *o, GError **error) {
   }
   if (icon) {
     const char *s = string(o, "icon_color", NULL);
-    if (!s)
+    if (!s) {
+      bad(error, "icon_color must be a string ('original' or a color)");
       goto invalid;
+    }
     if (strcmp(s, "original")) {
-      if (!visual_color_parse(s, &v->color))
+      if (!visual_color_parse(s, &v->color)) {
+        bad(error, "icon_color must be 'original' or a valid color");
         goto invalid;
+      }
       v->override = TRUE;
     }
   }
