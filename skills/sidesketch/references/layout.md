@@ -110,6 +110,19 @@ with a `rectangle` or `rounded` root, 4 ordered parts (`photo`, wrapping `text`
 - Detach preserves current native geometry. Deleting/ungrouping a required
   member auto-detaches while preserving remaining geometry. Complete copies
   remap member IDs; incomplete copies flatten to plain shapes.
+- **Supported shape types:** box-driven shapes (`rectangle`, `rounded`,
+  `ellipse`, `triangle`, `diamond`, `hexagon`, `text`, and `vector` icons) can
+  participate in `card_stack` and `shared_instance` layouts (with `card_stack`
+  roots limited to `rectangle`/`rounded` and titles limited to wrapping `text`).
+  Freehand `pen`, `line`, `arrow` (unattached or attached connectors), and
+  `frame` shapes are explicitly rejected across attach/link, load, native
+  Properties, and MCP because their ink/endpoints do not follow box dimensions.
+- **HTML replacement and layouts:** compatible `compose_html(..., resume=true)`
+  updates keep existing layout membership and roles and reflow affected layouts
+  atomically. Incompatible HTML replacements that remove or break an active
+  `card_stack` or `shared_instance` member reject atomically on both `dry_run`
+  and commit without mutating revision, history, or saved bytes (detach/unlink
+  explicitly first if you intend to replace the structure).
 
 ## Semantic roles and shared header geometry (`shared_instance`, format 6)
 
@@ -118,7 +131,8 @@ with a `rectangle` or `rounded` root, 4 ordered parts (`photo`, wrapping `text`
   `inspect_canvas(..., scope=..., role="drink-label")`. Roles survive label
   renames and repeat independently across controls.
 - Link a flat header group to a template root on another screen by matching
-  unique non-empty member roles:
+  unique non-empty member roles (all template and instance members must use
+  supported box-driven shape types — no `pen`, `line`, `arrow`, or `frame`):
 
 ```json
 {"op": "layout", "action": "link", "kind": "shared_instance", "id": "hdr-2", "template_id": "hdr-1"}
@@ -132,10 +146,20 @@ with a `rectangle` or `rounded` root, 4 ordered parts (`photo`, wrapping `text`
   on inherited parts reject with an `unlink` hint; deleting the template or
   pasting a copied instance detaches while preserving geometry.
 
-## Draft saving and recovery
+## Draft saving, format-6 backups, and rollback
 
-Untitled drawings auto-save under `~/.local/share/lazydraw-desktop/drawings`
-until saved elsewhere with **Save As** (which defaults to
-`~/Documents/SideSketch`). Durable saves rotate a `.bak` copy for drawing
-formats 1–6; `open_canvas` strictly loads the target file without silently
-restoring `.bak` or substituting a blank canvas.
+- Untitled drawings auto-save under `~/.local/share/lazydraw-desktop/drawings`
+  until saved elsewhere with **Save As** (which defaults to
+  `~/Documents/SideSketch`).
+- Drawings without roles or layouts save in formats 1–5 and rotate `<path>.bak`
+  as before.
+- Saving a drawing in **format 6** (with roles or layouts) isolates its backups
+  from `.bak` so an older `1.0.x` reader cannot auto-recover a legacy `.bak`
+  over a format-6 file: the first upgrade writes the previous format 1–5 copy
+  durably to `<path>.pre-v6.bak` and removes `<path>.bak` before committing the
+  format-6 file, and repeated format-6 saves rotate into `<path>.v6.bak`.
+- To roll back explicitly for SideSketch `1.0.x`, copy `<path>.pre-v6.bak` to a
+  `.ldv.json` path and open that copy in the older binary.
+- `open_canvas` strictly loads the target file without silently restoring any
+  backup or substituting a blank canvas; valid drawings with format `> 6` return
+  `UNSUPPORTED_VERSION` and never trigger backup recovery.

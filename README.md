@@ -226,12 +226,16 @@ changing the drawing. History is in memory and is not saved in the document.
 ## Files and recovery
 
 Editable drawings use versioned JSON in `.ldv.json` files. The editor reads
-formats 1–4: basic styles use format 2, native-1 HTML source uses format 3, and
-native-2 pages or new paint/vector properties use format 4. Copy as SVG does not
+formats 1–6: basic styles use format 2, native-1 HTML source uses format 3,
+native-2 pages or new paint/vector properties use format 4, screen frames and
+prototype links use format 5, and semantic `role` fields or persistent
+`card_stack` / `shared_instance` layouts use format 6. Drawings without newer
+features remain at their minimum required format (1–5). Copy as SVG does not
 change the drawing format. Opening alone does not rewrite a file.
 Default style values are omitted from JSON to reduce memory and storage use.
 The object array is ordered back to front and stores stable IDs, revisions, geometry,
-labels, colors, fill, stroke style, group IDs, and connector endpoints.
+labels, colors, fill, stroke style, group IDs, roles, layout metadata, and
+connector endpoints.
 Coordinates are world coordinates; zoom and panning never alter them.
 
 - Drawings: `${XDG_DATA_HOME:-~/.local/share}/lazydraw-desktop/drawings/`.
@@ -242,8 +246,9 @@ Coordinates are world coordinates; zoom and panning never alter them.
 - Save as can recover a dirty drawing even when its original location is unwritable.
   When a newly created internal draft (identified by its sibling `.draft`
   ownership marker) is first saved to a chosen location with **Save As**,
-  SideSketch removes the leftover internal draft, its matching `.bak`, and
-  its `.draft` marker only after the destination file is durably saved.
+  SideSketch removes the leftover internal draft, its matching backup files
+  (`.bak`, `.v6.bak`, `.pre-v6.bak`), and its `.draft` marker only after the
+  destination file is durably saved.
   Saving a duplicate (**Duplicate…**), running **Save As** on an existing named
   drawing, or saving over the same path leaves existing source files intact;
   unmarked legacy files, aliases, and replaced files are never removed.
@@ -252,14 +257,30 @@ Coordinates are world coordinates; zoom and panning never alter them.
   `.sidesketch-claim-<uuid>--<original filename>.held` names and stay out of Home.
   After fixing the reported filesystem problem, move a recovery file back only
   when its original path is free; keep any newer file already at that path.
-- Each save uses a durable temporary file and atomic rename, retaining one
-  `.bak` copy of the previous successful JSON save for formats 1–5. File and
-  parent-directory synchronization must succeed before a save is reported as
-  successful. A failure after replacement reports uncertain durability and
-  leaves the document dirty. A recovery attempt is made
-  on startup if the current file is unreadable; Open also offers recovery.
-  Recovery preserves the known-good backup. If the restored file cannot be
-  saved, its contents remain open as dirty data for retry or Save As.
+- Each save uses a durable temporary file and atomic rename with file and
+  parent-directory synchronization before reporting success. A failure after
+  replacement reports uncertain durability and leaves the document dirty.
+  - **Formats 1–5:** saves retain one `<path>.bak` copy of the previous
+    successful JSON save.
+  - **Format 6 upgrades and repeated saves:** to prevent an unchanged older
+    SideSketch (`1.0.x`) binary from auto-recovering a format 1–5 `.bak` over a
+    format-6 drawing, upgrading a format 1–5 file to format 6 writes the
+    pre-upgrade format 1–5 bytes durably to `<path>.pre-v6.bak` and unlinks
+    `<path>.bak` (with directory sync) **before** atomically committing the
+    format-6 file. Subsequent format-6 saves rotate the previous format-6 copy
+    into `<path>.v6.bak` while leaving `<path>.pre-v6.bak` intact and keeping
+    `<path>.bak` absent.
+  - **Explicit rollback to 1.0.x:** copy `<path>.pre-v6.bak` to a new
+    `.ldv.json` path (or restore it over `<path>`) to reopen the pre-upgrade
+    format 1–5 drawing in an older SideSketch release.
+  - **Corrupt vs. newer-version files:** if a supported file is unreadable or
+    corrupt, startup and Open offer recovery from the newest valid backup
+    (`.v6.bak`, then `.bak`, then `.pre-v6.bak`), preserving the known-good
+    backup copy; if the restored file cannot be saved, its contents remain open
+    as dirty data for retry or Save As. Valid drawings using a newer format
+    version (`> 6`) return a distinct `UNSUPPORTED_VERSION` error and never
+    trigger startup or explicit recovery, leaving both the newer drawing and all
+    backups untouched.
 - File exports protect the editable source across path aliases and use unique
   temporary files in a pinned destination directory.
 - The last document is reopened automatically. Document locks prevent two
