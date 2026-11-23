@@ -20,6 +20,8 @@ typedef enum {
   PROP_WIDTH,
   PROP_FONT,
   PROP_FONT_SIZE,
+  PROP_LAYOUT_PADDING,
+  PROP_LAYOUT_GAP,
   PROP_COUNT
 } PropId;
 
@@ -86,6 +88,12 @@ struct UiInspector {
   GtkWidget *inter_val;
   GtkWidget *inter_btn;
   GtkWidget *inter_hint;
+
+  GtkWidget *layout_box;
+  GtkWidget *layout_val;
+  GtkWidget *layout_grid;
+  GtkWidget *layout_attach_btn;
+  GtkWidget *layout_detach_btn;
 
   InspField fields[PROP_COUNT];
 
@@ -377,6 +385,205 @@ static gboolean field_matches_pending(UiInspector *insp, PropId id) {
          insp->pending_doc_gen == insp->app->doc->generation;
 }
 
+static Shape *find_selection_card_root(Doc *doc, GPtrArray *ids) {
+  if (!doc || !ids || !ids->len)
+    return NULL;
+  const char *shared_parent = NULL;
+  for (guint i = 0; i < ids->len; i++) {
+    Shape *s = doc_find(doc, ids->pdata[i]);
+    if (!s)
+      return NULL;
+    if (s->layout && s->layout->kind == SHAPE_LAYOUT_CARD_STACK)
+      return s;
+    if (!*s->parent)
+      return NULL;
+    if (!shared_parent)
+      shared_parent = s->parent;
+    else if (strcmp(shared_parent, s->parent) != 0)
+      return NULL;
+  }
+  if (!shared_parent)
+    return NULL;
+  for (guint i = 0; i < doc->shapes->len; i++) {
+    Shape *s = doc->shapes->pdata[i];
+    if (!strcmp(s->parent, shared_parent) && s->layout &&
+        s->layout->kind == SHAPE_LAYOUT_CARD_STACK)
+      return s;
+  }
+  return NULL;
+}
+
+typedef struct {
+  Shape *root;
+  Shape *photo;
+  Shape *title;
+  Shape *price;
+  Shape *quantity;
+  Shape *badge;
+  gboolean needs_group;
+} CardCandidate;
+
+static int cmp_shape_y(const void *a, const void *b) {
+  const Shape *sa = *(const Shape *const *)a;
+  const Shape *sb = *(const Shape *const *)b;
+  if (sa->y < sb->y - 1e-6)
+    return -1;
+  if (sa->y > sb->y + 1e-6)
+    return 1;
+  if (sa->x < sb->x - 1e-6)
+    return -1;
+  if (sa->x > sb->x + 1e-6)
+    return 1;
+  return strcmp(sa->id, sb->id);
+}
+
+static gboolean detect_card_candidate(Doc *doc, GPtrArray *ids,
+                                      CardCandidate *out) {
+  memset(out, 0, sizeof(*out));
+  if (!doc || !ids || !ids->len)
+    return FALSE;
+  GPtrArray *cand = g_ptr_array_new();
+  if (ids->len == 1) {
+    Shape *s0 = doc_find(doc, ids->pdata[0]);
+    if (!s0 || !*s0->parent) {
+      g_ptr_array_unref(cand);
+      return FALSE;
+    }
+    for (guint i = 0; i < doc->shapes->len; i++) {
+      Shape *s = doc->shapes->pdata[i];
+      if (!strcmp(s->parent, s0->parent))
+        g_ptr_array_add(cand, s);
+    }
+  } else {
+    for (guint i = 0; i < ids->len; i++) {
+      Shape *s = doc_find(doc, ids->pdata[i]);
+      if (s)
+        g_ptr_array_add(cand, s);
+    }
+  }
+  if (cand->len != 5 && cand->len != 6) {
+    g_ptr_array_unref(cand);
+    return FALSE;
+  }
+  const char *scr = ((Shape *)cand->pdata[0])->screen;
+  const char *par = ((Shape *)cand->pdata[0])->parent;
+  gboolean same_par = (*par != '\0');
+  Shape *root = NULL;
+  double best_area = -1;
+  for (guint i = 0; i < cand->len; i++) {
+    Shape *s = cand->pdata[i];
+    if (shape_is_frame(s) || s->layout || strcmp(s->screen, scr) != 0) {
+      g_ptr_array_unref(cand);
+      return FALSE;
+    }
+    if (!*s->parent || strcmp(s->parent, par) != 0)
+      same_par = FALSE;
+    if ((!strcmp(s->type, "rectangle") || !strcmp(s->type, "rounded")) &&
+        s->w * s->h > best_area) {
+      best_area = s->w * s->h;
+      root = s;
+    }
+  }
+  if (!root) {
+    g_ptr_array_unref(cand);
+    return FALSE;
+  }
+  GPtrArray *rem = g_ptr_array_new();
+  Shape *role_photo = NULL, *role_title = NULL, *role_price = NULL,
+        *role_qty = NULL, *role_badge = NULL;
+  for (guint i = 0; i < cand->len; i++) {
+    Shape *s = cand->pdata[i];
+    if (s == root)
+      continue;
+    if (!strcmp(s->role, "photo"))
+      role_photo = s;
+    else if (!strcmp(s->role, "title"))
+      role_title = s;
+    else if (!strcmp(s->role, "price"))
+      role_price = s;
+    else if (!strcmp(s->role, "quantity"))
+      role_qty = s;
+    else if (!strcmp(s->role, "badge"))
+      role_badge = s;
+    g_ptr_array_add(rem, s);
+  }
+  if (role_photo && role_title && role_price && role_qty &&
+      !strcmp(role_title->type, "text") && !strcmp(role_title->fit, "wrap") &&
+      (rem->len == 4 || role_badge)) {
+    out->root = root;
+    out->photo = role_photo;
+    out->title = role_title;
+    out->price = role_price;
+    out->quantity = role_qty;
+    out->badge = role_badge;
+    out->needs_group = !same_par;
+    g_ptr_array_unref(rem);
+    g_ptr_array_unref(cand);
+    return TRUE;
+  }
+  Shape *badge = role_badge;
+  if (rem->len == 5 && !badge) {
+    double min_area = G_MAXDOUBLE;
+    for (guint i = 0; i < rem->len; i++) {
+      Shape *s = rem->pdata[i];
+      if (!strcmp(s->type, "text"))
+        continue;
+      double area = s->w * s->h;
+      if (area < min_area) {
+        min_area = area;
+        badge = s;
+      }
+    }
+    if (!badge)
+      badge = rem->pdata[rem->len - 1];
+  }
+  GPtrArray *stack = g_ptr_array_new();
+  for (guint i = 0; i < rem->len; i++)
+    if (rem->pdata[i] != badge)
+      g_ptr_array_add(stack, rem->pdata[i]);
+  g_ptr_array_unref(rem);
+  g_ptr_array_unref(cand);
+  if (stack->len != 4) {
+    g_ptr_array_unref(stack);
+    return FALSE;
+  }
+  qsort(stack->pdata, stack->len, sizeof(Shape *), cmp_shape_y);
+  Shape *title = NULL;
+  for (guint i = 0; i < stack->len; i++) {
+    Shape *s = stack->pdata[i];
+    if (!strcmp(s->type, "text") && !strcmp(s->fit, "wrap")) {
+      title = s;
+      break;
+    }
+  }
+  if (!title) {
+    g_ptr_array_unref(stack);
+    return FALSE;
+  }
+  Shape *ordered[4] = {stack->pdata[0], stack->pdata[1], stack->pdata[2],
+                       stack->pdata[3]};
+  if (ordered[1] != title) {
+    int ti = -1;
+    for (int i = 0; i < 4; i++)
+      if (ordered[i] == title)
+        ti = i;
+    if (ti >= 0) {
+      Shape *tmp = ordered[1];
+      ordered[1] = ordered[ti];
+      ordered[ti] = tmp;
+    }
+  }
+  out->root = root;
+  out->photo = ordered[0];
+  out->title = ordered[1];
+  out->price = ordered[2];
+  out->quantity = ordered[3];
+  out->badge = badge;
+  out->needs_group = !same_par;
+  g_ptr_array_unref(stack);
+  return TRUE;
+}
+
 static gboolean commit_field(UiInspector *insp, InspField *f,
                              gboolean keep_focus_on_error) {
   if (!insp || !insp->app || !insp->app->doc || !f || !f->entry)
@@ -413,8 +620,29 @@ static gboolean commit_field(UiInspector *insp, InspField *f,
   }
 
   JsonArray *cmds = commands_new();
-  if (f->id == PROP_X || f->id == PROP_Y || f->id == PROP_W ||
-      f->id == PROP_H) {
+  if (f->id == PROP_LAYOUT_PADDING || f->id == PROP_LAYOUT_GAP) {
+    Shape *root = find_selection_card_root(a->doc, insp->synced_ids);
+    if (!root || !root->layout ||
+        root->layout->kind != SHAPE_LAYOUT_CARD_STACK) {
+      json_array_unref(cmds);
+      clear_pending_edit(insp, "Card stack unavailable.", TRUE);
+      insp->force_reload = TRUE;
+      ui_inspector_refresh(a);
+      return TRUE;
+    }
+    guint64 erev = lookup_rev(revs, root->id, root);
+    JsonNode *n = json_object_node();
+    JsonObject *o = json_node_get_object(n);
+    json_object_set_string_member(o, "op", "layout");
+    json_object_set_string_member(o, "action", "update");
+    json_object_set_string_member(o, "kind", "card_stack");
+    json_object_set_string_member(o, "id", root->id);
+    json_object_set_int_member(o, "expected_revision", (gint64)erev);
+    json_object_set_double_member(
+        o, f->id == PROP_LAYOUT_PADDING ? "padding" : "gap", num);
+    commands_add(cmds, n);
+  } else if (f->id == PROP_X || f->id == PROP_Y || f->id == PROP_W ||
+             f->id == PROP_H) {
     if (insp->synced_ids->len != 1) {
       json_array_unref(cmds);
       clear_pending_edit(insp, NULL, TRUE);
@@ -730,6 +958,85 @@ static void on_inter_clicked(GtkButton *b, gpointer data) {
   UiInspector *insp = data;
   if (insp && insp->app)
     prototype_edit_interaction(insp->app);
+}
+
+static void on_layout_attach_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  UiInspector *insp = data;
+  if (!insp || !insp->app || !insp->app->doc || !insp->synced_ids)
+    return;
+  CardCandidate cc;
+  if (!detect_card_candidate(insp->app->doc, insp->synced_ids, &cc)) {
+    set_error(insp,
+              "Select a card root rectangle/rounded plus 4 ordered parts "
+              "(including a wrapping title) to attach a card stack.",
+              NULL);
+    return;
+  }
+  JsonArray *cmds = commands_new();
+  if (cc.needs_group) {
+    char *gid = g_uuid_string_random();
+    Shape *all[6] = {cc.root, cc.photo, cc.title,
+                     cc.price, cc.quantity, cc.badge};
+    for (int i = 0; i < 6; i++) {
+      if (!all[i])
+        continue;
+      JsonObject *ch = NULL;
+      guint64 erev = lookup_rev(insp->synced_revs, all[i]->id, all[i]);
+      JsonNode *gn = make_update_cmd(all[i], erev, &ch);
+      json_object_set_string_member(ch, "parent", gid);
+      commands_add(cmds, gn);
+    }
+    g_free(gid);
+  }
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "op", "layout");
+  json_object_set_string_member(o, "action", "attach");
+  json_object_set_string_member(o, "kind", "card_stack");
+  json_object_set_string_member(o, "id", cc.root->id);
+  json_object_set_int_member(
+      o, "expected_revision",
+      (gint64)lookup_rev(insp->synced_revs, cc.root->id, cc.root));
+  json_object_set_double_member(o, "padding", 12);
+  json_object_set_double_member(o, "gap", 8);
+  JsonObject *m = json_object_new();
+  json_object_set_string_member(m, "photo", cc.photo->id);
+  json_object_set_string_member(m, "title", cc.title->id);
+  json_object_set_string_member(m, "price", cc.price->id);
+  json_object_set_string_member(m, "quantity", cc.quantity->id);
+  if (cc.badge)
+    json_object_set_string_member(m, "badge", cc.badge->id);
+  json_object_set_object_member(o, "members", m);
+  commands_add(cmds, n);
+  if (insp_apply_commands(insp, cmds, NULL, FALSE)) {
+    insp->force_reload = TRUE;
+    ui_inspector_refresh(insp->app);
+  }
+}
+
+static void on_layout_detach_clicked(GtkButton *b, gpointer data) {
+  (void)b;
+  UiInspector *insp = data;
+  if (!insp || !insp->app || !insp->app->doc || !insp->synced_ids)
+    return;
+  Shape *root = find_selection_card_root(insp->app->doc, insp->synced_ids);
+  if (!root || !root->layout)
+    return;
+  JsonArray *cmds = commands_new();
+  JsonNode *n = json_object_node();
+  JsonObject *o = json_node_get_object(n);
+  json_object_set_string_member(o, "op", "layout");
+  json_object_set_string_member(o, "action", "detach");
+  json_object_set_string_member(o, "id", root->id);
+  json_object_set_int_member(
+      o, "expected_revision",
+      (gint64)lookup_rev(insp->synced_revs, root->id, root));
+  commands_add(cmds, n);
+  if (insp_apply_commands(insp, cmds, NULL, FALSE)) {
+    insp->force_reload = TRUE;
+    ui_inspector_refresh(insp->app);
+  }
 }
 
 static void on_close_clicked(GtkButton *b, gpointer data) {
@@ -1345,6 +1652,51 @@ static void ensure_built(UiInspector *insp) {
   insp_box_add(inter_box, inter_hint, FALSE);
   insp_box_add(sel_box, inter_box, FALSE);
 
+  /* Card stack layout state */
+  GtkWidget *layout_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+  gtk_widget_set_name(layout_box, "layout-section");
+  insp_box_add(layout_box, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE);
+  insp_box_add(layout_box, make_sec_label("Card stack"), FALSE);
+
+  GtkWidget *lay_val = gtk_label_new("Not attached");
+  gtk_widget_set_name(lay_val, "layout-status");
+  gtk_label_set_xalign(GTK_LABEL(lay_val), 0);
+  gtk_label_set_wrap(GTK_LABEL(lay_val), TRUE);
+  gtk_widget_add_css_class(lay_val, "quiet-insp-muted");
+  insp_box_add(layout_box, lay_val, FALSE);
+
+  GtkWidget *lay_grid = gtk_grid_new();
+  gtk_grid_set_row_spacing(GTK_GRID(lay_grid), 6);
+  gtk_grid_set_column_spacing(GTK_GRID(lay_grid), 6);
+  gtk_grid_set_column_homogeneous(GTK_GRID(lay_grid), TRUE);
+  gtk_grid_attach(GTK_GRID(lay_grid),
+                  make_tagged_field(insp, PROP_LAYOUT_PADDING, "Pad",
+                                    "prop-layout-padding",
+                                    "Layout Padding", TRUE),
+                  0, 0, 1, 1);
+  gtk_grid_attach(GTK_GRID(lay_grid),
+                  make_tagged_field(insp, PROP_LAYOUT_GAP, "Gap",
+                                    "prop-layout-gap", "Layout Gap", TRUE),
+                  1, 0, 1, 1);
+  insp_box_add(layout_box, lay_grid, FALSE);
+
+  GtkWidget *lay_attach = gtk_button_new_with_label("Attach card stack");
+  gtk_widget_set_name(lay_attach, "layout-attach-btn");
+  gtk_widget_add_css_class(lay_attach, "quiet-insp-btn");
+  set_acc_name(lay_attach, "Attach card stack");
+  g_signal_connect(lay_attach, "clicked", G_CALLBACK(on_layout_attach_clicked),
+                   insp);
+  insp_box_add(layout_box, lay_attach, FALSE);
+
+  GtkWidget *lay_detach = gtk_button_new_with_label("Detach layout");
+  gtk_widget_set_name(lay_detach, "layout-detach-btn");
+  gtk_widget_add_css_class(lay_detach, "quiet-insp-btn");
+  set_acc_name(lay_detach, "Detach layout");
+  g_signal_connect(lay_detach, "clicked", G_CALLBACK(on_layout_detach_clicked),
+                   insp);
+  insp_box_add(layout_box, lay_detach, FALSE);
+  insp_box_add(sel_box, layout_box, FALSE);
+
   insp_box_add(content, sel_box, FALSE);
 
   gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), content);
@@ -1380,6 +1732,11 @@ static void ensure_built(UiInspector *insp) {
   insp->inter_val = in_val;
   insp->inter_btn = inter_btn;
   insp->inter_hint = inter_hint;
+  insp->layout_box = layout_box;
+  insp->layout_val = lay_val;
+  insp->layout_grid = lay_grid;
+  insp->layout_attach_btn = lay_attach;
+  insp->layout_detach_btn = lay_detach;
 
   gtk_widget_set_sensitive(insp->content, insp->sensitive);
 }
@@ -1531,6 +1888,50 @@ static void capture_selection_snapshot(UiInspector *insp, Doc *doc,
     *rev = s->rev;
     g_hash_table_insert(insp->synced_revs, g_strdup(id), rev);
   }
+}
+
+static void refresh_layout_section(UiInspector *insp) {
+  if (!insp || !insp->app || !insp->app->doc || !insp->layout_box)
+    return;
+  Shape *root = find_selection_card_root(insp->app->doc, insp->synced_ids);
+  if (root && root->layout && root->layout->kind == SHAPE_LAYOUT_CARD_STACK) {
+    char bp[32], bg[32];
+    fmt_num(root->layout->padding, bp, sizeof(bp));
+    fmt_num(root->layout->gap, bg, sizeof(bg));
+    char *msg = g_strdup_printf(
+        "Active vertical stack (%s%s)",
+        *root->label ? root->label : root->id,
+        *root->layout->badge_id ? " · badge anchored" : "");
+    gtk_label_set_text(GTK_LABEL(insp->layout_val), msg);
+    g_free(msg);
+    set_field_state(insp, PROP_LAYOUT_PADDING, bp, TRUE, root->layout->padding,
+                    FALSE, TRUE, TRUE);
+    set_field_state(insp, PROP_LAYOUT_GAP, bg, TRUE, root->layout->gap, FALSE,
+                    TRUE, TRUE);
+    gtk_widget_set_visible(insp->layout_grid, TRUE);
+    gtk_widget_set_visible(insp->layout_attach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_detach_btn, TRUE);
+    gtk_widget_set_visible(insp->layout_box, TRUE);
+    return;
+  }
+  CardCandidate cc;
+  if (detect_card_candidate(insp->app->doc, insp->synced_ids, &cc)) {
+    gtk_label_set_text(
+        GTK_LABEL(insp->layout_val),
+        cc.badge ? "Ready to attach 4-part card stack + badge."
+                 : "Ready to attach 4-part card stack.");
+    set_field_state(insp, PROP_LAYOUT_PADDING, "", FALSE, 0, FALSE, FALSE,
+                    FALSE);
+    set_field_state(insp, PROP_LAYOUT_GAP, "", FALSE, 0, FALSE, FALSE, FALSE);
+    gtk_widget_set_visible(insp->layout_grid, FALSE);
+    gtk_widget_set_visible(insp->layout_attach_btn, TRUE);
+    gtk_widget_set_visible(insp->layout_detach_btn, FALSE);
+    gtk_widget_set_visible(insp->layout_box, TRUE);
+    return;
+  }
+  set_field_state(insp, PROP_LAYOUT_PADDING, "", FALSE, 0, FALSE, FALSE, FALSE);
+  set_field_state(insp, PROP_LAYOUT_GAP, "", FALSE, 0, FALSE, FALSE, FALSE);
+  gtk_widget_set_visible(insp->layout_box, FALSE);
 }
 
 void ui_inspector_refresh(App *a) {
@@ -1768,6 +2169,8 @@ void ui_inspector_refresh(App *a) {
       gtk_widget_set_visible(insp->inter_hint, !in_screen);
     }
 
+    refresh_layout_section(insp);
+
     insp->syncing = FALSE;
     return;
   }
@@ -1966,6 +2369,7 @@ void ui_inspector_refresh(App *a) {
   }
   gtk_widget_set_visible(insp->frame_box, FALSE);
   gtk_widget_set_visible(insp->inter_box, FALSE);
+  refresh_layout_section(insp);
 
   insp->syncing = FALSE;
 }

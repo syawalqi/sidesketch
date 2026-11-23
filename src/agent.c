@@ -196,6 +196,7 @@ static JsonNode *shape_schema(gboolean complete) {
   const char *refs[] = {"parent", "from", "to", "screen", NULL};
   for (int i = 0; refs[i]; i++)
     property(n, refs[i], string_schema(128), FALSE);
+  property(n, "role", string_schema(64), FALSE);
   property(n, "prototype_start", schema("boolean"), FALSE);
   JsonNode *interaction = object_schema();
   property(interaction, "action", enum_schema("navigate back"), TRUE);
@@ -312,7 +313,8 @@ static JsonNode *commands_schema(void) {
   JsonNode *n = object_schema();
   property(
       n, "op",
-      enum_schema("create move resize update connect group delete reorder unframe"),
+      enum_schema(
+          "create move resize update connect group delete reorder unframe layout"),
       TRUE);
   property(n, "shape", shape_schema(TRUE), FALSE);
   property(n, "changes", shape_schema(FALSE), FALSE);
@@ -322,6 +324,20 @@ static JsonNode *commands_schema(void) {
   property(n, "index", numeric("integer", 0, 9999), FALSE);
   property(n, "dx", numeric("number", -1000000, 1000000), FALSE);
   property(n, "dy", numeric("number", -1000000, 1000000), FALSE);
+  property(n, "action", enum_schema("attach update detach link unlink"), FALSE);
+  property(n, "kind", enum_schema("card_stack shared_instance"), FALSE);
+  property(n, "padding", numeric("number", 0, 200), FALSE);
+  property(n, "gap", numeric("number", 0, 200), FALSE);
+  property(n, "badge_offset_x", numeric("number", -200, 200), FALSE);
+  property(n, "badge_offset_y", numeric("number", -200, 200), FALSE);
+  property(n, "template_id", string_schema(128), FALSE);
+  JsonNode *members = object_schema();
+  property(members, "photo", string_schema(128), FALSE);
+  property(members, "title", string_schema(128), FALSE);
+  property(members, "price", string_schema(128), FALSE);
+  property(members, "quantity", string_schema(128), FALSE);
+  property(members, "badge", either(string_schema(128), schema("null")), FALSE);
+  property(n, "members", members, FALSE);
   return array_schema(n, 1000);
 }
 typedef struct {

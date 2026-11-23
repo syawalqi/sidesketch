@@ -592,5 +592,77 @@ class CanvasTests(unittest.TestCase):
         self.assertEqual(px(rrows,234,42),(0xff,0x00,0x00))
         # Camera preserved
         self.assertEqual(self.app.state()['viewport'],vp_before)
+    def test_14_cp4_product_card_stack(self):
+        ev_dir=os.environ.get('SIDESKETCH_CP4_EVIDENCE_DIR')
+        # Build Doux Paradis product card inside a screen frame and attach persistent card_stack via MCP
+        r_create=self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'dp-menu','type':'frame','label':'Doux Paradis Menu','x':10000,'y':100,'w':390,'h':560,'fill':'#faf7f2','fill_opacity':1,'stroke':'#d9c7b2','width':1}},
+            {'op':'create','shape':{'id':'dp-card','type':'rounded','parent':'dp-grp','screen':'dp-menu','x':10024,'y':140,'w':220,'h':260,'fill':'#ffffff','fill_opacity':1,'stroke':'#e5ddd3','width':1,'corner_radius':12}},
+            {'op':'create','shape':{'id':'dp-photo','type':'rounded','parent':'dp-grp','screen':'dp-menu','x':10036,'y':152,'w':196,'h':110,'fill':'#f2e6d8','fill_opacity':1,'stroke':'#d9c7b2','width':1,'corner_radius':8,'label':'Croissant Photo'}},
+            {'op':'create','shape':{'id':'dp-title','type':'text','parent':'dp-grp','screen':'dp-menu','x':10036,'y':270,'w':196,'h':28,'fill':'none','stroke':'#2b2118','text_color':'#2b2118','font_size':15,'bold':True,'align':'left','fit':'wrap','label':'Croissant Mini'}},
+            {'op':'create','shape':{'id':'dp-price','type':'text','parent':'dp-grp','screen':'dp-menu','x':10036,'y':306,'w':196,'h':24,'fill':'none','stroke':'#8a5a2b','text_color':'#8a5a2b','font_size':13,'align':'left','label':'Rp 18.000'}},
+            {'op':'create','shape':{'id':'dp-qty','type':'rounded','parent':'dp-grp','screen':'dp-menu','x':10036,'y':338,'w':196,'h':36,'fill':'#f5efe6','fill_opacity':1,'stroke':'#d9c7b2','width':1,'corner_radius':8,'label':'-   1   +'}},
+            {'op':'create','shape':{'id':'dp-badge','type':'rounded','parent':'dp-grp','screen':'dp-menu','x':10176,'y':160,'w':48,'h':22,'fill':'#c86d3b','fill_opacity':1,'stroke':'#c86d3b','width':1,'corner_radius':11,'text_color':'#ffffff','font_size':11,'label':'Best'}},
+            {'op':'layout','action':'attach','kind':'card_stack','id':'dp-card','padding':12,'gap':8,'badge_offset_x':8,'badge_offset_y':8,'members':{'photo':'dp-photo','title':'dp-title','price':'dp-price','quantity':'dp-qty','badge':'dp-badge'}},
+        ],include_image=False)
+        self.assertEqual(r_create['outcome'],'applied')
+        def by_id(objs): return {o['id']:o for o in objs}
+        before_rep=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'dp-menu'},include_image=bool(ev_dir))
+        self.assertFalse(before_rep['result']['isError'],before_rep)
+        bmap=by_id(before_rep['result']['structuredContent']['objects'])
+        self.assertEqual(bmap['dp-card']['layout']['kind'],'card_stack')
+        self.assertAlmostEqual(bmap['dp-price']['y'],bmap['dp-title']['y']+bmap['dp-title']['h']+8,places=4)
+        self.assertAlmostEqual(bmap['dp-badge']['x'],bmap['dp-photo']['x']+bmap['dp-photo']['w']-bmap['dp-badge']['w']-8,places=4)
+        if ev_dir:
+            os.makedirs(ev_dir,exist_ok=True)
+            img=next(c for c in before_rep['result']['content'] if c['type']=='image')
+            with open(os.path.join(ev_dir,'card-before.png'),'wb') as f:
+                f.write(base64.b64decode(img['data']))
+        # Edit 1: Replace title with 2-line wrapping title WITHOUT setting child y
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'update','id':'dp-title','changes':{'label':'Croissant Mini Butter Almond Premium'}},
+        ],include_image=False)
+        mid_map=by_id(self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'dp-menu'},include_image=False)['objects'])
+        self.assertGreater(mid_map['dp-title']['h'],bmap['dp-title']['h'])
+        self.assertAlmostEqual(mid_map['dp-price']['y'],mid_map['dp-title']['y']+mid_map['dp-title']['h']+8,places=4)
+        self.assertAlmostEqual(mid_map['dp-qty']['y'],mid_map['dp-price']['y']+mid_map['dp-price']['h']+8,places=4)
+        self.assertGreater(mid_map['dp-card']['h'],bmap['dp-card']['h'])
+        # Single undo restores both label and geometry; redo reapplies
+        self.client.data('undo',canvas=self.ref(),include_image=False)
+        undone=by_id(self.client.data('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'dp-menu'},include_image=False)['objects'])
+        self.assertEqual(undone['dp-title']['label'],'Croissant Mini')
+        self.assertAlmostEqual(undone['dp-card']['h'],bmap['dp-card']['h'],places=4)
+        self.client.data('redo',canvas=self.ref(),include_image=False)
+        # Edit 2: Resize photo height (+40) via CLI `bridge agent apply_edits`
+        cli_res=subprocess.run([BIN,'bridge','agent','apply_edits'],
+                               input=json.dumps({'canvas':self.ref(),'commands':[{'op':'resize','id':'dp-photo','changes':{'h':150}}],'include_image':False}),
+                               text=True,capture_output=True,env=self.app.env,timeout=15)
+        self.assertEqual(cli_res.returncode,0,cli_res.stderr)
+        after_rep=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'dp-menu'},include_image=bool(ev_dir))
+        amap=by_id(after_rep['result']['structuredContent']['objects'])
+        self.assertAlmostEqual(amap['dp-photo']['h'],150,places=4)
+        self.assertAlmostEqual(amap['dp-title']['y'],amap['dp-photo']['y']+150+8,places=4)
+        self.assertAlmostEqual(amap['dp-price']['y'],amap['dp-title']['y']+amap['dp-title']['h']+8,places=4)
+        self.assertAlmostEqual(amap['dp-qty']['y'],amap['dp-price']['y']+amap['dp-price']['h']+8,places=4)
+        self.assertAlmostEqual(amap['dp-card']['h'],(amap['dp-qty']['y']+amap['dp-qty']['h']+12)-amap['dp-card']['y'],places=4)
+        self.assertAlmostEqual(amap['dp-badge']['x'],amap['dp-photo']['x']+amap['dp-photo']['w']-amap['dp-badge']['w']-8,places=4)
+        self.assertAlmostEqual(amap['dp-badge']['y'],amap['dp-photo']['y']+8,places=4)
+        if ev_dir:
+            img=next(c for c in after_rep['result']['content'] if c['type']=='image')
+            with open(os.path.join(ev_dir,'card-after.png'),'wb') as f:
+                f.write(base64.b64decode(img['data']))
+        # Axis protection rejects direct move on price with detach hint
+        bad=self.client.call('apply_edits',canvas=self.ref(),commands=[{'op':'move','id':'dp-price','dy':10}],include_image=False)
+        self.assertTrue(bad['result']['isError'])
+        self.assertIn('detach',bad['result']['structuredContent']['message'])
+        # Save format-6 document cleanly and copy editable scratch fixture if evidence dir requested
+        self.client.data('save_canvas',canvas=self.ref())
+        doc_path=self.app.state()['path']
+        with open(doc_path,'r',encoding='utf-8') as f:
+            saved_json=json.loads(f.read())
+        self.assertEqual(saved_json['version'],6)
+        if ev_dir:
+            with open(os.path.join(ev_dir,'doux-paradis-card.ldv.json'),'w',encoding='utf-8') as f:
+                f.write(json.dumps(saved_json,indent=2))
 
 if __name__=='__main__':unittest.main(verbosity=2)

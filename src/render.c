@@ -393,20 +393,27 @@ PangoLayout *shape_layout(cairo_t *c, Doc *d, Shape *s, TextMetrics *m) {
   }
   return l;
 }
-void shape_text_autosize(Shape *s) {
-  if (strcmp(s->type, "text"))
-    return;
+double shape_text_measure_height(const Shape *s, double width) {
+  if (!s)
+    return 28;
   cairo_surface_t *surface =
       cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, NULL);
   cairo_t *c = cairo_create(surface);
   TextMetrics m;
   Shape measure = *s;
+  measure.w = MAX(1, width);
   measure.h = G_MAXDOUBLE;
   PangoLayout *l = shape_layout(c, NULL, &measure, &m);
-  s->h = MAX(28, ceil(m.height + 2 * s->padding));
+  double out = MAX(28, ceil(m.height + 2 * s->padding));
   g_object_unref(l);
   cairo_destroy(c);
   cairo_surface_destroy(surface);
+  return out;
+}
+void shape_text_autosize(Shape *s) {
+  if (strcmp(s->type, "text"))
+    return;
+  s->h = shape_text_measure_height(s, s->w);
 }
 JsonNode *shape_render_facts(Doc *d, Shape *s) {
   JsonNode *n = json_object_node();

@@ -1093,6 +1093,7 @@ static char *serialize_selection_json(App *a, gboolean rich_format) {
   json_object_set_array_member(o, "objects", objects);
   gboolean prototype = FALSE;
   gboolean extended = FALSE;
+  gboolean layout_meta = FALSE;
   for (guint i = 0; i < json_array_get_length(objects); i++) {
     JsonObject *shape = json_array_get_object_element(objects, i);
     prototype |= !strcmp(jstr(shape, "type", ""), "frame") ||
@@ -1103,22 +1104,33 @@ static char *serialize_selection_json(App *a, gboolean rich_format) {
         json_object_has_member(shape, "fill_gradient") ||
         json_object_has_member(shape, "stroke_opacity"))
       extended = TRUE;
+    if (json_object_has_member(shape, "layout") ||
+        json_object_has_member(shape, "role"))
+      layout_meta = TRUE;
   }
-  if (rich_format && (extended || prototype)) {
-    json_object_set_int_member(o, "sidesketch", prototype ? 3 : 2);
-  } else if (!rich_format && extended && !prototype) {
+  if (rich_format && (layout_meta || extended || prototype)) {
+    json_object_set_int_member(o, "sidesketch",
+                               layout_meta ? 4 : (prototype ? 3 : 2));
+  } else if (!rich_format && (extended || layout_meta) && !prototype) {
     json_object_set_int_member(o, "sidesketch", 1);
     for (guint i = 0; i < json_array_get_length(objects); i++) {
       JsonObject *shape = json_array_get_object_element(objects, i);
       if (json_object_has_member(shape, "vector"))
         json_object_set_string_member(shape, "type", "rectangle");
       const char *keys[] = {"corner_radius", "vector", "fill_gradient",
-                            "icon_color", "stroke_opacity"};
-      for (int k = 0; k < 5; k++)
+                            "icon_color", "stroke_opacity", "layout", "role"};
+      for (int k = 0; k < 7; k++)
         json_object_remove_member(shape, keys[k]);
     }
   } else if (prototype) {
     json_object_set_int_member(o, "sidesketch", 3);
+    if (!rich_format && layout_meta) {
+      for (guint i = 0; i < json_array_get_length(objects); i++) {
+        JsonObject *shape = json_array_get_object_element(objects, i);
+        json_object_remove_member(shape, "layout");
+        json_object_remove_member(shape, "role");
+      }
+    }
   }
   char *text = json_string(n, FALSE);
   json_node_free(n);
@@ -1140,6 +1152,7 @@ static void paste_text(App *a, const char *text) {
       (jnum(json_node_get_object(n), "sidesketch", 0) == 1 ||
        jnum(json_node_get_object(n), "sidesketch", 0) == 2 ||
        jnum(json_node_get_object(n), "sidesketch", 0) == 3 ||
+       jnum(json_node_get_object(n), "sidesketch", 0) == 4 ||
        jnum(json_node_get_object(n), "lazydraw", 0) == 1)) {
     JsonNode *on = json_object_get_member(json_node_get_object(n), "objects");
     if (on && JSON_NODE_HOLDS_ARRAY(on))
@@ -1173,8 +1186,10 @@ static void paste_text(App *a, const char *text) {
       }
       g_ptr_array_add(copies, s);
     }
+    GHashTable *by_new = g_hash_table_new(g_str_hash, g_str_equal);
     for (guint i = 0; i < copies->len; i++) {
       Shape *s = g_ptr_array_index(copies, i);
+      g_hash_table_insert(by_new, s->id, s);
       char *from = g_strdup(g_hash_table_lookup(ids, s->from)),
            *to = g_strdup(g_hash_table_lookup(ids, s->to));
       shape_string_take(&s->from, from ? from : g_strdup(""));
@@ -1205,9 +1220,56 @@ static void paste_text(App *a, const char *text) {
         }
         shape_string_set(&s->parent, p);
       }
+    }
+    for (guint i = 0; i < copies->len; i++) {
+      Shape *s = g_ptr_array_index(copies, i);
+      if (s->layout) {
+        if (s->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
+          /* Always flatten shared template links on paste to avoid accidental
+           * linkage to existing templates. */
+          g_clear_pointer(&s->layout, shape_layout_unref);
+        } else if (s->layout->kind == SHAPE_LAYOUT_CARD_STACK) {
+          const ShapeLayout *l = s->layout;
+          const char *np = g_hash_table_lookup(ids, l->photo_id);
+          const char *nt = g_hash_table_lookup(ids, l->title_id);
+          const char *npr = g_hash_table_lookup(ids, l->price_id);
+          const char *nq = g_hash_table_lookup(ids, l->quantity_id);
+          const char *nb = *l->badge_id ? g_hash_table_lookup(ids, l->badge_id)
+                                        : NULL;
+          Shape *sp = np ? g_hash_table_lookup(by_new, np) : NULL;
+          Shape *st = nt ? g_hash_table_lookup(by_new, nt) : NULL;
+          Shape *spr = npr ? g_hash_table_lookup(by_new, npr) : NULL;
+          Shape *sq = nq ? g_hash_table_lookup(by_new, nq) : NULL;
+          Shape *sb = nb ? g_hash_table_lookup(by_new, nb) : NULL;
+          gboolean complete = *s->parent && sp && st && spr && sq &&
+                              !strcmp(sp->parent, s->parent) &&
+                              !strcmp(st->parent, s->parent) &&
+                              !strcmp(spr->parent, s->parent) &&
+                              !strcmp(sq->parent, s->parent) &&
+                              !strcmp(sp->screen, s->screen) &&
+                              !strcmp(st->screen, s->screen) &&
+                              !strcmp(spr->screen, s->screen) &&
+                              !strcmp(sq->screen, s->screen);
+          if (complete) {
+            const char *badge_ok =
+                (sb && !strcmp(sb->parent, s->parent) &&
+                 !strcmp(sb->screen, s->screen))
+                    ? nb
+                    : "";
+            ShapeLayout *remapped = shape_layout_card_new(
+                l->padding, l->gap, np, nt, npr, nq, badge_ok,
+                l->badge_offset_x, l->badge_offset_y);
+            shape_layout_unref(s->layout);
+            s->layout = remapped;
+          } else {
+            g_clear_pointer(&s->layout, shape_layout_unref);
+          }
+        }
+      }
       commands_add(cmds, command_create(s));
       selection_add(a, s->id);
     }
+    g_hash_table_unref(by_new);
     g_ptr_array_unref(copies);
     g_hash_table_unref(ids);
     g_hash_table_unref(groups);
@@ -2205,7 +2267,7 @@ static void copy_svg_selection(App *a) {
               .shapes =
                   g_ptr_array_new_with_free_func((GDestroyNotify)shape_free)};
   JsonNode *header = json_object_node();
-  json_object_set_int_member(json_node_get_object(header), "sidesketch", 3);
+  json_object_set_int_member(json_node_get_object(header), "sidesketch", 4);
   json_object_set_string_member(json_node_get_object(header), "source_document",
                                 a->doc->id);
   char *header_text = json_string(header, FALSE);

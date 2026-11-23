@@ -3051,6 +3051,8 @@ static void assert_popover_opens_unobscured(App *a, GtkWidget *btn) {
   g_assert_false(gtk_widget_get_mapped(pop));
 }
 
+static void cp4_card_stack_native_ui(App *a);
+
 static void cp6_fullscreen_toolbar(App *a) {
   GtkWindow *win = GTK_WINDOW(a->window);
   ui_start_show_editor(a, FALSE);
@@ -3822,6 +3824,7 @@ static gboolean run_scenario(gpointer unused) {
     cp5_home_and_recents(a);
     cp6_fullscreen_toolbar(a);
     cp7_draft_save_promotion(a);
+    cp4_card_stack_native_ui(a);
     /* Closing a fullscreen parent must unmap its popup first. GDK warnings
      * are fatal in this native suite, so this also guards teardown ordering. */
     gtk_window_fullscreen(GTK_WINDOW(a->window));
@@ -3849,6 +3852,175 @@ static gboolean run_scenario(gpointer unused) {
   scenario++;
   return G_SOURCE_CONTINUE;
 }
+static void cp4_card_stack_native_ui(App *a) {
+  ui_start_show_editor(a, FALSE);
+  ui_shell_set_interface_hidden(a, FALSE);
+  ui_shell_set_properties(a, TRUE, TRUE);
+  pump_gtk();
+
+  JsonNode *cn = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-frame\",\"type\":\"frame\","
+      "\"label\":\"UI Card Screen\",\"x\":4200,\"y\":100,\"w\":390,\"h\":560,"
+      "\"fill\":\"#faf7f2\",\"fill_opacity\":1}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-root\",\"type\":\"rounded\","
+      "\"parent\":\"ui-dp-grp\",\"screen\":\"ui-dp-frame\",\"x\":4224,\"y\":140,"
+      "\"w\":220,\"h\":260,\"fill\":\"#ffffff\",\"fill_opacity\":1,\"corner_radius\":12}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-photo\",\"type\":\"rounded\","
+      "\"parent\":\"ui-dp-grp\",\"screen\":\"ui-dp-frame\",\"x\":4236,\"y\":152,"
+      "\"w\":196,\"h\":110,\"fill\":\"#f2e6d8\",\"fill_opacity\":1,\"label\":\"Photo\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-title\",\"type\":\"text\","
+      "\"parent\":\"ui-dp-grp\",\"screen\":\"ui-dp-frame\",\"x\":4236,\"y\":270,"
+      "\"w\":196,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\","
+      "\"text_color\":\"#2b2118\",\"font_size\":15,\"bold\":true,"
+      "\"align\":\"left\",\"fit\":\"wrap\",\"label\":\"Croissant Mini\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-price\",\"type\":\"text\","
+      "\"parent\":\"ui-dp-grp\",\"screen\":\"ui-dp-frame\",\"x\":4236,\"y\":306,"
+      "\"w\":196,\"h\":24,\"fill\":\"none\",\"stroke\":\"#8a5a2b\","
+      "\"text_color\":\"#8a5a2b\",\"font_size\":13,\"label\":\"Rp 18.000\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-qty\",\"type\":\"rounded\","
+      "\"parent\":\"ui-dp-grp\",\"screen\":\"ui-dp-frame\",\"x\":4236,\"y\":338,"
+      "\"w\":196,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,\"label\":\"- 1 +\"}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ui-dp-badge\",\"type\":\"rounded\","
+      "\"parent\":\"ui-dp-grp\",\"screen\":\"ui-dp-frame\",\"x\":4376,\"y\":160,"
+      "\"w\":48,\"h\":22,\"fill\":\"#c86d3b\",\"fill_opacity\":1,\"label\":\"Best\"}}]",
+      NULL);
+  g_assert_nonnull(cn);
+  commit(a, json_array_ref(json_node_get_array(cn)));
+  json_node_free(cn);
+
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-dp-root");
+  app_refresh(a);
+  pump_gtk();
+
+  GtkWidget *panel = ui_inspector_panel(a);
+  GtkWidget *attach_btn = find_named_widget(panel, "layout-attach-btn");
+  g_assert_nonnull(attach_btn);
+  g_assert_true(gtk_widget_get_visible(attach_btn));
+  click_button(attach_btn);
+  pump_gtk();
+
+  Shape *root = doc_find(a->doc, "ui-dp-root");
+  g_assert_nonnull(root->layout);
+  g_assert_cmpint(root->layout->kind, ==, SHAPE_LAYOUT_CARD_STACK);
+  double h_1line = root->h;
+
+  /* Edit padding and gap via Properties drawer entries. */
+  GtkWidget *pad_e = find_named_widget(panel, "prop-layout-padding");
+  GtkWidget *gap_e = find_named_widget(panel, "prop-layout-gap");
+  g_assert_nonnull(pad_e);
+  g_assert_nonnull(gap_e);
+  gtk_editable_set_text(GTK_EDITABLE(pad_e), "16");
+  g_signal_emit_by_name(pad_e, "activate");
+  pump_gtk();
+  gtk_editable_set_text(GTK_EDITABLE(gap_e), "12");
+  g_signal_emit_by_name(gap_e, "activate");
+  pump_gtk();
+  root = doc_find(a->doc, "ui-dp-root");
+  g_assert_cmpfloat_with_epsilon(root->layout->padding, 16, 1e-6);
+  g_assert_cmpfloat_with_epsilon(root->layout->gap, 12, 1e-6);
+
+  /* Replace title with 2-line wrapping text via Properties drawer. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-dp-title");
+  app_refresh(a);
+  pump_gtk();
+  GtkWidget *lbl_e = find_named_widget(panel, "prop-label");
+  g_assert_nonnull(lbl_e);
+  double h_before_wrap = doc_find(a->doc, "ui-dp-root")->h;
+  gtk_editable_set_text(GTK_EDITABLE(lbl_e),
+                        "Croissant Mini Butter Almond Premium");
+  g_signal_emit_by_name(lbl_e, "activate");
+  pump_gtk();
+  g_assert_cmpfloat(doc_find(a->doc, "ui-dp-root")->h, >, h_before_wrap);
+
+  /* Resize photo height via Properties drawer. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-dp-photo");
+  app_refresh(a);
+  pump_gtk();
+  GtkWidget *h_e = find_named_widget(panel, "prop-h");
+  g_assert_nonnull(h_e);
+  double h_before_photo = doc_find(a->doc, "ui-dp-root")->h;
+  gtk_editable_set_text(GTK_EDITABLE(h_e), "150");
+  g_signal_emit_by_name(h_e, "activate");
+  pump_gtk();
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "ui-dp-root")->h,
+                                 h_before_photo + 40, 1e-6);
+  Shape *photo = doc_find(a->doc, "ui-dp-photo");
+  Shape *badge = doc_find(a->doc, "ui-dp-badge");
+  g_assert_cmpfloat_with_epsilon(badge->x,
+                                 photo->x + photo->w - badge->w - 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->y, photo->y + 8, 1e-6);
+
+  /* Undo restores photo height in one step; redo reapplies. */
+  action(a, "undo");
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "ui-dp-root")->h,
+                                 h_before_photo, 1e-6);
+  action(a, "redo");
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "ui-dp-root")->h,
+                                 h_before_photo + 40, 1e-6);
+
+  /* Complete card copy/paste remaps card_stack layout to new IDs. */
+  g_hash_table_remove_all(a->selection);
+  const char *all_ids[] = {"ui-dp-root", "ui-dp-photo", "ui-dp-title",
+                           "ui-dp-price", "ui-dp-qty", "ui-dp-badge"};
+  for (int i = 0; i < 6; i++)
+    selection_add(a, all_ids[i]);
+  char *full_clip = serialize_selection_json(a, TRUE);
+  g_assert_nonnull(full_clip);
+  paste_text(a, full_clip);
+  g_free(full_clip);
+  Shape *copied_root = NULL;
+  GHashTableIter it;
+  gpointer kid;
+  g_hash_table_iter_init(&it, a->selection);
+  while (g_hash_table_iter_next(&it, &kid, NULL)) {
+    Shape *cs = doc_find(a->doc, kid);
+    if (cs && cs->layout && cs->layout->kind == SHAPE_LAYOUT_CARD_STACK)
+      copied_root = cs;
+  }
+  g_assert_nonnull(copied_root);
+  g_assert_cmpstr(copied_root->id, !=, "ui-dp-root");
+  g_assert_cmpstr(copied_root->layout->photo_id, !=, "ui-dp-photo");
+  g_assert_nonnull(doc_find(a->doc, copied_root->layout->photo_id));
+
+  /* Incomplete copy/paste (root + photo only) flattens layout cleanly. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-dp-root");
+  selection_add(a, "ui-dp-photo");
+  char *part_clip = serialize_selection_json(a, TRUE);
+  g_assert_nonnull(part_clip);
+  paste_text(a, part_clip);
+  g_free(part_clip);
+  g_hash_table_iter_init(&it, a->selection);
+  while (g_hash_table_iter_next(&it, &kid, NULL)) {
+    Shape *ps = doc_find(a->doc, kid);
+    g_assert_nonnull(ps);
+    g_assert_null(ps->layout);
+  }
+
+  /* Detach via Properties drawer leaves current geometry intact. */
+  g_hash_table_remove_all(a->selection);
+  selection_add(a, "ui-dp-root");
+  app_refresh(a);
+  pump_gtk();
+  double h_before_detach = doc_find(a->doc, "ui-dp-root")->h;
+  GtkWidget *detach_btn = find_named_widget(panel, "layout-detach-btn");
+  g_assert_nonnull(detach_btn);
+  g_assert_true(gtk_widget_get_visible(detach_btn));
+  click_button(detach_btn);
+  pump_gtk();
+  g_assert_null(doc_find(a->doc, "ui-dp-root")->layout);
+  g_assert_cmpfloat_with_epsilon(doc_find(a->doc, "ui-dp-root")->h,
+                                 h_before_detach, 1e-6);
+  g_assert_cmpfloat(h_before_detach, >, h_1line);
+
+  ui_shell_set_properties(a, FALSE, TRUE);
+  pump_gtk();
+  g_print("CP4 native card stack Properties, reflow, undo/redo, and clipboard passed.\n");
+}
+
 int main(int argc, char **argv) {
   const char *prev_dbg = g_getenv("GDK_DEBUG");
   if (!prev_dbg || !strstr(prev_dbg, "no-portals")) {

@@ -130,6 +130,171 @@ void shape_string_take(char **field, char *value) {
   shape_string_set(field, value);
   g_free(value);
 }
+ShapeLayout *shape_layout_ref(ShapeLayout *l) {
+  if (l)
+    g_atomic_int_inc(&l->refs);
+  return l;
+}
+void shape_layout_unref(ShapeLayout *l) {
+  if (!l || !g_atomic_int_dec_and_test(&l->refs))
+    return;
+  if (l->photo_id)
+    g_ref_string_release(l->photo_id);
+  if (l->title_id)
+    g_ref_string_release(l->title_id);
+  if (l->price_id)
+    g_ref_string_release(l->price_id);
+  if (l->quantity_id)
+    g_ref_string_release(l->quantity_id);
+  if (l->badge_id)
+    g_ref_string_release(l->badge_id);
+  if (l->template_id)
+    g_ref_string_release(l->template_id);
+  g_free(l);
+}
+ShapeLayout *shape_layout_card_new(double padding, double gap,
+                                   const char *photo_id, const char *title_id,
+                                   const char *price_id,
+                                   const char *quantity_id,
+                                   const char *badge_id, double badge_offset_x,
+                                   double badge_offset_y) {
+  ShapeLayout *l = g_new0(ShapeLayout, 1);
+  l->refs = 1;
+  l->kind = SHAPE_LAYOUT_CARD_STACK;
+  l->padding = padding;
+  l->gap = gap;
+  shape_string_set(&l->photo_id, photo_id ? photo_id : "");
+  shape_string_set(&l->title_id, title_id ? title_id : "");
+  shape_string_set(&l->price_id, price_id ? price_id : "");
+  shape_string_set(&l->quantity_id, quantity_id ? quantity_id : "");
+  shape_string_set(&l->badge_id, badge_id ? badge_id : "");
+  l->badge_offset_x = badge_offset_x;
+  l->badge_offset_y = badge_offset_y;
+  shape_string_set(&l->template_id, "");
+  return l;
+}
+ShapeLayout *shape_layout_shared_new(const char *template_id) {
+  ShapeLayout *l = g_new0(ShapeLayout, 1);
+  l->refs = 1;
+  l->kind = SHAPE_LAYOUT_SHARED_INSTANCE;
+  shape_string_set(&l->photo_id, "");
+  shape_string_set(&l->title_id, "");
+  shape_string_set(&l->price_id, "");
+  shape_string_set(&l->quantity_id, "");
+  shape_string_set(&l->badge_id, "");
+  shape_string_set(&l->template_id, template_id ? template_id : "");
+  return l;
+}
+gboolean shape_layout_equal(const ShapeLayout *a, const ShapeLayout *b) {
+  if (a == b)
+    return TRUE;
+  if (!a || !b || a->kind != b->kind)
+    return FALSE;
+  if (a->kind == SHAPE_LAYOUT_CARD_STACK)
+    return a->padding == b->padding && a->gap == b->gap &&
+           a->badge_offset_x == b->badge_offset_x &&
+           a->badge_offset_y == b->badge_offset_y &&
+           !strcmp(a->photo_id, b->photo_id) &&
+           !strcmp(a->title_id, b->title_id) &&
+           !strcmp(a->price_id, b->price_id) &&
+           !strcmp(a->quantity_id, b->quantity_id) &&
+           !strcmp(a->badge_id, b->badge_id);
+  if (a->kind == SHAPE_LAYOUT_SHARED_INSTANCE)
+    return !strcmp(a->template_id, b->template_id);
+  return TRUE;
+}
+static void shape_layout_json(const ShapeLayout *l, JsonObject *o) {
+  if (!l)
+    return;
+  JsonObject *lo = json_object_new();
+  if (l->kind == SHAPE_LAYOUT_CARD_STACK) {
+    json_object_set_string_member(lo, "kind", "card_stack");
+    json_object_set_double_member(lo, "padding", l->padding);
+    json_object_set_double_member(lo, "gap", l->gap);
+    JsonObject *m = json_object_new();
+    json_object_set_string_member(m, "photo", l->photo_id);
+    json_object_set_string_member(m, "title", l->title_id);
+    json_object_set_string_member(m, "price", l->price_id);
+    json_object_set_string_member(m, "quantity", l->quantity_id);
+    if (*l->badge_id)
+      json_object_set_string_member(m, "badge", l->badge_id);
+    json_object_set_object_member(lo, "members", m);
+    if (*l->badge_id) {
+      json_object_set_double_member(lo, "badge_offset_x", l->badge_offset_x);
+      json_object_set_double_member(lo, "badge_offset_y", l->badge_offset_y);
+    }
+  } else if (l->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
+    json_object_set_string_member(lo, "kind", "shared_instance");
+    json_object_set_string_member(lo, "template_id", l->template_id);
+  }
+  json_object_set_object_member(o, "layout", lo);
+}
+static gboolean strict_num_member(JsonObject *o, const char *key,
+                                  double fallback, double *out,
+                                  GError **error) {
+  JsonNode *n = member(o, key);
+  if (!n) {
+    *out = fallback;
+    return TRUE;
+  }
+  if (!JSON_NODE_HOLDS_VALUE(n) ||
+      (json_node_get_value_type(n) != G_TYPE_DOUBLE &&
+       json_node_get_value_type(n) != G_TYPE_INT64))
+    return fail(error, "layout.%s must be a number", key);
+  double v = json_node_get_double(n);
+  if (!isfinite(v))
+    return fail(error, "layout.%s must be finite", key);
+  *out = v;
+  return TRUE;
+}
+static gboolean shape_layout_parse(JsonNode *node, ShapeLayout **out,
+                                   GError **error) {
+  *out = NULL;
+  if (!node || JSON_NODE_HOLDS_NULL(node))
+    return TRUE;
+  if (!JSON_NODE_HOLDS_OBJECT(node))
+    return fail(error, "layout must be an object or null");
+  JsonObject *lo = json_node_get_object(node);
+  const char *kind = jstr(lo, "kind", "");
+  if (!strcmp(kind, "card_stack")) {
+    double padding = 0, gap = 0, bx = 8, by = 8;
+    if (!strict_num_member(lo, "padding", 12, &padding, error) ||
+        !strict_num_member(lo, "gap", 8, &gap, error) ||
+        !strict_num_member(lo, "badge_offset_x", 8, &bx, error) ||
+        !strict_num_member(lo, "badge_offset_y", 8, &by, error))
+      return FALSE;
+    if (padding < 0 || padding > 200 || gap < 0 || gap > 200 || bx < -200 ||
+        bx > 200 || by < -200 || by > 200)
+      return fail(error,
+                  "card_stack padding/gap must be in [0, 200] and badge "
+                  "offsets in [-200, 200]");
+    JsonNode *mn = member(lo, "members");
+    if (!mn || !JSON_NODE_HOLDS_OBJECT(mn))
+      return fail(error, "card_stack requires a members object");
+    JsonObject *m = json_node_get_object(mn);
+    const char *photo = jstr(m, "photo", ""), *title = jstr(m, "title", ""),
+               *price = jstr(m, "price", ""),
+               *quantity = jstr(m, "quantity", ""),
+               *badge = jstr(m, "badge", "");
+    if (!*photo || !*title || !*price || !*quantity || strlen(photo) > 128 ||
+        strlen(title) > 128 || strlen(price) > 128 || strlen(quantity) > 128 ||
+        strlen(badge) > 128)
+      return fail(error,
+                  "card_stack requires non-empty photo, title, price, and "
+                  "quantity member IDs");
+    *out = shape_layout_card_new(padding, gap, photo, title, price, quantity,
+                                 badge, bx, by);
+    return TRUE;
+  }
+  if (!strcmp(kind, "shared_instance")) {
+    const char *tid = jstr(lo, "template_id", "");
+    if (!*tid || strlen(tid) > 128)
+      return fail(error, "shared_instance requires non-empty template_id");
+    *out = shape_layout_shared_new(tid);
+    return TRUE;
+  }
+  return fail(error, "Unknown layout kind: %s", kind);
+}
 Shape *shape_new(const char *type, double x, double y, double w, double h) {
   Shape *s = g_new0(Shape, 1);
   shape_string_take(&s->id, g_uuid_string_random());
@@ -141,6 +306,7 @@ Shape *shape_new(const char *type, double x, double y, double w, double h) {
   shape_string_set(&s->screen, "");
   shape_string_set(&s->action, "");
   shape_string_set(&s->target, "");
+  shape_string_set(&s->role, "");
   shape_string_set(&s->from, "");
   shape_string_set(&s->to, "");
   s->x = x;
@@ -168,6 +334,8 @@ void shape_free(Shape *s) {
   g_clear_pointer(&s->encoded_source, g_bytes_unref);
   visual_unref(s->visual);
   visual_unref(s->encoded_visual);
+  shape_layout_unref(s->layout);
+  shape_layout_unref(s->encoded_layout);
   g_ref_string_release(s->id);
   g_ref_string_release(s->type);
   g_ref_string_release(s->label);
@@ -177,6 +345,7 @@ void shape_free(Shape *s) {
   g_ref_string_release(s->screen);
   g_ref_string_release(s->action);
   g_ref_string_release(s->target);
+  g_ref_string_release(s->role);
   g_ref_string_release(s->from);
   g_ref_string_release(s->to);
   g_ref_string_release(s->font);
@@ -237,6 +406,9 @@ JsonNode *shape_json(const Shape *s) {
   STR(to);
   shape_style(o, s, FALSE);
   shape_prototype_json(o, s, FALSE);
+  if (*s->role)
+    json_object_set_string_member(o, "role", s->role);
+  shape_layout_json(s->layout, o);
   visual_json(s->visual, o);
   NUM(x);
   NUM(y);
@@ -295,7 +467,7 @@ Shape *shape_parse(JsonObject *o, GError **error) {
   }
   const char *strings[] = {"id",     "label", "stroke", "fill",       "parent",
                            "from",   "to",    "font",   "text_color", "align",
-                           "valign", "fit", "screen", NULL};
+                           "valign", "fit", "screen", "role", NULL};
   for (int i = 0; strings[i]; i++) {
     JsonNode *n = member(o, strings[i]);
     if (n && (!JSON_NODE_HOLDS_VALUE(n) ||
@@ -333,6 +505,7 @@ Shape *shape_parse(JsonObject *o, GError **error) {
   READ(fill, !strcmp(type, "frame") ? "#ffffff" : "none");
   READ(parent, "");
   READ(screen, "");
+  READ(role, "");
   READ(from, "");
   READ(to, "");
   READ(font, "Sans");
@@ -380,6 +553,16 @@ Shape *shape_parse(JsonObject *o, GError **error) {
   }
   if (strlen(s->screen) > 128) {
     fail(error, "screen id exceeds 128 bytes");
+    goto bad;
+  }
+  if (strlen(s->role) > 64 || !g_utf8_validate(s->role, -1, NULL)) {
+    fail(error, "role must be valid UTF-8 of at most 64 bytes");
+    goto bad;
+  }
+  if (!shape_layout_parse(member(o, "layout"), &s->layout, error))
+    goto bad;
+  if (shape_is_frame(s) && s->layout) {
+    fail(error, "frame shapes cannot carry a layout relationship");
     goto bad;
   }
   if (shape_is_frame(s)) {
@@ -502,7 +685,9 @@ Shape *shape_clone(const Shape *s) {
   r->encoded = NULL;
   r->encoded_source = NULL;
   r->encoded_visual = NULL;
+  r->encoded_layout = NULL;
   r->visual = visual_ref(s->visual);
+  r->layout = shape_layout_ref(s->layout);
 #define COPY(k) r->k = g_ref_string_acquire(s->k)
   COPY(id);
   COPY(type);
@@ -513,6 +698,7 @@ Shape *shape_clone(const Shape *s) {
   COPY(screen);
   COPY(action);
   COPY(target);
+  COPY(role);
   COPY(from);
   COPY(to);
   COPY(font);
@@ -656,7 +842,8 @@ static gboolean shape_equal(const Shape *a, const Shape *b) {
     return TRUE;
   if (!a || !b)
     return FALSE;
-  if (!visual_equal(a->visual, b->visual))
+  if (!visual_equal(a->visual, b->visual) ||
+      !shape_layout_equal(a->layout, b->layout))
     return FALSE;
 #define SAME(k)                                                                \
   if (a->k != b->k)                                                            \
@@ -688,6 +875,7 @@ static gboolean shape_equal(const Shape *a, const Shape *b) {
   SAME(screen);
   SAME(action);
   SAME(target);
+  SAME(role);
   SAME(from);
   SAME(to);
   SAME(font);
@@ -737,6 +925,7 @@ static gboolean shape_snapshot(const Shape *s, GByteArray *out) {
   PART(line_height);
   PART(bold);
   PART(visual);
+  PART(layout);
   PART(prototype_start);
 #undef PART
 #define PART(k)                                                                \
@@ -751,6 +940,7 @@ static gboolean shape_snapshot(const Shape *s, GByteArray *out) {
   PART(screen);
   PART(action);
   PART(target);
+  PART(role);
   PART(from);
   PART(to);
   PART(font);
@@ -773,6 +963,8 @@ GBytes *shape_encoded(Shape *shape) {
     g_clear_pointer(&shape->encoded_source, g_bytes_unref);
     visual_unref(shape->encoded_visual);
     shape->encoded_visual = visual_ref(shape->visual);
+    shape_layout_unref(shape->encoded_layout);
+    shape->encoded_layout = shape_layout_ref(shape->layout);
     JsonNode *node = shape_json(shape);
     char *text = json_string(node, FALSE);
     shape->encoded = g_bytes_new_take(text, strlen(text));
@@ -839,6 +1031,11 @@ char *doc_serialize(Doc *d, GError **error) {
   return g_string_free(out, FALSE);
 }
 int doc_required_format(Doc *d) {
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = d->shapes->pdata[i];
+    if (s->layout || *s->role)
+      return 6;
+  }
   for (guint i = 0; i < d->shapes->len; i++) {
     Shape *s = d->shapes->pdata[i];
     if (shape_is_frame(s) || *s->screen || *s->action || s->prototype_start)
@@ -1024,7 +1221,7 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   JsonNode *on = member(o, "objects");
   if ((jnum(o, "version", 0) != 1 && jnum(o, "version", 0) != 2 &&
        jnum(o, "version", 0) != 3 && jnum(o, "version", 0) != 4 &&
-       jnum(o, "version", 0) != 5) ||
+       jnum(o, "version", 0) != 5 && jnum(o, "version", 0) != 6) ||
       !loaded || !on || !JSON_NODE_HOLDS_ARRAY(on) ||
       json_array_get_length(json_node_get_array(on)) > LD_MAX_OBJECTS) {
     if (loaded)
@@ -1118,6 +1315,61 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
     json_node_free(n);
     return fail(error, "Drawing features require a newer format version");
   }
+  /* Validate loaded format-6 layout relationships before publishing. */
+  {
+    GHashTable *ids_map = g_hash_table_new(g_str_hash, g_str_equal);
+    GHashTable *claimed = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < a->len; i++) {
+      Shape *sh = a->pdata[i];
+      g_hash_table_insert(ids_map, sh->id, sh);
+    }
+    gboolean layout_ok = TRUE;
+    for (guint i = 0; layout_ok && i < a->len; i++) {
+      Shape *root = a->pdata[i];
+      if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+        continue;
+      const ShapeLayout *l = root->layout;
+      if ((strcmp(root->type, "rectangle") && strcmp(root->type, "rounded")) ||
+          !*root->parent || root->w - 2 * l->padding < 1) {
+        layout_ok = fail(error, "Invalid card_stack root '%s'", root->id);
+        break;
+      }
+      if (g_hash_table_contains(claimed, root->id)) {
+        layout_ok = fail(error, "Nested or overlapping card_stack '%s'", root->id);
+        break;
+      }
+      g_hash_table_add(claimed, root->id);
+      const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
+                             l->quantity_id, l->badge_id};
+      for (int k = 0; k < 5 && layout_ok; k++) {
+        if (k == 4 && !*mids[k])
+          continue;
+        Shape *m = g_hash_table_lookup(ids_map, mids[k]);
+        if (!m || m == root || shape_is_frame(m) || m->layout ||
+            g_hash_table_contains(claimed, m->id) ||
+            strcmp(m->parent, root->parent) != 0 ||
+            strcmp(m->screen, root->screen) != 0) {
+          layout_ok = fail(error, "Invalid card_stack member '%s' on '%s'",
+                           mids[k], root->id);
+          break;
+        }
+        if (k == 1 && (strcmp(m->type, "text") != 0 || strcmp(m->fit, "wrap") != 0)) {
+          layout_ok = fail(error, "card_stack title '%s' must be wrapping text",
+                           m->id);
+          break;
+        }
+        g_hash_table_add(claimed, m->id);
+      }
+    }
+    g_hash_table_unref(claimed);
+    g_hash_table_unref(ids_map);
+    if (!layout_ok) {
+      g_clear_pointer(&pages, g_hash_table_unref);
+      g_ptr_array_unref(a);
+      json_node_free(n);
+      return FALSE;
+    }
+  }
   /* Strict startup acquires the same-path lock before reading, so a writer
    * cannot save between our read and publication of the loaded document. */
   if (!(d->lock_fd >= 0 && !g_strcmp0(d->path, path)) &&
@@ -1169,6 +1421,9 @@ JsonNode *command_update(Shape *s) {
   JsonObject *so = json_node_get_object(sn);
   shape_style(so, s, TRUE);
   shape_prototype_json(so, s, TRUE);
+  json_object_set_string_member(so, "role", s->role);
+  if (!s->layout)
+    json_object_set_null_member(so, "layout");
   json_object_remove_member(so, "id");
   json_object_remove_member(so, "revision");
   json_object_remove_member(so, "type");
@@ -1437,6 +1692,102 @@ static gboolean execute(Doc *d, JsonObject *c, GError **error) {
       }
     return TRUE;
   }
+  if (!strcmp(op, "layout")) {
+    const char *act = jstr(c, "action", "");
+    guint idx = 0;
+    gboolean found = FALSE;
+    for (guint i = 0; i < d->shapes->len; i++) {
+      if (g_ptr_array_index(d->shapes, i) == s) {
+        idx = i;
+        found = TRUE;
+        break;
+      }
+    }
+    if (!found)
+      return fail(error, "Object not found: %s", id);
+    if (!strcmp(act, "detach") || !strcmp(act, "unlink")) {
+      if (!s->layout)
+        return TRUE;
+      if (!strcmp(act, "unlink") &&
+          s->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+        return fail(error, "Object '%s' is not a linked shared header instance",
+                    id);
+      s = stage_write(d, idx);
+      g_clear_pointer(&s->layout, shape_layout_unref);
+      return TRUE;
+    }
+    if (!strcmp(act, "attach") || !strcmp(act, "update")) {
+      const char *kind = jstr(c, "kind", "card_stack");
+      if (strcmp(kind, "card_stack") != 0)
+        return fail(error, "Unsupported layout kind for %s: %s", act, kind);
+      const ShapeLayout *prev =
+          (s->layout && s->layout->kind == SHAPE_LAYOUT_CARD_STACK) ? s->layout
+                                                                    : NULL;
+      if (!strcmp(act, "update") && !prev)
+        return fail(error, "Object '%s' does not have an active card_stack layout",
+                    id);
+      double padding = prev ? prev->padding : 12;
+      double gap = prev ? prev->gap : 8;
+      double bx = prev ? prev->badge_offset_x : 8;
+      double by = prev ? prev->badge_offset_y : 8;
+      if (!strict_num_member(c, "padding", padding, &padding, error) ||
+          !strict_num_member(c, "gap", gap, &gap, error) ||
+          !strict_num_member(c, "badge_offset_x", bx, &bx, error) ||
+          !strict_num_member(c, "badge_offset_y", by, &by, error))
+        return FALSE;
+      if (padding < 0 || padding > 200 || gap < 0 || gap > 200 || bx < -200 ||
+          bx > 200 || by < -200 || by > 200)
+        return fail(error,
+                    "card_stack padding/gap must be in [0, 200] and badge "
+                    "offsets in [-200, 200]");
+      const char *photo = prev ? prev->photo_id : "";
+      const char *title = prev ? prev->title_id : "";
+      const char *price = prev ? prev->price_id : "";
+      const char *quantity = prev ? prev->quantity_id : "";
+      const char *badge = prev ? prev->badge_id : "";
+      JsonNode *mn = member(c, "members");
+      if (mn) {
+        if (!JSON_NODE_HOLDS_OBJECT(mn))
+          return fail(error, "layout members must be an object");
+        JsonObject *m = json_node_get_object(mn);
+        if (json_object_has_member(m, "photo"))
+          photo = jstr(m, "photo", "");
+        if (json_object_has_member(m, "title"))
+          title = jstr(m, "title", "");
+        if (json_object_has_member(m, "price"))
+          price = jstr(m, "price", "");
+        if (json_object_has_member(m, "quantity"))
+          quantity = jstr(m, "quantity", "");
+        if (json_object_has_member(m, "badge")) {
+          JsonNode *bn = json_object_get_member(m, "badge");
+          badge = JSON_NODE_HOLDS_NULL(bn) ? "" : jstr(m, "badge", "");
+        }
+      } else if (!strcmp(act, "attach")) {
+        return fail(error, "layout attach requires members object");
+      }
+      if (!*photo || !*title || !*price || !*quantity)
+        return fail(error,
+                    "card_stack requires photo, title, price, and quantity "
+                    "member IDs");
+      ShapeLayout *next = shape_layout_card_new(
+          padding, gap, photo, title, price, quantity, badge, bx, by);
+      s = stage_write(d, idx);
+      shape_layout_unref(s->layout);
+      s->layout = next;
+      return TRUE;
+    }
+    if (!strcmp(act, "link")) {
+      const char *tid = jstr(c, "template_id", "");
+      if (!*tid || strlen(tid) > 128)
+        return fail(error, "layout link requires non-empty template_id");
+      ShapeLayout *next = shape_layout_shared_new(tid);
+      s = stage_write(d, idx);
+      shape_layout_unref(s->layout);
+      s->layout = next;
+      return TRUE;
+    }
+    return fail(error, "Unknown layout action: %s", act);
+  }
   return fail(error, "Unknown operation: %s", op);
 }
 static JsonNode *diff_side(Doc *a, Doc *b, GHashTable *reordered) {
@@ -1616,6 +1967,320 @@ static gboolean html_shape_equal(const Shape *a, const Shape *b) {
   view.prototype_start = a->prototype_start;
   return shape_equal(a, &view);
 }
+static gboolean layout_find_index(Doc *d, const char *id, guint *out_idx) {
+  for (guint i = 0; i < d->shapes->len; i++) {
+    Shape *s = d->shapes->pdata[i];
+    if (!strcmp(s->id, id)) {
+      *out_idx = i;
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+static gboolean layout_apply_rect(Doc *copy, guint idx, double nx, double ny,
+                                  double nw, double nh, GError **error) {
+  Shape *s = copy->shapes->pdata[idx];
+  if (!coord(nx) || !coord(ny) || !coord(nw) || !coord(nh) ||
+      !coord(nx + nw) || !coord(ny + nh) || nw < 1 || nh < 1)
+    return fail(error, "Layout reflow on '%s' exceeds native geometry limits",
+                s->id);
+  if (visual_has_vector(s->visual)) {
+    double vx, vy, vw, vh;
+    visual_vector_bounds(s->visual, nx, ny, nw, nh, &vx, &vy, &vw, &vh);
+    if (!coord(vx) || !coord(vy) || !coord(vx + vw) || !coord(vy + vh))
+      return fail(error, "Layout reflow on vector '%s' exceeds ink limits",
+                  s->id);
+  }
+  if (fabs(s->x - nx) <= 1e-9 && fabs(s->y - ny) <= 1e-9 &&
+      fabs(s->w - nw) <= 1e-9 && fabs(s->h - nh) <= 1e-9)
+    return TRUE;
+  double dx = nx - s->x, dy = ny - s->y;
+  s = stage_write(copy, idx);
+  s->x = nx;
+  s->y = ny;
+  s->w = nw;
+  s->h = nh;
+  for (guint k = 0; k < s->points->len; k++) {
+    Point *p = &g_array_index(s->points, Point, k);
+    p->x += dx;
+    p->y += dy;
+    if (!coord(p->x) || !coord(p->y))
+      return fail(error, "Layout reflow point on '%s' exceeds coordinate limits",
+                  s->id);
+  }
+  return TRUE;
+}
+typedef struct {
+  Shape *root;
+  Shape *orig_root;
+  int role; /* 0=root, 1=photo, 2=title, 3=price, 4=quantity, 5=badge */
+} LayoutMemberRef;
+static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
+                                   GError **error) {
+  gboolean any_layout = FALSE;
+  for (guint i = 0; i < orig->shapes->len && !any_layout; i++)
+    if (((Shape *)orig->shapes->pdata[i])->layout)
+      any_layout = TRUE;
+  for (guint i = 0; i < copy->shapes->len && !any_layout; i++)
+    if (((Shape *)copy->shapes->pdata[i])->layout)
+      any_layout = TRUE;
+  if (!any_layout)
+    return TRUE;
+
+  GHashTable *explicit_layout = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; i < json_array_get_length(cmds); i++) {
+    JsonNode *n = json_array_get_element(cmds, i);
+    if (!JSON_NODE_HOLDS_OBJECT(n))
+      continue;
+    JsonObject *c = json_node_get_object(n);
+    if (!strcmp(jstr(c, "op", ""), "layout"))
+      g_hash_table_add(explicit_layout, (gpointer)jstr(c, "id", ""));
+  }
+
+  /* Pass 1: Auto-detach pre-existing card_stack roots when delete or ungroup
+   * breaks a required membership relationship; preserve remaining geometry. */
+  for (guint i = 0; i < copy->shapes->len; i++) {
+    Shape *root = copy->shapes->pdata[i];
+    if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+      continue;
+    if (g_hash_table_contains(explicit_layout, root->id))
+      continue;
+    Shape *orig_root = doc_find(orig, root->id);
+    if (!orig_root || !orig_root->layout ||
+        orig_root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+      continue;
+    gboolean broken = !*root->parent;
+    const ShapeLayout *l = root->layout;
+    const char *req[4] = {l->photo_id, l->title_id, l->price_id,
+                          l->quantity_id};
+    for (int k = 0; k < 4 && !broken; k++) {
+      Shape *m = doc_find(copy, req[k]);
+      if (!m || strcmp(m->parent, root->parent) != 0)
+        broken = TRUE;
+    }
+    if (broken) {
+      root = stage_write(copy, i);
+      g_clear_pointer(&root->layout, shape_layout_unref);
+      continue;
+    }
+    if (*l->badge_id) {
+      Shape *b = doc_find(copy, l->badge_id);
+      if (!b || strcmp(b->parent, root->parent) != 0) {
+        ShapeLayout *next = shape_layout_card_new(
+            l->padding, l->gap, l->photo_id, l->title_id, l->price_id,
+            l->quantity_id, "", l->badge_offset_x, l->badge_offset_y);
+        root = stage_write(copy, i);
+        shape_layout_unref(root->layout);
+        root->layout = next;
+      }
+    }
+  }
+
+  /* Pass 2: Reject direct edits to stack-owned axes on surviving pre-existing
+   * card_stack layouts unless they match whole-group translation. */
+  GHashTable *owned =
+      g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+  for (guint i = 0; i < copy->shapes->len; i++) {
+    Shape *root = copy->shapes->pdata[i];
+    if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+      continue;
+    Shape *orig_root = doc_find(orig, root->id);
+    if (!orig_root || !orig_root->layout ||
+        orig_root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+      continue;
+    const ShapeLayout *l = root->layout;
+    const char *ids[6] = {root->id, l->photo_id, l->title_id,
+                          l->price_id, l->quantity_id, l->badge_id};
+    for (int r = 0; r < 6; r++) {
+      if (r == 5 && !*ids[r])
+        continue;
+      LayoutMemberRef *ref = g_new(LayoutMemberRef, 1);
+      ref->root = root;
+      ref->orig_root = orig_root;
+      ref->role = r;
+      g_hash_table_replace(owned, (gpointer)ids[r], ref);
+    }
+  }
+  gboolean ok = TRUE;
+  for (guint i = 0; ok && i < json_array_get_length(cmds); i++) {
+    JsonNode *n = json_array_get_element(cmds, i);
+    if (!JSON_NODE_HOLDS_OBJECT(n))
+      continue;
+    JsonObject *c = json_node_get_object(n);
+    const char *op = jstr(c, "op", "");
+    const char *cid = jstr(c, "id", "");
+    LayoutMemberRef *ref = g_hash_table_lookup(owned, cid);
+    if (!ref)
+      continue;
+    Shape *orig_s = doc_find(orig, cid);
+    if (!orig_s)
+      continue;
+    double root_dx = ref->root->x - ref->orig_root->x;
+    double root_dy = ref->root->y - ref->orig_root->y;
+    if (ref->role == 0) {
+      if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+        JsonNode *chn = member(c, "changes");
+        JsonObject *ch =
+            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
+        if (ch && json_object_has_member(ch, "h") &&
+            fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6) {
+          ok = fail(
+              error,
+              "Cannot directly edit stack-owned height on card_stack root "
+              "'%s'; edit photo height/title content or detach with "
+              "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
+              ref->root->id, ref->root->id);
+        }
+      }
+    } else {
+      if (!strcmp(op, "move")) {
+        double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
+        if (fabs(dx - root_dx) > 1e-6 || fabs(dy - root_dy) > 1e-6) {
+          ok = fail(
+              error,
+              "Cannot directly move stack-owned member '%s' in card_stack "
+              "'%s'; move root '%s' or detach with "
+              "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
+              cid, ref->root->id, ref->root->id, ref->root->id);
+        }
+      } else if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+        JsonNode *chn = member(c, "changes");
+        JsonObject *ch =
+            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
+        if (ch) {
+          const char *bad_axis = NULL;
+          if (json_object_has_member(ch, "x") &&
+              fabs(jnum(ch, "x", orig_s->x) - (orig_s->x + root_dx)) > 1e-6)
+            bad_axis = "x";
+          else if (json_object_has_member(ch, "y") &&
+                   fabs(jnum(ch, "y", orig_s->y) - (orig_s->y + root_dy)) > 1e-6)
+            bad_axis = "y";
+          else if (ref->role != 5 && json_object_has_member(ch, "w") &&
+                   fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6)
+            bad_axis = "w";
+          else if (ref->role == 2 && json_object_has_member(ch, "h") &&
+                   fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6)
+            bad_axis = "h";
+          if (bad_axis) {
+            ok = fail(
+                error,
+                "Cannot directly edit stack-owned '%s' on '%s' in card_stack "
+                "'%s'; edit root/photo height/title content or detach with "
+                "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
+                bad_axis, cid, ref->root->id, ref->root->id);
+          }
+        }
+      }
+    }
+  }
+  g_hash_table_unref(owned);
+  g_hash_table_unref(explicit_layout);
+  if (!ok)
+    return FALSE;
+
+  /* Pass 3: Validate and reflow all active card_stack layouts atomically. */
+  GHashTable *claimed = g_hash_table_new(g_str_hash, g_str_equal);
+  for (guint i = 0; ok && i < copy->shapes->len; i++) {
+    Shape *root = copy->shapes->pdata[i];
+    if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+      continue;
+    const ShapeLayout *l = root->layout;
+    if (strcmp(root->type, "rectangle") && strcmp(root->type, "rounded")) {
+      ok = fail(error, "card_stack root '%s' must be rectangle or rounded",
+                root->id);
+      break;
+    }
+    if (!*root->parent) {
+      ok = fail(error, "card_stack root '%s' must belong to a group", root->id);
+      break;
+    }
+    double cw = root->w - 2 * l->padding;
+    if (!coord(cw) || cw < 1) {
+      ok = fail(error,
+                "card_stack root '%s' width %.1f is too narrow for padding %.1f",
+                root->id, root->w, l->padding);
+      break;
+    }
+    if (g_hash_table_contains(claimed, root->id)) {
+      ok = fail(error, "Nested or overlapping card_stack on '%s'", root->id);
+      break;
+    }
+    g_hash_table_add(claimed, root->id);
+    const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
+                           l->quantity_id, l->badge_id};
+    guint idxs[5] = {0};
+    Shape *ms[5] = {NULL};
+    for (int k = 0; k < 5 && ok; k++) {
+      if (k == 4 && !*mids[k])
+        continue;
+      if (!layout_find_index(copy, mids[k], &idxs[k])) {
+        ok = fail(error, "card_stack '%s' references missing member '%s'",
+                  root->id, mids[k]);
+        break;
+      }
+      Shape *m = copy->shapes->pdata[idxs[k]];
+      if (m == root || shape_is_frame(m) || m->layout ||
+          g_hash_table_contains(claimed, m->id)) {
+        ok = fail(error,
+                  "Invalid, nested, or duplicate card_stack member '%s' on '%s'",
+                  m->id, root->id);
+        break;
+      }
+      if (strcmp(m->parent, root->parent) != 0) {
+        ok = fail(error,
+                  "card_stack member '%s' must be in the same group as root '%s'",
+                  m->id, root->id);
+        break;
+      }
+      if (strcmp(m->screen, root->screen) != 0) {
+        ok = fail(error,
+                  "card_stack member '%s' must be on the same screen as root "
+                  "'%s'; detach layout first",
+                  m->id, root->id);
+        break;
+      }
+      if (k == 1 &&
+          (strcmp(m->type, "text") != 0 || strcmp(m->fit, "wrap") != 0)) {
+        ok = fail(error, "card_stack title '%s' must be wrapping text", m->id);
+        break;
+      }
+      g_hash_table_add(claimed, m->id);
+      ms[k] = m;
+    }
+    if (!ok)
+      break;
+    double x = root->x + l->padding;
+    double cur_y = root->y + l->padding;
+    double photo_y = cur_y;
+    double photo_h = ms[0]->h;
+    double title_h = shape_text_measure_height(ms[1], cw);
+    double price_h = ms[2]->h;
+    double qty_h = ms[3]->h;
+    double title_y = photo_y + photo_h + l->gap;
+    double price_y = title_y + title_h + l->gap;
+    double qty_y = price_y + price_h + l->gap;
+    double root_h = (qty_y + qty_h + l->padding) - root->y;
+    if (!layout_apply_rect(copy, idxs[0], x, photo_y, cw, photo_h, error) ||
+        !layout_apply_rect(copy, idxs[1], x, title_y, cw, title_h, error) ||
+        !layout_apply_rect(copy, idxs[2], x, price_y, cw, price_h, error) ||
+        !layout_apply_rect(copy, idxs[3], x, qty_y, cw, qty_h, error) ||
+        !layout_apply_rect(copy, i, root->x, root->y, root->w, root_h, error)) {
+      ok = FALSE;
+      break;
+    }
+    if (ms[4]) {
+      double bx = x + cw - ms[4]->w - l->badge_offset_x;
+      double by = photo_y + l->badge_offset_y;
+      if (!layout_apply_rect(copy, idxs[4], bx, by, ms[4]->w, ms[4]->h,
+                             error)) {
+        ok = FALSE;
+        break;
+      }
+    }
+  }
+  g_hash_table_unref(claimed);
+  return ok;
+}
 static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
                                    const char *html_id, HtmlPage *html_page,
                                    JsonArray *desired, gboolean dry_run,
@@ -1659,6 +2324,10 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
       doc_free(copy);
       return FALSE;
     }
+  }
+  if (!doc_layout_process(d, copy, cmds, error)) {
+    doc_free(copy);
+    return FALSE;
   }
   if (html_id) {
     if (!html_stage(copy, d, html_id, html_page, desired, error)) {

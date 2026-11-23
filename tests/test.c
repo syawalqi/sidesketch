@@ -2661,6 +2661,259 @@ static void theme_light_canvas_and_auto_contrast(void) {
   scene_cache_free(cache);
   doc_free(d);
 }
+static Doc *card_stack_fixture(void) {
+  Doc *d = doc_new("Doux Paradis Card");
+  apply(d,
+        "[{\"op\":\"create\",\"shape\":{\"id\":\"menu\",\"type\":\"frame\","
+        "\"label\":\"Menu\",\"x\":0,\"y\":0,\"w\":390,\"h\":844,"
+        "\"fill\":\"#faf7f2\",\"fill_opacity\":1,\"prototype_start\":true}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card-root\",\"type\":\"rounded\","
+        "\"parent\":\"grp-card\",\"screen\":\"menu\",\"x\":24,\"y\":80,"
+        "\"w\":220,\"h\":260,\"fill\":\"#ffffff\",\"fill_opacity\":1,"
+        "\"stroke\":\"#e5ddd3\",\"width\":1,\"corner_radius\":12}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card-photo\",\"type\":\"rounded\","
+        "\"parent\":\"grp-card\",\"screen\":\"menu\",\"x\":36,\"y\":92,"
+        "\"w\":196,\"h\":110,\"fill\":\"#f2e6d8\",\"fill_opacity\":1,"
+        "\"stroke\":\"#d9c7b2\",\"width\":1,\"corner_radius\":8,\"label\":\"Photo\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card-title\",\"type\":\"text\","
+        "\"parent\":\"grp-card\",\"screen\":\"menu\",\"x\":36,\"y\":210,"
+        "\"w\":196,\"h\":28,\"fill\":\"none\",\"stroke\":\"#2b2118\","
+        "\"text_color\":\"#2b2118\",\"font_size\":15,\"bold\":true,"
+        "\"align\":\"left\",\"fit\":\"wrap\",\"label\":\"Croissant Mini\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card-price\",\"type\":\"text\","
+        "\"parent\":\"grp-card\",\"screen\":\"menu\",\"x\":36,\"y\":246,"
+        "\"w\":196,\"h\":24,\"fill\":\"none\",\"stroke\":\"#8a5a2b\","
+        "\"text_color\":\"#8a5a2b\",\"font_size\":13,\"align\":\"left\","
+        "\"label\":\"Rp 18.000\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card-qty\",\"type\":\"rounded\","
+        "\"parent\":\"grp-card\",\"screen\":\"menu\",\"x\":36,\"y\":278,"
+        "\"w\":196,\"h\":36,\"fill\":\"#f5efe6\",\"fill_opacity\":1,"
+        "\"stroke\":\"#d9c7b2\",\"width\":1,\"corner_radius\":8,\"label\":\"-  1  +\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"card-badge\",\"type\":\"rounded\","
+        "\"parent\":\"grp-card\",\"screen\":\"menu\",\"x\":176,\"y\":100,"
+        "\"w\":48,\"h\":22,\"fill\":\"#c86d3b\",\"fill_opacity\":1,"
+        "\"stroke\":\"#c86d3b\",\"width\":1,\"corner_radius\":11,"
+        "\"text_color\":\"#ffffff\",\"font_size\":11,\"label\":\"Best\"}}]");
+  return d;
+}
+
+static void layout_card_stack_reflow_and_guards(void) {
+  Doc *d = card_stack_fixture();
+  g_assert_cmpint(d->format, ==, 5);
+  apply(d,
+        "[{\"op\":\"layout\",\"action\":\"attach\",\"kind\":\"card_stack\","
+        "\"id\":\"card-root\",\"padding\":12,\"gap\":8,\"badge_offset_x\":8,"
+        "\"badge_offset_y\":8,\"members\":{\"photo\":\"card-photo\","
+        "\"title\":\"card-title\",\"price\":\"card-price\","
+        "\"quantity\":\"card-qty\",\"badge\":\"card-badge\"}}]");
+  g_assert_cmpint(d->format, ==, 6);
+  Shape *root = doc_find(d, "card-root");
+  Shape *photo = doc_find(d, "card-photo");
+  Shape *title = doc_find(d, "card-title");
+  Shape *price = doc_find(d, "card-price");
+  Shape *qty = doc_find(d, "card-qty");
+  Shape *badge = doc_find(d, "card-badge");
+  g_assert_nonnull(root->layout);
+  g_assert_cmpint(root->layout->kind, ==, SHAPE_LAYOUT_CARD_STACK);
+  g_assert_cmpfloat_with_epsilon(photo->x, 36, 1e-6);
+  g_assert_cmpfloat_with_epsilon(photo->y, 92, 1e-6);
+  g_assert_cmpfloat_with_epsilon(photo->w, 196, 1e-6);
+  g_assert_cmpfloat_with_epsilon(title->y, photo->y + photo->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(price->y, title->y + title->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(qty->y, price->y + price->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(root->h,
+                                 (qty->y + qty->h + 12) - root->y, 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->x,
+                                 photo->x + photo->w - badge->w - 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->y, photo->y + 8, 1e-6);
+
+  double h_1line = title->h, root_h_1line = root->h;
+  /* Two-line wrapped title replacement grows title and pushes price/qty/root. */
+  apply(d,
+        "[{\"op\":\"update\",\"id\":\"card-title\",\"changes\":{\"label\":"
+        "\"Croissant Mini Butter Almond Premium\"}}]");
+  root = doc_find(d, "card-root");
+  photo = doc_find(d, "card-photo");
+  title = doc_find(d, "card-title");
+  price = doc_find(d, "card-price");
+  qty = doc_find(d, "card-qty");
+  badge = doc_find(d, "card-badge");
+  g_assert_cmpfloat(title->h, >, h_1line);
+  g_assert_cmpfloat_with_epsilon(price->y, title->y + title->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(qty->y, price->y + price->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(root->h,
+                                 root_h_1line + (title->h - h_1line), 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->x,
+                                 photo->x + photo->w - badge->w - 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->y, photo->y + 8, 1e-6);
+
+  /* Single undo restores both label and reflowed geometry; redo reapplies. */
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpstr(doc_find(d, "card-title")->label, ==, "Croissant Mini");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->h, root_h_1line,
+                                 1e-6);
+  g_assert_true(doc_undo(d, TRUE, NULL));
+  g_assert_cmpstr(doc_find(d, "card-title")->label, ==,
+                  "Croissant Mini Butter Almond Premium");
+  g_assert_cmpfloat(doc_find(d, "card-root")->h, >, root_h_1line);
+
+  /* Resize photo height (+40) reflows title/price/qty/root and keeps badge. */
+  double before_root_h = doc_find(d, "card-root")->h;
+  apply(d, "[{\"op\":\"resize\",\"id\":\"card-photo\",\"changes\":{\"h\":150}}]");
+  root = doc_find(d, "card-root");
+  photo = doc_find(d, "card-photo");
+  title = doc_find(d, "card-title");
+  price = doc_find(d, "card-price");
+  qty = doc_find(d, "card-qty");
+  badge = doc_find(d, "card-badge");
+  g_assert_cmpfloat_with_epsilon(photo->h, 150, 1e-6);
+  g_assert_cmpfloat_with_epsilon(root->h, before_root_h + 40, 1e-6);
+  g_assert_cmpfloat_with_epsilon(title->y, photo->y + 150 + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(price->y, title->y + title->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(qty->y, price->y + price->h + 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->x,
+                                 photo->x + photo->w - badge->w - 8, 1e-6);
+  g_assert_cmpfloat_with_epsilon(badge->y, photo->y + 8, 1e-6);
+
+  /* Root move + screen frame move translate all card parts consistently. */
+  apply(d, "[{\"op\":\"move\",\"id\":\"card-root\",\"dx\":10,\"dy\":15}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-photo")->x, 46, 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-photo")->y, 107, 1e-6);
+  apply(d, "[{\"op\":\"move\",\"id\":\"menu\",\"dx\":20,\"dy\":5}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-root")->x, 54, 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-photo")->x, 66, 1e-6);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-badge")->y, 120, 1e-6);
+
+  /* Direct edits to stack-owned axes reject atomically with detach guidance. */
+  char *snap = doc_serialize(d, NULL);
+  const char *bad_axis[] = {
+      "[{\"op\":\"resize\",\"id\":\"card-root\",\"changes\":{\"h\":500}}]",
+      "[{\"op\":\"move\",\"id\":\"card-price\",\"dx\":0,\"dy\":20}]",
+      "[{\"op\":\"update\",\"id\":\"card-title\",\"changes\":{\"w\":120}}]",
+      "[{\"op\":\"update\",\"id\":\"card-title\",\"changes\":{\"h\":90}}]",
+      "[{\"op\":\"update\",\"id\":\"card-badge\",\"changes\":{\"x\":10}}]",
+      "[{\"op\":\"resize\",\"id\":\"card-root\",\"changes\":{\"w\":20}}]",
+  };
+  for (guint i = 0; i < G_N_ELEMENTS(bad_axis); i++) {
+    JsonNode *n = json_parse(bad_axis[i], NULL);
+    GError *err = NULL;
+    g_assert_false(doc_apply(d, json_node_get_array(n), "test", &err));
+    g_assert_nonnull(err);
+    if (i < 5)
+      g_assert_nonnull(strstr(err->message, "detach"));
+    g_clear_error(&err);
+    json_node_free(n);
+    char *after = doc_serialize(d, NULL);
+    g_assert_cmpstr(snap, ==, after);
+    g_free(after);
+  }
+  g_free(snap);
+
+  /* Deleting optional badge keeps 4-part card_stack active; undo restores. */
+  apply(d, "[{\"op\":\"delete\",\"id\":\"card-badge\"}]");
+  g_assert_nonnull(doc_find(d, "card-root")->layout);
+  g_assert_cmpstr(doc_find(d, "card-root")->layout->badge_id, ==, "");
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpstr(doc_find(d, "card-root")->layout->badge_id, ==, "card-badge");
+
+  /* Ungrouping or deleting a required member auto-detaches, keeping geometry. */
+  double kept_y = doc_find(d, "card-qty")->y;
+  apply(d, "[{\"op\":\"update\",\"id\":\"card-price\",\"changes\":{\"parent\":\"\"}}]");
+  g_assert_null(doc_find(d, "card-root")->layout);
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "card-qty")->y, kept_y, 1e-6);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_nonnull(doc_find(d, "card-root")->layout);
+
+  apply(d, "[{\"op\":\"delete\",\"id\":\"card-qty\"}]");
+  g_assert_null(doc_find(d, "card-root")->layout);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_nonnull(doc_find(d, "card-root")->layout);
+
+  /* Unframe preserves card_stack outside screens. */
+  apply(d, "[{\"op\":\"unframe\",\"id\":\"menu\"}]");
+  g_assert_nonnull(doc_find(d, "card-root")->layout);
+  g_assert_cmpstr(doc_find(d, "card-root")->screen, ==, "");
+  g_assert_true(doc_undo(d, FALSE, NULL));
+
+  doc_free(d);
+}
+
+static void layout_card_stack_persistence_format6(void) {
+  Doc *d = card_stack_fixture();
+  apply(d,
+        "[{\"op\":\"layout\",\"action\":\"attach\",\"kind\":\"card_stack\","
+        "\"id\":\"card-root\",\"padding\":12,\"gap\":8,\"badge_offset_x\":8,"
+        "\"badge_offset_y\":8,\"members\":{\"photo\":\"card-photo\","
+        "\"title\":\"card-title\",\"price\":\"card-price\","
+        "\"quantity\":\"card-qty\",\"badge\":\"card-badge\"}}]");
+  char *dir = g_dir_make_tmp("ss-cp4-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "card.ldv.json", NULL);
+  char *copy_path = g_build_filename(dir, "card-copy.ldv.json", NULL);
+  g_assert_true(doc_lock(d, path, NULL));
+  g_assert_true(doc_save(d, NULL));
+  /* Second save exercises format-6 backup rotation. */
+  apply(d, "[{\"op\":\"resize\",\"id\":\"card-photo\",\"changes\":{\"h\":132}}]");
+  g_assert_true(doc_save(d, NULL));
+  /* Save As preserves format-6 layout. */
+  g_assert_true(doc_save_as(d, copy_path, NULL));
+  doc_free(d);
+
+  Doc *loaded = doc_new("Reload");
+  g_assert_true(doc_load(loaded, copy_path, NULL));
+  g_assert_cmpint(loaded->format, ==, 6);
+  g_assert_nonnull(doc_find(loaded, "card-root")->layout);
+  g_assert_cmpfloat_with_epsilon(doc_find(loaded, "card-photo")->h, 132, 1e-6);
+  /* Verify reopened card still reflows on edit. */
+  double h_before = doc_find(loaded, "card-root")->h;
+  apply(loaded, "[{\"op\":\"resize\",\"id\":\"card-photo\",\"changes\":{\"h\":152}}]");
+  g_assert_cmpfloat_with_epsilon(doc_find(loaded, "card-root")->h,
+                                 h_before + 20, 1e-6);
+  doc_free(loaded);
+
+  /* Corrupt main file -> backup recovery restores format-6 card cleanly. */
+  g_assert_true(g_file_set_contents(path, "{corrupt", -1, NULL));
+  gboolean saved = FALSE;
+  Doc *rec = doc_recover(path, &saved, NULL);
+  g_assert_nonnull(rec);
+  g_assert_true(saved);
+  g_assert_cmpint(rec->format, ==, 6);
+  g_assert_nonnull(doc_find(rec, "card-root")->layout);
+  doc_free(rec);
+
+  /* Downgrading version to 5 with layout metadata must be rejected clearly. */
+  gchar *raw = NULL;
+  g_assert_true(g_file_get_contents(copy_path, &raw, NULL, NULL));
+  JsonNode *jn = json_parse(raw, NULL);
+  g_free(raw);
+  json_object_set_int_member(json_node_get_object(jn), "version", 5);
+  char *bad_v5 = json_string(jn, FALSE);
+  json_node_free(jn);
+  char *v5_path = g_build_filename(dir, "bad-v5.ldv.json", NULL);
+  g_assert_true(g_file_set_contents(v5_path, bad_v5, -1, NULL));
+  g_free(bad_v5);
+  Doc *reject = doc_new("Reject");
+  GError *err = NULL;
+  g_assert_false(doc_load(reject, v5_path, &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  doc_free(reject);
+
+  const char *paths[] = {path, copy_path, v5_path};
+  for (int i = 0; i < 3; i++) {
+    const char *suf[] = {"", ".bak", ".lock", ".bak.lock"};
+    for (int j = 0; j < 4; j++) {
+      char *p = g_strconcat(paths[i], suf[j], NULL);
+      g_unlink(p);
+      g_free(p);
+    }
+  }
+  g_rmdir(dir);
+  g_free(path);
+  g_free(copy_path);
+  g_free(v5_path);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -2726,6 +2979,10 @@ int main(int argc, char **argv) {
   g_test_add_func("/frames/export-contents", frame_export_contents);
   g_test_add_func("/render/theme-light-auto-contrast",
                   theme_light_canvas_and_auto_contrast);
+  g_test_add_func("/layout/card-stack-reflow-and-guards",
+                  layout_card_stack_reflow_and_guards);
+  g_test_add_func("/layout/card-stack-persistence-format6",
+                  layout_card_stack_persistence_format6);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

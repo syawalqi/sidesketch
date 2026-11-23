@@ -35,6 +35,19 @@ typedef struct HtmlPage {
 typedef struct {
   double x, y;
 } Point;
+typedef enum {
+  SHAPE_LAYOUT_NONE = 0,
+  SHAPE_LAYOUT_CARD_STACK = 1,
+  SHAPE_LAYOUT_SHARED_INSTANCE = 2,
+} ShapeLayoutKind;
+typedef struct ShapeLayout {
+  gint refs;
+  ShapeLayoutKind kind;
+  double padding, gap;
+  char *photo_id, *title_id, *price_id, *quantity_id, *badge_id;
+  double badge_offset_x, badge_offset_y;
+  char *template_id;
+} ShapeLayout;
 typedef struct Shape {
   char *id, *type, *label, *stroke, *fill, *parent, *from, *to;
   double x, y, w, h, width;
@@ -42,13 +55,14 @@ typedef struct Shape {
   guint64 rev;
   GArray *points;
   char *font, *text_color, *align, *valign, *fit;
-  char *screen, *action, *target;
+  char *screen, *action, *target, *role;
   gboolean prototype_start;
   double font_size, padding, fill_opacity, line_height;
   gboolean bold;
   GBytes *encoded;
   GBytes *encoded_source;
   Visual *visual, *encoded_visual;
+  ShapeLayout *layout, *encoded_layout;
 } Shape;
 typedef struct {
   GPtrArray *parts; /* immutable GBytes, safe to hand to a save worker */
@@ -233,6 +247,17 @@ Doc doc_export_view(Doc *source, const char *id, GHashTable *selection);
 Shape *shape_clone(const Shape *s);
 void shape_detach_geometry(Doc *d, Shape *s);
 void shape_free(Shape *s);
+ShapeLayout *shape_layout_ref(ShapeLayout *l);
+void shape_layout_unref(ShapeLayout *l);
+gboolean shape_layout_equal(const ShapeLayout *a, const ShapeLayout *b);
+ShapeLayout *shape_layout_card_new(double padding, double gap,
+                                   const char *photo_id, const char *title_id,
+                                   const char *price_id,
+                                   const char *quantity_id,
+                                   const char *badge_id, double badge_offset_x,
+                                   double badge_offset_y);
+ShapeLayout *shape_layout_shared_new(const char *template_id);
+double shape_text_measure_height(const Shape *s, double width);
 void shape_string_set(char **field, const char *value);
 void shape_string_take(char **field, char *value);
 JsonNode *shape_json(const Shape *s);
