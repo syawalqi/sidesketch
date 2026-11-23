@@ -3486,6 +3486,110 @@ static void layout_geometry_type_boundaries_and_ink(void) {
   doc_free(okd);
 }
 
+static void layout_bounded_work_and_dependency_invalidation(void) {
+  Doc *d = doc_new("R4 Bounded Layout");
+  /* Build 200 cards + 1 unrelated box + 1 shared template with 5 instances. */
+  GString *init = g_string_new(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"unrel\",\"type\":\"rectangle\","
+      "\"x\":0,\"y\":0,\"w\":60,\"h\":40}}");
+  for (int i = 0; i < 200; i++) {
+    double x = (i % 20) * 260.0, y = 200.0 + (i / 20) * 300.0;
+    g_string_append_printf(
+        init,
+        ",{\"op\":\"create\",\"shape\":{\"id\":\"c%d-r\",\"type\":\"rounded\","
+        "\"parent\":\"cg%d\",\"x\":%.0f,\"y\":%.0f,\"w\":220,\"h\":220}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"c%d-p\",\"type\":\"rectangle\","
+        "\"parent\":\"cg%d\",\"x\":%.0f,\"y\":%.0f,\"w\":196,\"h\":80}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"c%d-t\",\"type\":\"text\","
+        "\"parent\":\"cg%d\",\"x\":%.0f,\"y\":%.0f,\"w\":196,\"h\":24,"
+        "\"fit\":\"wrap\",\"label\":\"Short\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"c%d-pr\",\"type\":\"text\","
+        "\"parent\":\"cg%d\",\"x\":%.0f,\"y\":%.0f,\"w\":196,\"h\":24,\"label\":\"$9\"}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"c%d-q\",\"type\":\"rounded\","
+        "\"parent\":\"cg%d\",\"x\":%.0f,\"y\":%.0f,\"w\":196,\"h\":32}},"
+        "{\"op\":\"layout\",\"action\":\"attach\",\"kind\":\"card_stack\","
+        "\"id\":\"c%d-r\",\"padding\":12,\"gap\":8,\"members\":{"
+        "\"photo\":\"c%d-p\",\"title\":\"c%d-t\",\"price\":\"c%d-pr\",\"quantity\":\"c%d-q\"}}",
+        i, i, x, y, i, i, x + 12, y + 12, i, i, x + 12, y + 100, i, i, x + 12,
+        y + 132, i, i, x + 12, y + 164, i, i, i, i, i);
+  }
+  g_string_append(
+      init,
+      ",{\"op\":\"create\",\"shape\":{\"id\":\"ht-r\",\"type\":\"rectangle\","
+      "\"parent\":\"hg0\",\"x\":0,\"y\":4000,\"w\":400,\"h\":56}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"ht-b\",\"type\":\"rounded\","
+      "\"parent\":\"hg0\",\"role\":\"cta\",\"x\":280,\"y\":4010,\"w\":100,\"h\":36}}");
+  for (int i = 1; i <= 5; i++) {
+    double x = i * 500.0;
+    g_string_append_printf(
+        init,
+        ",{\"op\":\"create\",\"shape\":{\"id\":\"hi%d-r\",\"type\":\"rectangle\","
+        "\"parent\":\"hg%d\",\"x\":%.0f,\"y\":4000,\"w\":300,\"h\":56}},"
+        "{\"op\":\"create\",\"shape\":{\"id\":\"hi%d-b\",\"type\":\"rounded\","
+        "\"parent\":\"hg%d\",\"role\":\"cta\",\"x\":%.0f,\"y\":4010,\"w\":80,\"h\":36}},"
+        "{\"op\":\"layout\",\"action\":\"link\",\"kind\":\"shared_instance\","
+        "\"id\":\"hi%d-r\",\"template_id\":\"ht-r\"}",
+        i, i, x, i, i, x + 20, i);
+  }
+  g_string_append_c(init, ']');
+  apply(d, init->str);
+  g_string_free(init, TRUE);
+
+  /* 1. Unrelated move must not touch any card or shared header revision. */
+  guint64 c0_rev = doc_find(d, "c0-r")->rev;
+  guint64 c199_rev = doc_find(d, "c199-r")->rev;
+  guint64 hi1_rev = doc_find(d, "hi1-r")->rev;
+  apply(d, "[{\"op\":\"move\",\"id\":\"unrel\",\"dx\":10}]");
+  g_assert_cmpuint(doc_find(d, "c0-r")->rev, ==, c0_rev);
+  g_assert_cmpuint(doc_find(d, "c199-r")->rev, ==, c199_rev);
+  g_assert_cmpuint(doc_find(d, "hi1-r")->rev, ==, hi1_rev);
+
+  /* 2. Affected card title wrap reflows ONLY card 0; card 199 & headers stay untouched. */
+  double c0_h0 = doc_find(d, "c0-r")->h;
+  apply(d, "[{\"op\":\"update\",\"id\":\"c0-t\",\"changes\":{\"label\":\"Croissant Mini Butter Almond Premium Edition\"}}]");
+  g_assert_cmpfloat(doc_find(d, "c0-r")->h, >, c0_h0);
+  g_assert_cmpuint(doc_find(d, "c0-r")->rev, >, c0_rev);
+  g_assert_cmpuint(doc_find(d, "c199-r")->rev, ==, c199_rev);
+  g_assert_cmpuint(doc_find(d, "hi1-r")->rev, ==, hi1_rev);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_cmpfloat_with_epsilon(doc_find(d, "c0-r")->h, c0_h0, 1e-6);
+
+  /* 3. Shared template edit cascades ONLY to its 5 linked instances; cards untouched. */
+  guint64 c0_rev2 = doc_find(d, "c0-r")->rev;
+  apply(d, "[{\"op\":\"resize\",\"id\":\"ht-r\",\"changes\":{\"w\":460}},"
+           "{\"op\":\"update\",\"id\":\"ht-b\",\"changes\":{\"x\":330,\"w\":110}}]");
+  for (int i = 1; i <= 5; i++) {
+    char *rid = g_strdup_printf("hi%d-r", i);
+    char *bid = g_strdup_printf("hi%d-b", i);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, rid)->w, 460, 1e-6);
+    g_assert_cmpfloat_with_epsilon(doc_find(d, bid)->w, 110, 1e-6);
+    g_free(rid);
+    g_free(bid);
+  }
+  g_assert_cmpuint(doc_find(d, "c0-r")->rev, ==, c0_rev2);
+  g_assert_cmpuint(doc_find(d, "c199-r")->rev, ==, c199_rev);
+
+  /* 4. Structure change: adding duplicate role to template group rejects atomically. */
+  GError *err = NULL;
+  JsonNode *dup_role = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"ht-bad\",\"type\":\"rounded\","
+      "\"parent\":\"hg0\",\"role\":\"cta\",\"x\":10,\"y\":4010,\"w\":40,\"h\":36}}]",
+      NULL);
+  g_assert_false(doc_apply(d, json_node_get_array(dup_role), "test", &err));
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  json_node_free(dup_role);
+
+  /* 5. Structure change: deleting a card member auto-detaches ONLY that card. */
+  apply(d, "[{\"op\":\"delete\",\"id\":\"c1-p\"}]");
+  g_assert_null(doc_find(d, "c1-r")->layout);
+  g_assert_nonnull(doc_find(d, "c0-r")->layout);
+  g_assert_true(doc_undo(d, FALSE, NULL));
+  g_assert_nonnull(doc_find(d, "c1-r")->layout);
+
+  doc_free(d);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/export/clipboard-svg-artwork", clipboard_svg_artwork);
@@ -3563,6 +3667,8 @@ int main(int argc, char **argv) {
                   layout_html_replacement_invariants);
   g_test_add_func("/layout/geometry-type-boundaries-and-ink",
                   layout_geometry_type_boundaries_and_ink);
+  g_test_add_func("/layout/bounded-work-and-dependency-invalidation",
+                  layout_bounded_work_and_dependency_invalidation);
   int status = g_test_run();
   /* Headless test teardown only: release library globals before leak checks.
    * The running application deliberately retains its live font map. */

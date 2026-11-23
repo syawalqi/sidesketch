@@ -769,10 +769,22 @@ void doc_free(Doc *d) {
     g_hash_table_unref(d->positions);
   if (d->groups)
     g_hash_table_unref(d->groups);
+  g_clear_pointer(&d->layout_by_member, g_hash_table_unref);
+  g_clear_pointer(&d->layout_by_group, g_hash_table_unref);
+  g_clear_pointer(&d->shared_by_template, g_hash_table_unref);
+  g_clear_pointer(&d->shared_by_template_group, g_hash_table_unref);
   g_ptr_array_unref(d->shapes);
   clear_queue(&d->undo);
   clear_queue(&d->redo);
   g_free(d);
+}
+static void layout_index_add_list(GHashTable *tbl, const char *key, Shape *val) {
+  GPtrArray *arr = g_hash_table_lookup(tbl, key);
+  if (!arr) {
+    arr = g_ptr_array_new();
+    g_hash_table_insert(tbl, (gpointer)key, arr);
+  }
+  g_ptr_array_add(arr, val);
 }
 void doc_reindex(Doc *d) {
   if (d->runtime_owner != d)
@@ -790,8 +802,11 @@ void doc_reindex(Doc *d) {
   d->frame_count = 0;
   if (d->frames)
     g_ptr_array_set_size(d->frames, 0);
+  gboolean any_layout = FALSE;
   for (guint i = 0; i < d->shapes->len; i++) {
     Shape *shape = g_ptr_array_index(d->shapes, i);
+    if (shape->layout)
+      any_layout = TRUE;
     if (shape_is_frame(shape)) {
       d->frame_count++;
       if (!d->frames)
@@ -809,6 +824,68 @@ void doc_reindex(Doc *d) {
       }
       g_ptr_array_add(members, shape);
     }
+  }
+  d->has_layouts = any_layout;
+  if (any_layout && !d->staged) {
+    if (!d->layout_by_member)
+      d->layout_by_member = g_hash_table_new(g_str_hash, g_str_equal);
+    else
+      g_hash_table_remove_all(d->layout_by_member);
+    if (!d->layout_by_group)
+      d->layout_by_group = g_hash_table_new(g_str_hash, g_str_equal);
+    else
+      g_hash_table_remove_all(d->layout_by_group);
+    if (!d->shared_by_template)
+      d->shared_by_template = g_hash_table_new_full(
+          g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    else
+      g_hash_table_remove_all(d->shared_by_template);
+    if (!d->shared_by_template_group)
+      d->shared_by_template_group = g_hash_table_new_full(
+          g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_ptr_array_unref);
+    else
+      g_hash_table_remove_all(d->shared_by_template_group);
+    for (guint i = 0; i < d->shapes->len; i++) {
+      Shape *s = d->shapes->pdata[i];
+      if (!s->layout)
+        continue;
+      if (s->layout->kind == SHAPE_LAYOUT_CARD_STACK) {
+        const ShapeLayout *l = s->layout;
+        g_hash_table_insert(d->layout_by_member, s->id, s);
+        const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
+                               l->quantity_id, l->badge_id};
+        for (int k = 0; k < 5; k++)
+          if (*mids[k])
+            g_hash_table_insert(d->layout_by_member, (gpointer)mids[k], s);
+        if (*s->parent)
+          g_hash_table_insert(d->layout_by_group, s->parent, s);
+      } else if (s->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
+        g_hash_table_insert(d->layout_by_member, s->id, s);
+        if (*s->parent) {
+          g_hash_table_insert(d->layout_by_group, s->parent, s);
+          GPtrArray *ig = g_hash_table_lookup(d->groups, s->parent);
+          for (guint j = 0; ig && j < ig->len; j++)
+            g_hash_table_insert(d->layout_by_member,
+                                ((Shape *)ig->pdata[j])->id, s);
+        }
+        if (*s->layout->template_id) {
+          layout_index_add_list(d->shared_by_template, s->layout->template_id,
+                                s);
+          Shape *tpl = g_hash_table_lookup(d->by_id, s->layout->template_id);
+          if (tpl && *tpl->parent)
+            layout_index_add_list(d->shared_by_template_group, tpl->parent, s);
+        }
+      }
+    }
+  } else {
+    if (d->layout_by_member)
+      g_hash_table_remove_all(d->layout_by_member);
+    if (d->layout_by_group)
+      g_hash_table_remove_all(d->layout_by_group);
+    if (d->shared_by_template)
+      g_hash_table_remove_all(d->shared_by_template);
+    if (d->shared_by_template_group)
+      g_hash_table_remove_all(d->shared_by_template_group);
   }
   d->indexed_shapes = d->shapes;
   d->indexed_count = d->shapes->len;
@@ -1319,23 +1396,17 @@ static gboolean shape_in_active_layout(Doc *d, const Shape *s) {
     return FALSE;
   if (s->layout)
     return TRUE;
-  if (!*s->parent)
+  ensure_index(d);
+  if (!d->has_layouts)
     return FALSE;
-  for (guint i = 0; i < d->shapes->len; i++) {
-    Shape *sh = d->shapes->pdata[i];
-    if (!sh->layout)
-      continue;
-    if (sh->layout->kind == SHAPE_LAYOUT_CARD_STACK) {
-      if (!strcmp(sh->parent, s->parent))
-        return TRUE;
-    } else if (sh->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
-      if (!strcmp(sh->parent, s->parent))
-        return TRUE;
-      Shape *tpl = doc_find(d, sh->layout->template_id);
-      if (tpl && !strcmp(tpl->parent, s->parent))
-        return TRUE;
-    }
-  }
+  if (d->layout_by_member && g_hash_table_contains(d->layout_by_member, s->id))
+    return TRUE;
+  if (*s->parent &&
+      ((d->layout_by_group &&
+        g_hash_table_contains(d->layout_by_group, s->parent)) ||
+       (d->shared_by_template_group &&
+        g_hash_table_contains(d->shared_by_template_group, s->parent))))
+    return TRUE;
   return FALSE;
 }
 
@@ -2125,16 +2196,122 @@ static gboolean html_shape_equal(const Shape *a, const Shape *b) {
   view.prototype_start = a->prototype_start;
   return shape_equal(a, &view);
 }
-static gboolean layout_find_index(Doc *d, const char *id, guint *out_idx) {
-  for (guint i = 0; i < d->shapes->len; i++) {
-    Shape *s = d->shapes->pdata[i];
-    if (!strcmp(s->id, id)) {
-      *out_idx = i;
-      return TRUE;
+typedef struct {
+  Doc *orig;
+  Doc *copy;
+  GHashTable *pos_cache; /* lazy fallback: borrowed id -> GUINT_TO_POINTER(idx+1) */
+} LayoutCopyLookup;
+
+static gboolean layout_copy_find_index(LayoutCopyLookup *cl, const char *id,
+                                       guint *out_idx) {
+  if (!id || !*id)
+    return FALSE;
+  if (!cl->pos_cache && cl->orig && cl->orig->positions) {
+    gpointer p = g_hash_table_lookup(cl->orig->positions, id);
+    if (p) {
+      guint i = GPOINTER_TO_UINT(p) - 1;
+      if (i < cl->copy->shapes->len &&
+          !strcmp(((Shape *)cl->copy->shapes->pdata[i])->id, id)) {
+        *out_idx = i;
+        return TRUE;
+      }
+    }
+    if ((!cl->copy->deleted || g_hash_table_size(cl->copy->deleted) == 0) &&
+        (!cl->copy->reordered || g_hash_table_size(cl->copy->reordered) == 0) &&
+        cl->copy->shapes->len == cl->orig->shapes->len)
+      return FALSE;
+  }
+  if (!cl->pos_cache) {
+    cl->pos_cache = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < cl->copy->shapes->len; i++)
+      g_hash_table_insert(cl->pos_cache,
+                          ((Shape *)cl->copy->shapes->pdata[i])->id,
+                          GUINT_TO_POINTER(i + 1));
+  }
+  gpointer p = g_hash_table_lookup(cl->pos_cache, id);
+  if (!p)
+    return FALSE;
+  *out_idx = GPOINTER_TO_UINT(p) - 1;
+  return TRUE;
+}
+
+static GArray *layout_copy_group_indices(LayoutCopyLookup *cl,
+                                         const char *parent) {
+  GArray *out = g_array_new(FALSE, FALSE, sizeof(guint));
+  if (!parent || !*parent)
+    return out;
+  GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+  GPtrArray *og =
+      cl->orig->groups ? g_hash_table_lookup(cl->orig->groups, parent) : NULL;
+  for (guint i = 0; og && i < og->len; i++) {
+    Shape *os = og->pdata[i];
+    guint idx = 0;
+    if (layout_copy_find_index(cl, os->id, &idx)) {
+      Shape *ns = cl->copy->shapes->pdata[idx];
+      if (!strcmp(ns->parent, parent) && !g_hash_table_contains(seen, ns->id)) {
+        g_hash_table_add(seen, ns->id);
+        g_array_append_val(out, idx);
+      }
     }
   }
-  return FALSE;
+  if (cl->copy->staged) {
+    GHashTableIter it;
+    gpointer val;
+    g_hash_table_iter_init(&it, cl->copy->staged);
+    while (g_hash_table_iter_next(&it, NULL, &val)) {
+      Shape *ns = val;
+      if (!strcmp(ns->parent, parent) && !g_hash_table_contains(seen, ns->id)) {
+        guint idx = 0;
+        if (layout_copy_find_index(cl, ns->id, &idx)) {
+          g_hash_table_add(seen, ns->id);
+          g_array_append_val(out, idx);
+        }
+      }
+    }
+  }
+  g_hash_table_unref(seen);
+  return out;
 }
+
+static void layout_add_affected(Shape *r, GHashTable *ac_set, GPtrArray *ac_list,
+                                GHashTable *as_set, GPtrArray *as_list) {
+  if (!r || !r->layout)
+    return;
+  if (r->layout->kind == SHAPE_LAYOUT_CARD_STACK) {
+    if (!g_hash_table_contains(ac_set, r->id)) {
+      g_hash_table_add(ac_set, r->id);
+      g_ptr_array_add(ac_list, r->id);
+    }
+  } else if (r->layout->kind == SHAPE_LAYOUT_SHARED_INSTANCE) {
+    if (!g_hash_table_contains(as_set, r->id)) {
+      g_hash_table_add(as_set, r->id);
+      g_ptr_array_add(as_list, r->id);
+    }
+  }
+}
+
+static void layout_mark_dependency(Doc *orig, const char *id, const char *parent,
+                                   GHashTable *ac_set, GPtrArray *ac_list,
+                                   GHashTable *as_set, GPtrArray *as_list) {
+  if (id && *id && orig->layout_by_member)
+    layout_add_affected(g_hash_table_lookup(orig->layout_by_member, id), ac_set,
+                        ac_list, as_set, as_list);
+  if (parent && *parent && orig->layout_by_group)
+    layout_add_affected(g_hash_table_lookup(orig->layout_by_group, parent),
+                        ac_set, ac_list, as_set, as_list);
+  if (id && *id && orig->shared_by_template) {
+    GPtrArray *insts = g_hash_table_lookup(orig->shared_by_template, id);
+    for (guint i = 0; insts && i < insts->len; i++)
+      layout_add_affected(insts->pdata[i], ac_set, ac_list, as_set, as_list);
+  }
+  if (parent && *parent && orig->shared_by_template_group) {
+    GPtrArray *insts =
+        g_hash_table_lookup(orig->shared_by_template_group, parent);
+    for (guint i = 0; insts && i < insts->len; i++)
+      layout_add_affected(insts->pdata[i], ac_set, ac_list, as_set, as_list);
+  }
+}
+
 static gboolean layout_apply_rect(Doc *copy, guint idx, double nx, double ny,
                                   double nw, double nh, GError **error) {
   Shape *s = copy->shapes->pdata[idx];
@@ -2174,32 +2351,105 @@ typedef struct {
   int role; /* 0=root, 1=photo, 2=title, 3=price, 4=quantity, 5=badge */
 } LayoutMemberRef;
 static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
-                                   gboolean from_html, GError **error) {
-  gboolean any_layout = FALSE;
-  for (guint i = 0; i < orig->shapes->len && !any_layout; i++)
-    if (((Shape *)orig->shapes->pdata[i])->layout)
-      any_layout = TRUE;
-  for (guint i = 0; i < copy->shapes->len && !any_layout; i++)
-    if (((Shape *)copy->shapes->pdata[i])->layout)
-      any_layout = TRUE;
-  if (!any_layout)
-    return TRUE;
+                                   gboolean from_html,
+                                   gboolean *out_touched_layouts,
+                                   GError **error) {
+  if (out_touched_layouts)
+    *out_touched_layouts = FALSE;
+  ensure_index(orig);
+  if (!orig->has_layouts) {
+    gboolean staged_layout = FALSE;
+    if (copy->staged) {
+      GHashTableIter it;
+      gpointer val;
+      g_hash_table_iter_init(&it, copy->staged);
+      while (g_hash_table_iter_next(&it, NULL, &val)) {
+        if (((Shape *)val)->layout) {
+          staged_layout = TRUE;
+          break;
+        }
+      }
+    }
+    if (!staged_layout)
+      return TRUE;
+  }
 
+  GHashTable *affected_cards = g_hash_table_new(g_str_hash, g_str_equal);
+  GPtrArray *card_ids = g_ptr_array_new();
+  GHashTable *affected_shared = g_hash_table_new(g_str_hash, g_str_equal);
+  GPtrArray *shared_ids = g_ptr_array_new();
   GHashTable *explicit_layout = g_hash_table_new(g_str_hash, g_str_equal);
+
   for (guint i = 0; i < json_array_get_length(cmds); i++) {
     JsonNode *n = json_array_get_element(cmds, i);
     if (!JSON_NODE_HOLDS_OBJECT(n))
       continue;
     JsonObject *c = json_node_get_object(n);
-    if (!strcmp(jstr(c, "op", ""), "layout"))
-      g_hash_table_add(explicit_layout, (gpointer)jstr(c, "id", ""));
+    if (!strcmp(jstr(c, "op", ""), "layout")) {
+      const char *cid = jstr(c, "id", "");
+      g_hash_table_add(explicit_layout, (gpointer)cid);
+      Shape *os = doc_find(orig, cid);
+      if (os)
+        layout_add_affected(os, affected_cards, card_ids, affected_shared,
+                            shared_ids);
+    }
+  }
+  if (copy->staged) {
+    GHashTableIter it;
+    gpointer val;
+    g_hash_table_iter_init(&it, copy->staged);
+    while (g_hash_table_iter_next(&it, NULL, &val)) {
+      Shape *ns = val;
+      if (ns->layout)
+        layout_add_affected(ns, affected_cards, card_ids, affected_shared,
+                            shared_ids);
+      layout_mark_dependency(orig, ns->id, ns->parent, affected_cards, card_ids,
+                             affected_shared, shared_ids);
+      Shape *os = doc_find(orig, ns->id);
+      if (os) {
+        if (os->layout)
+          layout_add_affected(os, affected_cards, card_ids, affected_shared,
+                              shared_ids);
+        layout_mark_dependency(orig, os->id, os->parent, affected_cards,
+                               card_ids, affected_shared, shared_ids);
+      }
+    }
+  }
+  if (copy->deleted) {
+    GHashTableIter it;
+    gpointer key;
+    g_hash_table_iter_init(&it, copy->deleted);
+    while (g_hash_table_iter_next(&it, &key, NULL)) {
+      Shape *os = doc_find(orig, key);
+      layout_mark_dependency(orig, key, os ? os->parent : "", affected_cards,
+                             card_ids, affected_shared, shared_ids);
+    }
   }
 
-  /* Pass 1: Auto-detach pre-existing card_stack roots when an explicit native
-   * delete or ungroup breaks membership. HTML replacement never silently
+  /* Fast exit: unrelated edits touch zero layouts -> zero scans, zero Pango. */
+  if (card_ids->len == 0 && shared_ids->len == 0) {
+    g_hash_table_unref(explicit_layout);
+    g_ptr_array_unref(shared_ids);
+    g_hash_table_unref(affected_shared);
+    g_ptr_array_unref(card_ids);
+    g_hash_table_unref(affected_cards);
+    return TRUE;
+  }
+  if (out_touched_layouts)
+    *out_touched_layouts = TRUE;
+
+  LayoutCopyLookup cl = {.orig = orig, .copy = copy, .pos_cache = NULL};
+  gboolean ok = TRUE;
+
+  /* Pass 1: Auto-detach pre-existing affected card_stack roots when an explicit
+   * native delete or ungroup breaks membership. HTML replacement never silently
    * detaches; incompatible HTML changes reject atomically in Pass 3. */
-  for (guint i = 0; !from_html && i < copy->shapes->len; i++) {
-    Shape *root = copy->shapes->pdata[i];
+  for (guint ci = 0; !from_html && ci < card_ids->len; ci++) {
+    const char *rid = card_ids->pdata[ci];
+    guint idx = 0;
+    if (!layout_copy_find_index(&cl, rid, &idx))
+      continue;
+    Shape *root = copy->shapes->pdata[idx];
     if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
       continue;
     if (g_hash_table_contains(explicit_layout, root->id))
@@ -2213,22 +2463,30 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
     const char *req[4] = {l->photo_id, l->title_id, l->price_id,
                           l->quantity_id};
     for (int k = 0; k < 4 && !broken; k++) {
-      Shape *m = doc_find(copy, req[k]);
-      if (!m || strcmp(m->parent, root->parent) != 0)
+      guint midx = 0;
+      if (!layout_copy_find_index(&cl, req[k], &midx))
         broken = TRUE;
+      else {
+        Shape *m = copy->shapes->pdata[midx];
+        if (strcmp(m->parent, root->parent) != 0)
+          broken = TRUE;
+      }
     }
     if (broken) {
-      root = stage_write(copy, i);
+      root = stage_write(copy, idx);
       g_clear_pointer(&root->layout, shape_layout_unref);
       continue;
     }
     if (*l->badge_id) {
-      Shape *b = doc_find(copy, l->badge_id);
+      guint bidx = 0;
+      Shape *b = layout_copy_find_index(&cl, l->badge_id, &bidx)
+                     ? copy->shapes->pdata[bidx]
+                     : NULL;
       if (!b || strcmp(b->parent, root->parent) != 0) {
         ShapeLayout *next = shape_layout_card_new(
             l->padding, l->gap, l->photo_id, l->title_id, l->price_id,
             l->quantity_id, "", l->badge_offset_x, l->badge_offset_y);
-        root = stage_write(copy, i);
+        root = stage_write(copy, idx);
         shape_layout_unref(root->layout);
         root->layout = next;
       }
@@ -2236,440 +2494,511 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
   }
 
   /* Pass 2: Reject direct edits to stack-owned axes on surviving pre-existing
-   * card_stack layouts unless they match whole-group translation. */
-  GHashTable *owned =
-      g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
-  for (guint i = 0; i < copy->shapes->len; i++) {
-    Shape *root = copy->shapes->pdata[i];
-    if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
-      continue;
-    Shape *orig_root = doc_find(orig, root->id);
-    if (!orig_root || !orig_root->layout ||
-        orig_root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
-      continue;
-    const ShapeLayout *l = root->layout;
-    const char *ids[6] = {root->id, l->photo_id, l->title_id,
-                          l->price_id, l->quantity_id, l->badge_id};
-    for (int r = 0; r < 6; r++) {
-      if (r == 5 && !*ids[r])
+   * affected card_stack layouts unless they match whole-group translation. */
+  if (card_ids->len > 0) {
+    GHashTable *owned =
+        g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+    for (guint ci = 0; ci < card_ids->len; ci++) {
+      const char *rid = card_ids->pdata[ci];
+      guint idx = 0;
+      if (!layout_copy_find_index(&cl, rid, &idx))
         continue;
-      LayoutMemberRef *ref = g_new(LayoutMemberRef, 1);
-      ref->root = root;
-      ref->orig_root = orig_root;
-      ref->role = r;
-      g_hash_table_replace(owned, (gpointer)ids[r], ref);
-    }
-  }
-  gboolean ok = TRUE;
-  for (guint i = 0; ok && i < json_array_get_length(cmds); i++) {
-    JsonNode *n = json_array_get_element(cmds, i);
-    if (!JSON_NODE_HOLDS_OBJECT(n))
-      continue;
-    JsonObject *c = json_node_get_object(n);
-    const char *op = jstr(c, "op", "");
-    const char *cid = jstr(c, "id", "");
-    LayoutMemberRef *ref = g_hash_table_lookup(owned, cid);
-    if (!ref)
-      continue;
-    Shape *orig_s = doc_find(orig, cid);
-    if (!orig_s)
-      continue;
-    double root_dx = ref->root->x - ref->orig_root->x;
-    double root_dy = ref->root->y - ref->orig_root->y;
-    if (ref->role == 0) {
-      if (!strcmp(op, "update") || !strcmp(op, "resize")) {
-        JsonNode *chn = member(c, "changes");
-        JsonObject *ch =
-            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
-        if (ch && json_object_has_member(ch, "h") &&
-            fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6) {
-          ok = fail(
-              error,
-              "Cannot directly edit stack-owned height on card_stack root "
-              "'%s'; edit photo height/title content or detach with "
-              "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
-              ref->root->id, ref->root->id);
-        }
+      Shape *root = copy->shapes->pdata[idx];
+      if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+        continue;
+      Shape *orig_root = doc_find(orig, root->id);
+      if (!orig_root || !orig_root->layout ||
+          orig_root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+        continue;
+      const ShapeLayout *l = root->layout;
+      const char *ids[6] = {root->id, l->photo_id, l->title_id,
+                            l->price_id, l->quantity_id, l->badge_id};
+      for (int r = 0; r < 6; r++) {
+        if (r == 5 && !*ids[r])
+          continue;
+        LayoutMemberRef *ref = g_new(LayoutMemberRef, 1);
+        ref->root = root;
+        ref->orig_root = orig_root;
+        ref->role = r;
+        g_hash_table_replace(owned, (gpointer)ids[r], ref);
       }
-    } else {
-      if (!strcmp(op, "move")) {
-        double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
-        if (fabs(dx - root_dx) > 1e-6 || fabs(dy - root_dy) > 1e-6) {
-          ok = fail(
-              error,
-              "Cannot directly move stack-owned member '%s' in card_stack "
-              "'%s'; move root '%s' or detach with "
-              "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
-              cid, ref->root->id, ref->root->id, ref->root->id);
-        }
-      } else if (!strcmp(op, "update") || !strcmp(op, "resize")) {
-        JsonNode *chn = member(c, "changes");
-        JsonObject *ch =
-            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
-        if (ch) {
-          const char *bad_axis = NULL;
-          if (json_object_has_member(ch, "x") &&
-              fabs(jnum(ch, "x", orig_s->x) - (orig_s->x + root_dx)) > 1e-6)
-            bad_axis = "x";
-          else if (json_object_has_member(ch, "y") &&
-                   fabs(jnum(ch, "y", orig_s->y) - (orig_s->y + root_dy)) > 1e-6)
-            bad_axis = "y";
-          else if (ref->role != 5 && json_object_has_member(ch, "w") &&
-                   fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6)
-            bad_axis = "w";
-          else if (ref->role == 2 && json_object_has_member(ch, "h") &&
-                   fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6)
-            bad_axis = "h";
-          if (bad_axis) {
+    }
+    for (guint i = 0; ok && i < json_array_get_length(cmds); i++) {
+      JsonNode *n = json_array_get_element(cmds, i);
+      if (!JSON_NODE_HOLDS_OBJECT(n))
+        continue;
+      JsonObject *c = json_node_get_object(n);
+      const char *op = jstr(c, "op", "");
+      const char *cid = jstr(c, "id", "");
+      LayoutMemberRef *ref = g_hash_table_lookup(owned, cid);
+      if (!ref)
+        continue;
+      Shape *orig_s = doc_find(orig, cid);
+      if (!orig_s)
+        continue;
+      double root_dx = ref->root->x - ref->orig_root->x;
+      double root_dy = ref->root->y - ref->orig_root->y;
+      if (ref->role == 0) {
+        if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+          JsonNode *chn = member(c, "changes");
+          JsonObject *ch = chn && JSON_NODE_HOLDS_OBJECT(chn)
+                               ? json_node_get_object(chn)
+                               : NULL;
+          if (ch && json_object_has_member(ch, "h") &&
+              fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6) {
             ok = fail(
                 error,
-                "Cannot directly edit stack-owned '%s' on '%s' in card_stack "
-                "'%s'; edit root/photo height/title content or detach with "
+                "Cannot directly edit stack-owned height on card_stack root "
+                "'%s'; edit photo height/title content or detach with "
                 "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
-                bad_axis, cid, ref->root->id, ref->root->id);
+                ref->root->id, ref->root->id);
+          }
+        }
+      } else {
+        if (!strcmp(op, "move")) {
+          double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
+          if (fabs(dx - root_dx) > 1e-6 || fabs(dy - root_dy) > 1e-6) {
+            ok = fail(
+                error,
+                "Cannot directly move stack-owned member '%s' in card_stack "
+                "'%s'; move root '%s' or detach with "
+                "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
+                cid, ref->root->id, ref->root->id, ref->root->id);
+          }
+        } else if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+          JsonNode *chn = member(c, "changes");
+          JsonObject *ch = chn && JSON_NODE_HOLDS_OBJECT(chn)
+                               ? json_node_get_object(chn)
+                               : NULL;
+          if (ch) {
+            const char *bad_axis = NULL;
+            if (json_object_has_member(ch, "x") &&
+                fabs(jnum(ch, "x", orig_s->x) - (orig_s->x + root_dx)) > 1e-6)
+              bad_axis = "x";
+            else if (json_object_has_member(ch, "y") &&
+                     fabs(jnum(ch, "y", orig_s->y) - (orig_s->y + root_dy)) >
+                         1e-6)
+              bad_axis = "y";
+            else if (ref->role != 5 && json_object_has_member(ch, "w") &&
+                     fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6)
+              bad_axis = "w";
+            else if (ref->role == 2 && json_object_has_member(ch, "h") &&
+                     fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6)
+              bad_axis = "h";
+            if (bad_axis) {
+              ok = fail(
+                  error,
+                  "Cannot directly edit stack-owned '%s' on '%s' in card_stack "
+                  "'%s'; edit root/photo height/title content or detach with "
+                  "{\"op\":\"layout\",\"action\":\"detach\",\"id\":\"%s\"}",
+                  bad_axis, cid, ref->root->id, ref->root->id);
+            }
           }
         }
       }
     }
+    g_hash_table_unref(owned);
   }
-  g_hash_table_unref(owned);
-  g_hash_table_unref(explicit_layout);
-  if (!ok)
-    return FALSE;
 
-  /* Pass 3: Validate and reflow all active card_stack layouts atomically. */
-  GHashTable *claimed = g_hash_table_new(g_str_hash, g_str_equal);
-  for (guint i = 0; ok && i < copy->shapes->len; i++) {
-    Shape *root = copy->shapes->pdata[i];
-    if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
-      continue;
-    const ShapeLayout *l = root->layout;
-    if (strcmp(root->type, "rectangle") && strcmp(root->type, "rounded")) {
-      ok = fail(error, "card_stack root '%s' must be rectangle or rounded",
-                root->id);
-      break;
-    }
-    if (!*root->parent) {
-      ok = fail(error, "card_stack root '%s' must belong to a group", root->id);
-      break;
-    }
-    double cw = root->w - 2 * l->padding;
-    if (!coord(cw) || cw < 1) {
-      ok = fail(error,
-                "card_stack root '%s' width %.1f is too narrow for padding %.1f",
-                root->id, root->w, l->padding);
-      break;
-    }
-    if (g_hash_table_contains(claimed, root->id)) {
-      ok = fail(error, "Nested or overlapping card_stack on '%s'", root->id);
-      break;
-    }
-    g_hash_table_add(claimed, root->id);
-    const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
-                           l->quantity_id, l->badge_id};
-    guint idxs[5] = {0};
-    Shape *ms[5] = {NULL};
-    for (int k = 0; k < 5 && ok; k++) {
-      if (k == 4 && !*mids[k])
+  /* Pass 3: Validate and reflow only affected active card_stack layouts. */
+  if (ok && card_ids->len > 0) {
+    GHashTable *claimed = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint ci = 0; ok && ci < card_ids->len; ci++) {
+      const char *rid = card_ids->pdata[ci];
+      guint root_idx = 0;
+      if (!layout_copy_find_index(&cl, rid, &root_idx))
         continue;
-      if (!layout_find_index(copy, mids[k], &idxs[k])) {
-        ok = fail(error, "card_stack '%s' references missing member '%s'",
-                  root->id, mids[k]);
+      Shape *root = copy->shapes->pdata[root_idx];
+      if (!root->layout || root->layout->kind != SHAPE_LAYOUT_CARD_STACK)
+        continue;
+      const ShapeLayout *l = root->layout;
+      if (strcmp(root->type, "rectangle") && strcmp(root->type, "rounded")) {
+        ok = fail(error, "card_stack root '%s' must be rectangle or rounded",
+                  root->id);
         break;
       }
-      Shape *m = copy->shapes->pdata[idxs[k]];
-      if (!shape_layout_geometry_supported(m)) {
+      if (!*root->parent) {
+        ok = fail(error, "card_stack root '%s' must belong to a group",
+                  root->id);
+        break;
+      }
+      double cw = root->w - 2 * l->padding;
+      if (!coord(cw) || cw < 1) {
         ok = fail(error,
-                  "Unsupported shape type '%s' on '%s' in card_stack '%s'; "
-                  "pen, line, arrow, and frame shapes cannot participate in "
-                  "card_stack layouts",
-                  m->type, m->id, root->id);
+                  "card_stack root '%s' width %.1f is too narrow for padding "
+                  "%.1f",
+                  root->id, root->w, l->padding);
         break;
       }
-      if (m == root || shape_is_frame(m) || m->layout ||
-          g_hash_table_contains(claimed, m->id)) {
-        ok = fail(error,
-                  "Invalid, nested, or duplicate card_stack member '%s' on '%s'",
-                  m->id, root->id);
+      Shape *prev_owner =
+          orig->layout_by_member
+              ? g_hash_table_lookup(orig->layout_by_member, root->id)
+              : NULL;
+      if (g_hash_table_contains(claimed, root->id) ||
+          (prev_owner && strcmp(prev_owner->id, root->id) != 0 &&
+           !g_hash_table_contains(affected_cards, prev_owner->id) &&
+           !g_hash_table_contains(affected_shared, prev_owner->id))) {
+        ok = fail(error, "Nested or overlapping card_stack on '%s'", root->id);
         break;
       }
-      if (strcmp(m->parent, root->parent) != 0) {
-        ok = fail(error,
-                  "card_stack member '%s' must be in the same group as root '%s'",
-                  m->id, root->id);
-        break;
+      g_hash_table_add(claimed, root->id);
+      const char *mids[5] = {l->photo_id, l->title_id, l->price_id,
+                             l->quantity_id, l->badge_id};
+      guint idxs[5] = {0};
+      Shape *ms[5] = {NULL};
+      for (int k = 0; k < 5 && ok; k++) {
+        if (k == 4 && !*mids[k])
+          continue;
+        if (!layout_copy_find_index(&cl, mids[k], &idxs[k])) {
+          ok = fail(error, "card_stack '%s' references missing member '%s'",
+                    root->id, mids[k]);
+          break;
+        }
+        Shape *m = copy->shapes->pdata[idxs[k]];
+        if (!shape_layout_geometry_supported(m)) {
+          ok = fail(error,
+                    "Unsupported shape type '%s' on '%s' in card_stack '%s'; "
+                    "pen, line, arrow, and frame shapes cannot participate in "
+                    "card_stack layouts",
+                    m->type, m->id, root->id);
+          break;
+        }
+        Shape *m_owner = orig->layout_by_member
+                             ? g_hash_table_lookup(orig->layout_by_member, m->id)
+                             : NULL;
+        gboolean owned_elsewhere =
+            m_owner && strcmp(m_owner->id, root->id) != 0 &&
+            !g_hash_table_contains(affected_cards, m_owner->id) &&
+            !g_hash_table_contains(affected_shared, m_owner->id);
+        if (m == root || shape_is_frame(m) || m->layout ||
+            g_hash_table_contains(claimed, m->id) || owned_elsewhere) {
+          ok = fail(error,
+                    "Invalid, nested, or duplicate card_stack member '%s' on "
+                    "'%s'",
+                    m->id, root->id);
+          break;
+        }
+        if (strcmp(m->parent, root->parent) != 0) {
+          ok = fail(
+              error,
+              "card_stack member '%s' must be in the same group as root '%s'",
+              m->id, root->id);
+          break;
+        }
+        if (strcmp(m->screen, root->screen) != 0) {
+          ok = fail(error,
+                    "card_stack member '%s' must be on the same screen as root "
+                    "'%s'; detach layout first",
+                    m->id, root->id);
+          break;
+        }
+        if (k == 1 &&
+            (strcmp(m->type, "text") != 0 || strcmp(m->fit, "wrap") != 0)) {
+          ok = fail(error, "card_stack title '%s' must be wrapping text", m->id);
+          break;
+        }
+        g_hash_table_add(claimed, m->id);
+        ms[k] = m;
       }
-      if (strcmp(m->screen, root->screen) != 0) {
-        ok = fail(error,
-                  "card_stack member '%s' must be on the same screen as root "
-                  "'%s'; detach layout first",
-                  m->id, root->id);
+      if (!ok)
         break;
-      }
-      if (k == 1 &&
-          (strcmp(m->type, "text") != 0 || strcmp(m->fit, "wrap") != 0)) {
-        ok = fail(error, "card_stack title '%s' must be wrapping text", m->id);
-        break;
-      }
-      g_hash_table_add(claimed, m->id);
-      ms[k] = m;
-    }
-    if (!ok)
-      break;
-    double x = root->x + l->padding;
-    double cur_y = root->y + l->padding;
-    double photo_y = cur_y;
-    double photo_h = ms[0]->h;
-    double title_h = shape_text_measure_height(ms[1], cw);
-    double price_h = ms[2]->h;
-    double qty_h = ms[3]->h;
-    double title_y = photo_y + photo_h + l->gap;
-    double price_y = title_y + title_h + l->gap;
-    double qty_y = price_y + price_h + l->gap;
-    double root_h = (qty_y + qty_h + l->padding) - root->y;
-    if (!layout_apply_rect(copy, idxs[0], x, photo_y, cw, photo_h, error) ||
-        !layout_apply_rect(copy, idxs[1], x, title_y, cw, title_h, error) ||
-        !layout_apply_rect(copy, idxs[2], x, price_y, cw, price_h, error) ||
-        !layout_apply_rect(copy, idxs[3], x, qty_y, cw, qty_h, error) ||
-        !layout_apply_rect(copy, i, root->x, root->y, root->w, root_h, error)) {
-      ok = FALSE;
-      break;
-    }
-    if (ms[4]) {
-      double bx = x + cw - ms[4]->w - l->badge_offset_x;
-      double by = photo_y + l->badge_offset_y;
-      if (!layout_apply_rect(copy, idxs[4], bx, by, ms[4]->w, ms[4]->h,
+      double x = root->x + l->padding;
+      double cur_y = root->y + l->padding;
+      double photo_y = cur_y;
+      double photo_h = ms[0]->h;
+      double title_h = shape_text_measure_height(ms[1], cw);
+      double price_h = ms[2]->h;
+      double qty_h = ms[3]->h;
+      double title_y = photo_y + photo_h + l->gap;
+      double price_y = title_y + title_h + l->gap;
+      double qty_y = price_y + price_h + l->gap;
+      double root_h = (qty_y + qty_h + l->padding) - root->y;
+      if (!layout_apply_rect(copy, idxs[0], x, photo_y, cw, photo_h, error) ||
+          !layout_apply_rect(copy, idxs[1], x, title_y, cw, title_h, error) ||
+          !layout_apply_rect(copy, idxs[2], x, price_y, cw, price_h, error) ||
+          !layout_apply_rect(copy, idxs[3], x, qty_y, cw, qty_h, error) ||
+          !layout_apply_rect(copy, root_idx, root->x, root->y, root->w, root_h,
                              error)) {
         ok = FALSE;
         break;
       }
+      if (ms[4]) {
+        double bx = x + cw - ms[4]->w - l->badge_offset_x;
+        double by = photo_y + l->badge_offset_y;
+        if (!layout_apply_rect(copy, idxs[4], bx, by, ms[4]->w, ms[4]->h,
+                               error)) {
+          ok = FALSE;
+          break;
+        }
+      }
     }
+    g_hash_table_unref(claimed);
   }
-  g_hash_table_unref(claimed);
-  if (!ok)
-    return FALSE;
 
-  /* Pass 4 (shared_instance): Auto-detach pre-existing instances when an
-   * explicit native delete/ungroup breaks template or member membership.
-   * HTML replacement never silently detaches; incompatible HTML changes reject
-   * atomically in Pass 6. */
-  GHashTable *explicit_shared = g_hash_table_new(g_str_hash, g_str_equal);
-  for (guint i = 0; i < json_array_get_length(cmds); i++) {
-    JsonNode *n = json_array_get_element(cmds, i);
-    if (!JSON_NODE_HOLDS_OBJECT(n))
+  /* Pass 4 (shared_instance): Auto-detach pre-existing affected instances when
+   * an explicit native delete/ungroup breaks template or member membership. */
+  for (guint si = 0; ok && !from_html && si < shared_ids->len; si++) {
+    const char *sid = shared_ids->pdata[si];
+    guint idx = 0;
+    if (!layout_copy_find_index(&cl, sid, &idx))
       continue;
-    JsonObject *c = json_node_get_object(n);
-    if (!strcmp(jstr(c, "op", ""), "layout"))
-      g_hash_table_add(explicit_shared, (gpointer)jstr(c, "id", ""));
-  }
-  for (guint i = 0; !from_html && i < copy->shapes->len; i++) {
-    Shape *inst = copy->shapes->pdata[i];
+    Shape *inst = copy->shapes->pdata[idx];
     if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
       continue;
-    if (g_hash_table_contains(explicit_shared, inst->id))
+    if (g_hash_table_contains(explicit_layout, inst->id))
       continue;
     Shape *orig_inst = doc_find(orig, inst->id);
     if (!orig_inst || !orig_inst->layout ||
         orig_inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
       continue;
-    Shape *tpl = doc_find(copy, inst->layout->template_id);
+    guint tidx = 0;
+    Shape *tpl = layout_copy_find_index(&cl, inst->layout->template_id, &tidx)
+                     ? copy->shapes->pdata[tidx]
+                     : NULL;
     if (!tpl || !*tpl->parent || !*inst->parent) {
-      inst = stage_write(copy, i);
+      inst = stage_write(copy, idx);
       g_clear_pointer(&inst->layout, shape_layout_unref);
       continue;
     }
-    /* Check if any originally linked instance part was deleted or ungrouped. */
     gboolean part_lost = FALSE;
-    for (guint j = 0; j < orig->shapes->len && !part_lost; j++) {
-      Shape *os = orig->shapes->pdata[j];
-      if (os == orig_inst || strcmp(os->parent, orig_inst->parent) != 0)
+    GPtrArray *orig_grp =
+        orig->groups ? g_hash_table_lookup(orig->groups, orig_inst->parent)
+                     : NULL;
+    for (guint j = 0; orig_grp && j < orig_grp->len && !part_lost; j++) {
+      Shape *os = orig_grp->pdata[j];
+      if (os == orig_inst)
         continue;
-      Shape *ns = doc_find(copy, os->id);
-      if (!ns || strcmp(ns->parent, inst->parent) != 0)
+      guint nidx = 0;
+      if (!layout_copy_find_index(&cl, os->id, &nidx) ||
+          strcmp(((Shape *)copy->shapes->pdata[nidx])->parent, inst->parent) !=
+              0)
         part_lost = TRUE;
     }
     if (part_lost) {
-      inst = stage_write(copy, i);
+      inst = stage_write(copy, idx);
       g_clear_pointer(&inst->layout, shape_layout_unref);
     }
   }
 
   /* Pass 5 (shared_instance): Guard direct geometry edits on inherited parts
-   * and instance root width/height for pre-existing linked instances. */
-  typedef struct {
-    Shape *inst_root;
-    Shape *orig_inst_root;
-    gboolean is_root;
-  } SharedMemberRef;
-  GHashTable *shared_owned =
-      g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
-  for (guint i = 0; i < copy->shapes->len; i++) {
-    Shape *inst = copy->shapes->pdata[i];
-    if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
-      continue;
-    Shape *orig_inst = doc_find(orig, inst->id);
-    if (!orig_inst || !orig_inst->layout ||
-        orig_inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
-      continue;
-    SharedMemberRef *rref = g_new(SharedMemberRef, 1);
-    rref->inst_root = inst;
-    rref->orig_inst_root = orig_inst;
-    rref->is_root = TRUE;
-    g_hash_table_replace(shared_owned, (gpointer)inst->id, rref);
-    for (guint j = 0; j < copy->shapes->len; j++) {
-      Shape *m = copy->shapes->pdata[j];
-      if (m == inst || strcmp(m->parent, inst->parent) != 0)
+   * and instance root width/height for pre-existing affected instances. */
+  if (ok && shared_ids->len > 0) {
+    typedef struct {
+      Shape *inst_root;
+      Shape *orig_inst_root;
+      gboolean is_root;
+    } SharedMemberRef;
+    GHashTable *shared_owned =
+        g_hash_table_new_full(g_str_hash, g_str_equal, NULL, g_free);
+    for (guint si = 0; si < shared_ids->len; si++) {
+      const char *sid = shared_ids->pdata[si];
+      guint idx = 0;
+      if (!layout_copy_find_index(&cl, sid, &idx))
         continue;
-      SharedMemberRef *mref = g_new(SharedMemberRef, 1);
-      mref->inst_root = inst;
-      mref->orig_inst_root = orig_inst;
-      mref->is_root = FALSE;
-      g_hash_table_replace(shared_owned, (gpointer)m->id, mref);
-    }
-  }
-  for (guint i = 0; ok && i < json_array_get_length(cmds); i++) {
-    JsonNode *n = json_array_get_element(cmds, i);
-    if (!JSON_NODE_HOLDS_OBJECT(n))
-      continue;
-    JsonObject *c = json_node_get_object(n);
-    const char *op = jstr(c, "op", "");
-    const char *cid = jstr(c, "id", "");
-    SharedMemberRef *ref = g_hash_table_lookup(shared_owned, cid);
-    if (!ref)
-      continue;
-    Shape *orig_s = doc_find(orig, cid);
-    if (!orig_s)
-      continue;
-    double rdx = ref->inst_root->x - ref->orig_inst_root->x;
-    double rdy = ref->inst_root->y - ref->orig_inst_root->y;
-    const char *tid = ref->inst_root->layout->template_id;
-    if (ref->is_root) {
-      if (!strcmp(op, "update") || !strcmp(op, "resize")) {
-        JsonNode *chn = member(c, "changes");
-        JsonObject *ch =
-            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
-        if (ch && ((json_object_has_member(ch, "w") &&
-                    fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6) ||
-                   (json_object_has_member(ch, "h") &&
-                    fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6))) {
-          ok = fail(
-              error,
-              "Cannot directly resize inherited shared header root '%s'; edit "
-              "template '%s' or unlink with "
-              "{\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
-              ref->inst_root->id, tid, ref->inst_root->id);
-        }
+      Shape *inst = copy->shapes->pdata[idx];
+      if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+        continue;
+      Shape *orig_inst = doc_find(orig, inst->id);
+      if (!orig_inst || !orig_inst->layout ||
+          orig_inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+        continue;
+      SharedMemberRef *rref = g_new(SharedMemberRef, 1);
+      rref->inst_root = inst;
+      rref->orig_inst_root = orig_inst;
+      rref->is_root = TRUE;
+      g_hash_table_replace(shared_owned, (gpointer)inst->id, rref);
+      GArray *ig = layout_copy_group_indices(&cl, inst->parent);
+      for (guint j = 0; j < ig->len; j++) {
+        Shape *m = copy->shapes->pdata[g_array_index(ig, guint, j)];
+        if (m == inst)
+          continue;
+        SharedMemberRef *mref = g_new(SharedMemberRef, 1);
+        mref->inst_root = inst;
+        mref->orig_inst_root = orig_inst;
+        mref->is_root = FALSE;
+        g_hash_table_replace(shared_owned, (gpointer)m->id, mref);
       }
-    } else {
-      if (!strcmp(op, "move")) {
-        double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
-        if (fabs(dx - rdx) > 1e-6 || fabs(dy - rdy) > 1e-6) {
-          ok = fail(
-              error,
-              "Cannot directly move inherited shared header part '%s' (linked "
-              "to template '%s'); move root '%s', edit template, or unlink "
-              "with {\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
-              cid, tid, ref->inst_root->id, ref->inst_root->id);
-        }
-      } else if (!strcmp(op, "update") || !strcmp(op, "resize")) {
-        JsonNode *chn = member(c, "changes");
-        JsonObject *ch =
-            chn && JSON_NODE_HOLDS_OBJECT(chn) ? json_node_get_object(chn) : NULL;
-        if (ch) {
-          const char *bad_axis = NULL;
-          if (json_object_has_member(ch, "x") &&
-              fabs(jnum(ch, "x", orig_s->x) - (orig_s->x + rdx)) > 1e-6)
-            bad_axis = "x";
-          else if (json_object_has_member(ch, "y") &&
-                   fabs(jnum(ch, "y", orig_s->y) - (orig_s->y + rdy)) > 1e-6)
-            bad_axis = "y";
-          else if (json_object_has_member(ch, "w") &&
-                   fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6)
-            bad_axis = "w";
-          else if (json_object_has_member(ch, "h") &&
-                   fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6)
-            bad_axis = "h";
-          if (bad_axis) {
+      g_array_unref(ig);
+    }
+    for (guint i = 0; ok && i < json_array_get_length(cmds); i++) {
+      JsonNode *n = json_array_get_element(cmds, i);
+      if (!JSON_NODE_HOLDS_OBJECT(n))
+        continue;
+      JsonObject *c = json_node_get_object(n);
+      const char *op = jstr(c, "op", "");
+      const char *cid = jstr(c, "id", "");
+      SharedMemberRef *ref = g_hash_table_lookup(shared_owned, cid);
+      if (!ref)
+        continue;
+      Shape *orig_s = doc_find(orig, cid);
+      if (!orig_s)
+        continue;
+      double rdx = ref->inst_root->x - ref->orig_inst_root->x;
+      double rdy = ref->inst_root->y - ref->orig_inst_root->y;
+      const char *tid = ref->inst_root->layout->template_id;
+      if (ref->is_root) {
+        if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+          JsonNode *chn = member(c, "changes");
+          JsonObject *ch = chn && JSON_NODE_HOLDS_OBJECT(chn)
+                               ? json_node_get_object(chn)
+                               : NULL;
+          if (ch && ((json_object_has_member(ch, "w") &&
+                      fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6) ||
+                     (json_object_has_member(ch, "h") &&
+                      fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6))) {
             ok = fail(
                 error,
-                "Cannot directly edit inherited '%s' on shared header part "
-                "'%s' (linked to template '%s'); edit template or unlink with "
+                "Cannot directly resize inherited shared header root '%s'; "
+                "edit template '%s' or unlink with "
                 "{\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
-                bad_axis, cid, tid, ref->inst_root->id);
+                ref->inst_root->id, tid, ref->inst_root->id);
+          }
+        }
+      } else {
+        if (!strcmp(op, "move")) {
+          double dx = jnum(c, "dx", 0), dy = jnum(c, "dy", 0);
+          if (fabs(dx - rdx) > 1e-6 || fabs(dy - rdy) > 1e-6) {
+            ok = fail(
+                error,
+                "Cannot directly move inherited shared header part '%s' "
+                "(linked to template '%s'); move root '%s', edit template, or "
+                "unlink with "
+                "{\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
+                cid, tid, ref->inst_root->id, ref->inst_root->id);
+          }
+        } else if (!strcmp(op, "update") || !strcmp(op, "resize")) {
+          JsonNode *chn = member(c, "changes");
+          JsonObject *ch = chn && JSON_NODE_HOLDS_OBJECT(chn)
+                               ? json_node_get_object(chn)
+                               : NULL;
+          if (ch) {
+            const char *bad_axis = NULL;
+            if (json_object_has_member(ch, "x") &&
+                fabs(jnum(ch, "x", orig_s->x) - (orig_s->x + rdx)) > 1e-6)
+              bad_axis = "x";
+            else if (json_object_has_member(ch, "y") &&
+                     fabs(jnum(ch, "y", orig_s->y) - (orig_s->y + rdy)) > 1e-6)
+              bad_axis = "y";
+            else if (json_object_has_member(ch, "w") &&
+                     fabs(jnum(ch, "w", orig_s->w) - orig_s->w) > 1e-6)
+              bad_axis = "w";
+            else if (json_object_has_member(ch, "h") &&
+                     fabs(jnum(ch, "h", orig_s->h) - orig_s->h) > 1e-6)
+              bad_axis = "h";
+            if (bad_axis) {
+              ok = fail(
+                  error,
+                  "Cannot directly edit inherited '%s' on shared header part "
+                  "'%s' (linked to template '%s'); edit template or unlink "
+                  "with {\"op\":\"layout\",\"action\":\"unlink\",\"id\":\"%s\"}",
+                  bad_axis, cid, tid, ref->inst_root->id);
+            }
           }
         }
       }
     }
+    g_hash_table_unref(shared_owned);
   }
-  g_hash_table_unref(shared_owned);
-  g_hash_table_unref(explicit_shared);
-  if (!ok)
-    return FALSE;
 
-  /* Pass 6 (shared_instance): Validate all active shared_instance links and
-   * propagate template relative geometry atomically with cascade caps. */
-  GHashTable *tpl_inst_counts =
-      g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-  GHashTable *inst_parents = g_hash_table_new(g_str_hash, g_str_equal);
-  guint cascade_changes = 0;
-  for (guint i = 0; ok && i < copy->shapes->len; i++) {
-    Shape *inst = copy->shapes->pdata[i];
-    if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
-      continue;
-    const char *tid = inst->layout->template_id;
-    Shape *tpl = doc_find(copy, tid);
-    if (!tpl) {
-      ok = fail(error, "Shared header template '%s' not found for '%s'", tid,
-                inst->id);
-      break;
-    }
-    if (tpl == inst || !strcmp(inst->parent, tpl->parent)) {
-      ok = fail(error, "Shared header '%s' cannot link to itself or its own group",
-                inst->id);
-      break;
-    }
-    if (shape_is_frame(inst) || shape_is_frame(tpl) ||
-        !shape_layout_geometry_supported(inst) ||
-        !shape_layout_geometry_supported(tpl)) {
-      ok = fail(error,
-                "Unsupported shape type for shared header root '%s' or "
-                "template '%s'; pen, line, arrow, and frame shapes cannot "
-                "participate in shared layouts",
-                inst->id, tpl->id);
-      break;
-    }
-    if (!*inst->parent || !*tpl->parent) {
-      ok = fail(error, "Shared header instance '%s' and template '%s' must be flat groups",
-                inst->id, tpl->id);
-      break;
-    }
-    if (tpl->layout) {
-      ok = fail(error,
-                "Shared header template '%s' cannot itself be a linked instance or card_stack (no chained templates or cycles)",
-                tpl->id);
-      break;
-    }
-    if (g_hash_table_contains(inst_parents, inst->parent)) {
-      ok = fail(error, "Group '%s' already has a shared_instance root",
-                inst->parent);
-      break;
-    }
-    g_hash_table_add(inst_parents, inst->parent);
-    guint cnt = GPOINTER_TO_UINT(g_hash_table_lookup(tpl_inst_counts, tpl->id)) + 1;
-    if (cnt > 200) {
-      ok = fail(error,
-                "Shared header template '%s' exceeds the 200-instance cascade limit",
-                tpl->id);
-      break;
-    }
-    g_hash_table_replace(tpl_inst_counts, g_strdup(tpl->id),
-                         GUINT_TO_POINTER(cnt));
+  /* Pass 6 (shared_instance): Validate only affected active shared_instance
+   * links and propagate template relative geometry atomically with caps. */
+  if (ok && shared_ids->len > 0) {
+    GHashTable *tpl_inst_counts =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GHashTable *inst_parents = g_hash_table_new(g_str_hash, g_str_equal);
+    guint cascade_changes = 0;
+    for (guint si = 0; ok && si < shared_ids->len; si++) {
+      const char *sid = shared_ids->pdata[si];
+      guint inst_idx = 0;
+      if (!layout_copy_find_index(&cl, sid, &inst_idx))
+        continue;
+      Shape *inst = copy->shapes->pdata[inst_idx];
+      if (!inst->layout || inst->layout->kind != SHAPE_LAYOUT_SHARED_INSTANCE)
+        continue;
+      const char *tid = inst->layout->template_id;
+      guint tpl_idx = 0;
+      if (!layout_copy_find_index(&cl, tid, &tpl_idx)) {
+        ok = fail(error, "Shared header template '%s' not found for '%s'", tid,
+                  inst->id);
+        break;
+      }
+      Shape *tpl = copy->shapes->pdata[tpl_idx];
+      if (tpl == inst || !strcmp(inst->parent, tpl->parent)) {
+        ok = fail(error,
+                  "Shared header '%s' cannot link to itself or its own group",
+                  inst->id);
+        break;
+      }
+      if (shape_is_frame(inst) || shape_is_frame(tpl) ||
+          !shape_layout_geometry_supported(inst) ||
+          !shape_layout_geometry_supported(tpl)) {
+        ok = fail(error,
+                  "Unsupported shape type for shared header root '%s' or "
+                  "template '%s'; pen, line, arrow, and frame shapes cannot "
+                  "participate in shared layouts",
+                  inst->id, tpl->id);
+        break;
+      }
+      if (!*inst->parent || !*tpl->parent) {
+        ok = fail(
+            error,
+            "Shared header instance '%s' and template '%s' must be flat groups",
+            inst->id, tpl->id);
+        break;
+      }
+      if (tpl->layout) {
+        ok = fail(error,
+                  "Shared header template '%s' cannot itself be a linked "
+                  "instance or card_stack (no chained templates or cycles)",
+                  tpl->id);
+        break;
+      }
+      Shape *existing_group_owner =
+          orig->layout_by_group
+              ? g_hash_table_lookup(orig->layout_by_group, inst->parent)
+              : NULL;
+      if (g_hash_table_contains(inst_parents, inst->parent) ||
+          (existing_group_owner &&
+           strcmp(existing_group_owner->id, inst->id) != 0 &&
+           !g_hash_table_contains(affected_shared, existing_group_owner->id) &&
+           !g_hash_table_contains(affected_cards, existing_group_owner->id))) {
+        ok = fail(error, "Group '%s' already has a shared_instance root",
+                  inst->parent);
+        break;
+      }
+      g_hash_table_add(inst_parents, inst->parent);
+      guint cnt = 0;
+      if (!g_hash_table_contains(tpl_inst_counts, tpl->id)) {
+        GPtrArray *orig_insts =
+            orig->shared_by_template
+                ? g_hash_table_lookup(orig->shared_by_template, tpl->id)
+                : NULL;
+        for (guint oi = 0; orig_insts && oi < orig_insts->len; oi++) {
+          Shape *oi_s = orig_insts->pdata[oi];
+          if (!g_hash_table_contains(affected_shared, oi_s->id) &&
+              (!copy->deleted || !g_hash_table_contains(copy->deleted, oi_s->id)))
+            cnt++;
+        }
+      } else {
+        cnt = GPOINTER_TO_UINT(g_hash_table_lookup(tpl_inst_counts, tpl->id));
+      }
+      cnt++;
+      if (cnt > 200) {
+        ok = fail(error,
+                  "Shared header template '%s' exceeds the 200-instance "
+                  "cascade limit",
+                  tpl->id);
+        break;
+      }
+      g_hash_table_replace(tpl_inst_counts, g_strdup(tpl->id),
+                           GUINT_TO_POINTER(cnt));
 
-    GHashTable *tpl_roles = g_hash_table_new(g_str_hash, g_str_equal);
-    GHashTable *inst_role_idx = g_hash_table_new(g_str_hash, g_str_equal);
-    for (guint j = 0; ok && j < copy->shapes->len; j++) {
-      Shape *s = copy->shapes->pdata[j];
-      if (!strcmp(s->parent, tpl->parent)) {
+      GArray *tg_idx = layout_copy_group_indices(&cl, tpl->parent);
+      GArray *ig_idx = layout_copy_group_indices(&cl, inst->parent);
+      GHashTable *tpl_roles = g_hash_table_new(g_str_hash, g_str_equal);
+      GHashTable *inst_role_idx = g_hash_table_new(g_str_hash, g_str_equal);
+      for (guint j = 0; ok && j < tg_idx->len; j++) {
+        Shape *s = copy->shapes->pdata[g_array_index(tg_idx, guint, j)];
         if (!shape_layout_geometry_supported(s)) {
           ok = fail(error,
                     "Unsupported shape type '%s' on '%s' in shared header "
@@ -2681,21 +3010,25 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
         if (shape_is_frame(s) || strcmp(s->screen, tpl->screen) != 0 ||
             (s != tpl && s->layout)) {
           ok = fail(error,
-                    "Shared header template group '%s' must stay on one screen with no nested layouts (object '%s')",
+                    "Shared header template group '%s' must stay on one screen "
+                    "with no nested layouts (object '%s')",
                     tpl->parent, s->id);
           break;
         }
         if (s != tpl) {
           if (!*s->role || g_hash_table_contains(tpl_roles, s->role)) {
             ok = fail(error,
-                      "Shared header template '%s' member '%s' requires a unique non-empty role",
+                      "Shared header template '%s' member '%s' requires a "
+                      "unique non-empty role",
                       tpl->id, s->id);
             break;
           }
           g_hash_table_insert(tpl_roles, s->role, s);
         }
       }
-      if (!strcmp(s->parent, inst->parent)) {
+      for (guint j = 0; ok && j < ig_idx->len; j++) {
+        guint cur_idx = g_array_index(ig_idx, guint, j);
+        Shape *s = copy->shapes->pdata[cur_idx];
         if (!shape_layout_geometry_supported(s)) {
           ok = fail(error,
                     "Unsupported shape type '%s' on '%s' in shared header "
@@ -2707,75 +3040,95 @@ static gboolean doc_layout_process(Doc *orig, Doc *copy, JsonArray *cmds,
         if (shape_is_frame(s) || strcmp(s->screen, inst->screen) != 0 ||
             (s != inst && s->layout)) {
           ok = fail(error,
-                    "Shared header instance group '%s' must stay on one screen with no nested layouts (object '%s')",
+                    "Shared header instance group '%s' must stay on one screen "
+                    "with no nested layouts (object '%s')",
                     inst->parent, s->id);
           break;
         }
         if (s != inst) {
           if (!*s->role || g_hash_table_contains(inst_role_idx, s->role)) {
             ok = fail(error,
-                      "Shared header instance '%s' member '%s' requires a unique non-empty role",
+                      "Shared header instance '%s' member '%s' requires a "
+                      "unique non-empty role",
                       inst->id, s->id);
             break;
           }
-          g_hash_table_insert(inst_role_idx, s->role, GUINT_TO_POINTER(j + 1));
+          g_hash_table_insert(inst_role_idx, s->role,
+                              GUINT_TO_POINTER(cur_idx + 1));
         }
       }
-    }
-    if (ok && (g_hash_table_size(tpl_roles) == 0 ||
-               g_hash_table_size(tpl_roles) != g_hash_table_size(inst_role_idx))) {
-      ok = fail(error,
-                "Shared header instance '%s' has incomplete or mismatched role count against template '%s'",
-                inst->id, tpl->id);
-    }
-    if (ok) {
-      gboolean root_changed = fabs(inst->w - tpl->w) > 1e-9 ||
-                              fabs(inst->h - tpl->h) > 1e-9;
-      if (!layout_apply_rect(copy, i, inst->x, inst->y, tpl->w, tpl->h, error)) {
-        ok = FALSE;
-      } else if (root_changed) {
-        cascade_changes++;
+      if (ok &&
+          (g_hash_table_size(tpl_roles) == 0 ||
+           g_hash_table_size(tpl_roles) != g_hash_table_size(inst_role_idx))) {
+        ok = fail(error,
+                  "Shared header instance '%s' has incomplete or mismatched "
+                  "role count against template '%s'",
+                  inst->id, tpl->id);
       }
-      inst = copy->shapes->pdata[i];
-      GHashTableIter rit;
-      gpointer rkey, rval;
-      g_hash_table_iter_init(&rit, tpl_roles);
-      while (ok && g_hash_table_iter_next(&rit, &rkey, &rval)) {
-        gpointer idx_ptr = g_hash_table_lookup(inst_role_idx, rkey);
-        if (!idx_ptr) {
-          ok = fail(error,
-                    "Shared header instance '%s' is missing role '%s' required by template '%s'",
-                    inst->id, (const char *)rkey, tpl->id);
-          break;
-        }
-        guint midx = GPOINTER_TO_UINT(idx_ptr) - 1;
-        Shape *tp = rval;
-        Shape *ip = copy->shapes->pdata[midx];
-        double nx = inst->x + (tp->x - tpl->x);
-        double ny = inst->y + (tp->y - tpl->y);
-        double nw = tp->w;
-        double nh = tp->h;
-        gboolean p_changed = fabs(ip->x - nx) > 1e-9 || fabs(ip->y - ny) > 1e-9 ||
-                             fabs(ip->w - nw) > 1e-9 || fabs(ip->h - nh) > 1e-9;
-        if (!layout_apply_rect(copy, midx, nx, ny, nw, nh, error)) {
+      if (ok) {
+        gboolean root_changed = fabs(inst->w - tpl->w) > 1e-9 ||
+                                fabs(inst->h - tpl->h) > 1e-9;
+        if (!layout_apply_rect(copy, inst_idx, inst->x, inst->y, tpl->w, tpl->h,
+                               error)) {
           ok = FALSE;
-          break;
-        }
-        if (p_changed) {
+        } else if (root_changed) {
           cascade_changes++;
-          if (cascade_changes > 1000) {
+        }
+        inst = copy->shapes->pdata[inst_idx];
+        GHashTableIter rit;
+        gpointer rkey, rval;
+        g_hash_table_iter_init(&rit, tpl_roles);
+        while (ok && g_hash_table_iter_next(&rit, &rkey, &rval)) {
+          gpointer idx_ptr = g_hash_table_lookup(inst_role_idx, rkey);
+          if (!idx_ptr) {
             ok = fail(error,
-                      "Shared header cascade exceeds the 1000 changed-object budget");
+                      "Shared header instance '%s' is missing role '%s' "
+                      "required by template '%s'",
+                      inst->id, (const char *)rkey, tpl->id);
             break;
+          }
+          guint midx = GPOINTER_TO_UINT(idx_ptr) - 1;
+          Shape *tp = rval;
+          Shape *ip = copy->shapes->pdata[midx];
+          double nx = inst->x + (tp->x - tpl->x);
+          double ny = inst->y + (tp->y - tpl->y);
+          double nw = tp->w;
+          double nh = tp->h;
+          gboolean p_changed = fabs(ip->x - nx) > 1e-9 ||
+                               fabs(ip->y - ny) > 1e-9 ||
+                               fabs(ip->w - nw) > 1e-9 ||
+                               fabs(ip->h - nh) > 1e-9;
+          if (!layout_apply_rect(copy, midx, nx, ny, nw, nh, error)) {
+            ok = FALSE;
+            break;
+          }
+          if (p_changed) {
+            cascade_changes++;
+            if (cascade_changes > 1000) {
+              ok = fail(
+                  error,
+                  "Shared header cascade exceeds the 1000 changed-object "
+                  "budget");
+              break;
+            }
           }
         }
       }
+      g_hash_table_unref(tpl_roles);
+      g_hash_table_unref(inst_role_idx);
+      g_array_unref(tg_idx);
+      g_array_unref(ig_idx);
     }
-    g_hash_table_unref(tpl_roles);
-    g_hash_table_unref(inst_role_idx);
+    g_hash_table_unref(inst_parents);
+    g_hash_table_unref(tpl_inst_counts);
   }
-  g_hash_table_unref(inst_parents);
-  g_hash_table_unref(tpl_inst_counts);
+
+  g_clear_pointer(&cl.pos_cache, g_hash_table_unref);
+  g_hash_table_unref(explicit_layout);
+  g_ptr_array_unref(shared_ids);
+  g_hash_table_unref(affected_shared);
+  g_ptr_array_unref(card_ids);
+  g_hash_table_unref(affected_cards);
   return ok;
 }
 static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
@@ -2829,11 +3182,13 @@ static gboolean doc_apply_internal(Doc *d, JsonArray *cmds, const char *actor,
       return FALSE;
     }
   }
-  if (!doc_layout_process(d, copy, cmds, html_id != NULL, error)) {
+  gboolean touched_layouts = FALSE;
+  if (!doc_layout_process(d, copy, cmds, html_id != NULL, &touched_layouts,
+                          error)) {
     doc_free(copy);
     return FALSE;
   }
-  if (!doc_validate_layouts_array(copy->shapes, error)) {
+  if (html_id && !doc_validate_layouts_array(copy->shapes, error)) {
     doc_free(copy);
     return FALSE;
   }

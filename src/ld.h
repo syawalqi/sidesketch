@@ -98,6 +98,9 @@ typedef struct Doc {
   struct Doc *runtime_owner;
   struct Doc *frame_context; /* borrowed clipping context for selection exports */
   GHashTable *by_id, *positions, *groups;
+  gboolean has_layouts;
+  GHashTable *layout_by_member, *layout_by_group;
+  GHashTable *shared_by_template, *shared_by_template_group;
   GPtrArray *indexed_shapes, *frames; /* derived frame IDs/objects, no clones */
   guint indexed_count, frame_count;
   GHashTable *staged, *reordered;
