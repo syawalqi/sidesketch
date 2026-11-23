@@ -7,23 +7,41 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int parse_snapshot_version(const char *data, gsize length) {
+static gboolean parse_snapshot_meta(const char *data, gsize length, int *out_ver,
+                                    guint64 *out_rev) {
+  if (out_ver)
+    *out_ver = 0;
+  if (out_rev)
+    *out_rev = 0;
   if (!data || strlen(data) != length)
-    return 0;
+    return FALSE;
   JsonNode *metadata = json_parse_metadata(data, NULL, NULL);
-  int ver = 0;
+  gboolean valid = FALSE;
   if (metadata && JSON_NODE_HOLDS_OBJECT(metadata)) {
     JsonObject *o = json_node_get_object(metadata);
     double v = jnum(o, "version", 0);
+    double r = jnum(o, "revision", 0);
     JsonNode *objects = json_object_has_member(o, "objects")
                             ? json_object_get_member(o, "objects")
                             : NULL;
     if (isfinite(v) && floor(v) == v && v >= 1 && v <= 1000000 && objects &&
-        JSON_NODE_HOLDS_ARRAY(objects))
-      ver = (int)v;
+        JSON_NODE_HOLDS_ARRAY(objects)) {
+      valid = TRUE;
+      if (out_ver)
+        *out_ver = (int)v;
+      if (out_rev && isfinite(r) && floor(r) == r && r >= 0 &&
+          r <= 9007199254740990.)
+        *out_rev = (guint64)r;
+    }
   }
   if (metadata)
     json_node_free(metadata);
+  return valid;
+}
+
+static int parse_snapshot_version(const char *data, gsize length) {
+  int ver = 0;
+  parse_snapshot_meta(data, length, &ver, NULL);
   return ver;
 }
 
@@ -75,27 +93,35 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
       ok = file_target_read_sibling(target, ".bak", LD_MAX_DOCUMENT, &leg,
                                     &leg_len, error);
       if (ok && leg) {
-        int leg_ver = parse_snapshot_version(leg, leg_len);
-        if (leg_ver >= 1 && leg_ver <= 5 && !wrote_pre) {
+        int leg_ver = 0;
+        guint64 leg_rev = 0;
+        parse_snapshot_meta(leg, leg_len, &leg_ver, &leg_rev);
+        if (leg_ver >= 1 && leg_ver <= 5) {
           char *pre = NULL;
           gsize pre_len = 0;
-          gboolean have_pre =
-              file_target_read_sibling(target, ".pre-v6.bak", LD_MAX_DOCUMENT,
+          int pre_ver = 0;
+          guint64 pre_rev = 0;
+          if (file_target_read_sibling(target, ".pre-v6.bak", LD_MAX_DOCUMENT,
                                        &pre, &pre_len, NULL) &&
-              pre != NULL;
+              pre)
+            parse_snapshot_meta(pre, pre_len, &pre_ver, &pre_rev);
           g_free(pre);
-          if (!have_pre)
+          if (pre_ver < 1 || pre_ver > 6 || leg_rev > pre_rev ||
+              (!wrote_pre && leg_rev == pre_rev))
             ok = write_sibling_bytes(target, ".pre-v6.bak", leg, leg_len,
                                      error);
-        } else if (leg_ver == 6 && !wrote_v6) {
+        } else if (leg_ver == 6) {
           char *v6 = NULL;
           gsize v6_len = 0;
-          gboolean have_v6 =
-              file_target_read_sibling(target, ".v6.bak", LD_MAX_DOCUMENT, &v6,
+          int v6_ver = 0;
+          guint64 v6_rev = 0;
+          if (file_target_read_sibling(target, ".v6.bak", LD_MAX_DOCUMENT, &v6,
                                        &v6_len, NULL) &&
-              v6 != NULL;
+              v6)
+            parse_snapshot_meta(v6, v6_len, &v6_ver, &v6_rev);
           g_free(v6);
-          if (!have_v6)
+          if (v6_ver < 1 || v6_ver > 6 || leg_rev > v6_rev ||
+              (!preserve_backup && !wrote_v6 && leg_rev == v6_rev))
             ok = write_sibling_bytes(target, ".v6.bak", leg, leg_len, error);
         }
         if (ok)
@@ -188,8 +214,13 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
         path, newer);
     return NULL;
   }
+  Doc *guard = doc_new("Recovery guard");
+  if (!doc_lock(guard, path, error)) {
+    doc_free(guard);
+    return NULL;
+  }
   const char *sufs[] = {".v6.bak", ".bak", ".pre-v6.bak"};
-  Doc *d = NULL;
+  Doc *best = NULL;
   GError *last_err = NULL;
   for (guint i = 0; i < G_N_ELEMENTS(sufs); i++) {
     char *backup = g_strconcat(path, sufs[i], NULL);
@@ -198,16 +229,30 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
       continue;
     }
     Doc *cand = doc_new("Recovered drawing");
-    g_clear_error(&last_err);
-    gboolean loaded = doc_load(cand, backup, &last_err);
+    GError *cand_err = NULL;
+    gboolean loaded = doc_load_unlocked(cand, backup, &cand_err);
     g_free(backup);
     if (loaded) {
-      d = cand;
-      break;
+      g_clear_error(&cand_err);
+      if (!best || cand->rev > best->rev ||
+          (cand->rev == best->rev && cand->format > best->format)) {
+        doc_free(best);
+        best = cand;
+      } else {
+        doc_free(cand);
+      }
+    } else {
+      if (!best) {
+        g_clear_error(&last_err);
+        last_err = cand_err;
+      } else {
+        g_clear_error(&cand_err);
+      }
+      doc_free(cand);
     }
-    doc_free(cand);
   }
-  if (!d) {
+  if (!best) {
+    doc_free(guard);
     if (last_err)
       g_propagate_error(error, last_err);
     else
@@ -215,16 +260,17 @@ Doc *doc_recover(const char *path, gboolean *saved, GError **error) {
     return NULL;
   }
   g_clear_error(&last_err);
-  if (!doc_lock(d, path, error)) {
-    doc_free(d);
-    return NULL;
-  }
+  best->lock_fd = guard->lock_fd;
+  guard->lock_fd = -1;
+  g_free(best->path);
+  best->path = g_steal_pointer(&guard->path);
+  doc_free(guard);
   /* A damaged source must never replace the backup we just validated. Keep
    * this policy on failed writes and on snapshots queued for later retries. */
-  d->dirty = TRUE;
-  d->preserve_backup = TRUE;
-  *saved = doc_save(d, error);
-  return d;
+  best->dirty = TRUE;
+  best->preserve_backup = TRUE;
+  *saved = doc_save(best, error);
+  return best;
 }
 
 #define DRAFT_MARKER_VERSION 1

@@ -1410,7 +1410,8 @@ static gboolean shape_in_active_layout(Doc *d, const Shape *s) {
   return FALSE;
 }
 
-gboolean doc_load(Doc *d, const char *path, GError **error) {
+static gboolean doc_load_internal(Doc *d, const char *path, gboolean acquire_lock,
+                                 GError **error) {
   GStatBuf info;
   if (g_stat(path, &info) == 0 && info.st_size > LD_MAX_DOCUMENT)
     return fail(error, "Document exceeds 32 MiB limit");
@@ -1461,16 +1462,11 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
     }
   }
   g_hash_table_unref(context.arrays);
-  if (loaded && loaded->error) {
-    if (error && !*error)
-      *error = g_error_copy(loaded->error);
-    load_array_free(loaded);
-    if (n)
-      json_node_free(n);
+  if (!n) {
+    if (loaded)
+      load_array_free(loaded);
     return FALSE;
   }
-  if (!n)
-    return FALSE;
   if (!JSON_NODE_HOLDS_OBJECT(n)) {
     if (loaded)
       load_array_free(loaded);
@@ -1480,16 +1476,24 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   JsonObject *o = json_node_get_object(n);
   JsonNode *on = member(o, "objects");
   double ver = jnum(o, "version", 0);
-  if (isfinite(ver) && floor(ver) == ver && ver > 6 && on &&
+  if (isfinite(ver) && floor(ver) == ver && ver > 6 && ver <= 1000000 && on &&
       JSON_NODE_HOLDS_ARRAY(on)) {
     if (loaded)
       load_array_free(loaded);
     json_node_free(n);
+    g_clear_error(error);
     g_set_error(
         error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION,
         "UNSUPPORTED_VERSION: Drawing uses newer format version %.0f (this "
         "SideSketch supports formats 1-6); upgrade SideSketch to open it",
         ver);
+    return FALSE;
+  }
+  if (loaded && loaded->error) {
+    if (error && !*error)
+      *error = g_error_copy(loaded->error);
+    load_array_free(loaded);
+    json_node_free(n);
     return FALSE;
   }
   if ((ver != 1 && ver != 2 && ver != 3 && ver != 4 && ver != 5 && ver != 6) ||
@@ -1595,7 +1599,7 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   }
   /* Strict startup acquires the same-path lock before reading, so a writer
    * cannot save between our read and publication of the loaded document. */
-  if (!(d->lock_fd >= 0 && !g_strcmp0(d->path, path)) &&
+  if (acquire_lock && !(d->lock_fd >= 0 && !g_strcmp0(d->path, path)) &&
       !doc_lock(d, path, error)) {
     g_clear_pointer(&pages, g_hash_table_unref);
     g_ptr_array_unref(a);
@@ -1625,6 +1629,12 @@ gboolean doc_load(Doc *d, const char *path, GError **error) {
   doc_reindex(d);
   json_node_free(n);
   return TRUE;
+}
+gboolean doc_load(Doc *d, const char *path, GError **error) {
+  return doc_load_internal(d, path, TRUE, error);
+}
+gboolean doc_load_unlocked(Doc *d, const char *path, GError **error) {
+  return doc_load_internal(d, path, FALSE, error);
 }
 JsonArray *commands_new(void) { return json_array_new(); }
 void commands_add(JsonArray *a, JsonNode *n) { json_array_add_element(a, n); }

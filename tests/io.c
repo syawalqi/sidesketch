@@ -1248,6 +1248,148 @@ static void format6_upgrade_backup_and_future_version_guard(void) {
   g_free(dir);
 }
 
+static void recovery_prefers_newest_revision_and_preserves_bytes(void) {
+  char *dir = g_dir_make_tmp("ss-r2-rev3-io-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "downgrade-recover.ldv.json", NULL);
+  char *bak = g_strconcat(path, ".bak", NULL);
+  char *v6bak = g_strconcat(path, ".v6.bak", NULL);
+  char *prev6 = g_strconcat(path, ".pre-v6.bak", NULL);
+
+  /* Save format 6 at rev 2, clear the last role, then save format 5 at rev 3
+   * and rev 4 -> .v6.bak has rev 2 (f6), .bak has rev 3 (f5), primary has
+   * rev 4 (f5). */
+  Doc *d = doc_new("Role Clear Recovery");
+  g_assert_true(doc_lock(d, path, NULL));
+  JsonNode *c1 = json_parse(
+      "[{\"op\":\"create\",\"shape\":{\"id\":\"f1\",\"type\":\"frame\","
+      "\"label\":\"S1\",\"x\":0,\"y\":0,\"w\":390,\"h\":600}},"
+      "{\"op\":\"create\",\"shape\":{\"id\":\"r1\",\"type\":\"rectangle\","
+      "\"screen\":\"f1\",\"x\":20,\"y\":20,\"w\":120,\"h\":40,\"role\":\"hero\"}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c1), "test", NULL));
+  json_node_free(c1);
+  JsonNode *c2 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r1\",\"changes\":{\"label\":\"Rev2\"}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c2), "test", NULL));
+  json_node_free(c2);
+  g_assert_cmpuint(d->rev, ==, 2);
+  g_assert_cmpint(d->format, ==, 6);
+  g_assert_true(doc_save(d, NULL));
+
+  /* Rev 3: clear last role -> saves as format 5, writing rev 2 to .v6.bak. */
+  JsonNode *c3 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r1\",\"changes\":{\"role\":\"\"}}]", NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c3), "test", NULL));
+  json_node_free(c3);
+  g_assert_cmpuint(d->rev, ==, 3);
+  g_assert_cmpint(d->format, ==, 5);
+  g_assert_true(doc_save(d, NULL));
+
+  /* Rev 4: edit in format 5 -> writes rev 3 to .bak. */
+  JsonNode *c4 = json_parse(
+      "[{\"op\":\"update\",\"id\":\"r1\",\"changes\":{\"label\":\"Rev4\"}}]",
+      NULL);
+  g_assert_true(doc_apply(d, json_node_get_array(c4), "test", NULL));
+  json_node_free(c4);
+  g_assert_cmpuint(d->rev, ==, 4);
+  g_assert_cmpint(d->format, ==, 5);
+  g_assert_true(doc_save(d, NULL));
+  doc_free(d);
+
+  expect_exists(v6bak, TRUE);
+  expect_exists(bak, TRUE);
+  expect_exists(prev6, FALSE);
+
+  gchar *v6_bytes = NULL, *bak_bytes = NULL;
+  gsize v6_len = 0, bak_len = 0;
+  g_assert_true(g_file_get_contents(v6bak, &v6_bytes, &v6_len, NULL));
+  g_assert_true(g_file_get_contents(bak, &bak_bytes, &bak_len, NULL));
+
+  /* Corrupt primary file; fail recovery write first (IO_WRITE). */
+  g_assert_true(g_file_set_contents(path, "{corrupt rev4", -1, NULL));
+  file_io_test_fail(IO_WRITE, 0);
+  GError *err = NULL;
+  gboolean saved = TRUE;
+  Doc *rec = doc_recover(path, &saved, &err);
+  file_io_test_reset();
+  g_assert_nonnull(rec);
+  g_assert_false(saved);
+  g_assert_nonnull(err);
+  g_clear_error(&err);
+  g_assert_cmpuint(rec->rev, ==, 3);
+  g_assert_cmpint(rec->format, ==, 5);
+  g_assert_true(rec->dirty);
+  g_assert_true(rec->preserve_backup);
+  g_assert_cmpstr(doc_find(rec, "r1")->label, ==, "Rev2");
+
+  /* Verify failed recovery write preserved primary & both backup files. */
+  gchar *cur_bak = NULL, *cur_v6 = NULL;
+  gsize cur_bak_len = 0, cur_v6_len = 0;
+  g_assert_true(g_file_get_contents(bak, &cur_bak, &cur_bak_len, NULL));
+  g_assert_cmpuint(cur_bak_len, ==, bak_len);
+  g_assert_cmpmem(cur_bak, cur_bak_len, bak_bytes, bak_len);
+  g_free(cur_bak);
+  g_assert_true(g_file_get_contents(v6bak, &cur_v6, &cur_v6_len, NULL));
+  g_assert_cmpuint(cur_v6_len, ==, v6_len);
+  g_assert_cmpmem(cur_v6, cur_v6_len, v6_bytes, v6_len);
+  g_free(cur_v6);
+
+  /* Retry save succeeds cleanly and still preserves rev 3 .bak & rev 2 .v6.bak. */
+  g_assert_true(doc_save(rec, &err));
+  g_assert_no_error(err);
+  g_assert_false(rec->dirty);
+  g_assert_false(rec->preserve_backup);
+  doc_free(rec);
+
+  expect_exists(bak, TRUE);
+  expect_exists(v6bak, TRUE);
+  g_assert_true(g_file_get_contents(bak, &cur_bak, &cur_bak_len, NULL));
+  g_assert_cmpuint(cur_bak_len, ==, bak_len);
+  g_assert_cmpmem(cur_bak, cur_bak_len, bak_bytes, bak_len);
+  g_free(cur_bak);
+  g_assert_true(g_file_get_contents(v6bak, &cur_v6, &cur_v6_len, NULL));
+  g_assert_cmpuint(cur_v6_len, ==, v6_len);
+  g_assert_cmpmem(cur_v6, cur_v6_len, v6_bytes, v6_len);
+  g_free(cur_v6);
+
+  /* Format-7 drawing with unfamiliar shape reports UNSUPPORTED_VERSION with
+   * upgrade guidance before shape validation and preserves backups. */
+  const char *v7_unknown =
+      "{\"objects\":[{\"id\":\"u1\",\"type\":\"future_table\",\"rows\":4}],"
+      "\"version\":7,\"id\":\"fut-7\",\"name\":\"Future Shape\",\"revision\":9}";
+  g_assert_true(g_file_set_contents(path, v7_unknown, -1, NULL));
+  Doc *fut = doc_new("Future");
+  g_assert_false(doc_load(fut, path, &err));
+  g_assert_true(
+      g_error_matches(err, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+  g_assert_nonnull(strstr(err->message, "UNSUPPORTED_VERSION"));
+  g_assert_nonnull(strstr(err->message, "upgrade"));
+  g_clear_error(&err);
+  doc_free(fut);
+
+  saved = FALSE;
+  g_assert_null(doc_recover(path, &saved, &err));
+  g_assert_false(saved);
+  g_assert_true(
+      g_error_matches(err, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+  g_clear_error(&err);
+
+  g_assert_true(g_file_get_contents(bak, &cur_bak, &cur_bak_len, NULL));
+  g_assert_cmpuint(cur_bak_len, ==, bak_len);
+  g_assert_cmpmem(cur_bak, cur_bak_len, bak_bytes, bak_len);
+  g_free(cur_bak);
+  g_free(v6_bytes);
+  g_free(bak_bytes);
+
+  g_free(path);
+  g_free(bak);
+  g_free(v6bak);
+  g_free(prev6);
+  remove_tree(dir);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -1266,5 +1408,7 @@ int main(int argc, char **argv) {
   g_test_add_func("/io/draft-rollback-recovery", draft_rollback_recovery);
   g_test_add_func("/io/format6-upgrade-backup-and-future-version-guard",
                   format6_upgrade_backup_and_future_version_guard);
+  g_test_add_func("/io/recovery-prefers-newest-revision-and-preserves-bytes",
+                  recovery_prefers_newest_revision_and_preserves_bytes);
   return g_test_run();
 }

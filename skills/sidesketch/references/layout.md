@@ -156,10 +156,17 @@ with a `rectangle` or `rounded` root, 4 ordered parts (`photo`, wrapping `text`
 - Saving a drawing in **format 6** (with roles or layouts) isolates its backups
   from `.bak` so an older `1.0.x` reader cannot auto-recover a legacy `.bak`
   over a format-6 file: the first upgrade writes the previous format 1–5 copy
-  durably to `<path>.pre-v6.bak` and removes `<path>.bak` before committing the
-  format-6 file, and repeated format-6 saves rotate into `<path>.v6.bak`.
+  durably to `<path>.pre-v6.bak` (preserving any newer `.bak` revision) and
+  removes `<path>.bak` before committing the format-6 file, and repeated format-6
+  saves rotate into `<path>.v6.bak`.
+- If a primary file is corrupt, startup recovery selects the highest-revision
+  valid backup across `.v6.bak`, `.bak`, and `.pre-v6.bak` (preserving existing
+  recovery bytes, including across failed recovery writes or after clearing
+  roles and saving back in format 5).
 - To roll back explicitly for SideSketch `1.0.x`, copy `<path>.pre-v6.bak` to a
   `.ldv.json` path and open that copy in the older binary.
 - `open_canvas` strictly loads the target file without silently restoring any
-  backup or substituting a blank canvas; valid drawings with format `> 6` return
-  `UNSUPPORTED_VERSION` and never trigger backup recovery.
+  backup or substituting a blank canvas; valid drawings with format `> 6` check
+  the document version before shape validation, return `UNSUPPORTED_VERSION`
+  with upgrade guidance even when unfamiliar shapes appear, and never trigger
+  backup recovery or modify the drawing or its backups.

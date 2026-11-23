@@ -5085,11 +5085,17 @@ static int app_run_full(int argc, char **argv, const char *path,
     opened = doc_new("Untitled");
     gboolean locked = doc_lock(opened, path, &error);
     if (!locked || !doc_load(opened, path, &error)) {
-      const char *code = locked ? "LOAD_FAILED"
-                         : strstr(error->message, "already open")
-                             ? "LOCKED"
-                             : "FILE_ACCESS";
-      char *message = g_strdup_printf("%s: %s", code, error->message);
+      const char *code =
+          !locked ? (strstr(error->message, "already open") ? "LOCKED"
+                                                            : "FILE_ACCESS")
+                  : g_error_matches(error, LD_DOC_ERROR,
+                                    LD_DOC_ERROR_UNSUPPORTED_VERSION)
+                        ? "UNSUPPORTED_VERSION"
+                        : "LOAD_FAILED";
+      char *message =
+          g_str_has_prefix(error->message, "UNSUPPORTED_VERSION:")
+              ? g_strdup(error->message)
+              : g_strdup_printf("%s: %s", code, error->message);
       open_startup_report(message);
       g_free(message);
       g_clear_error(&error);

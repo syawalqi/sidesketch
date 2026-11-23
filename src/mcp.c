@@ -179,6 +179,7 @@ static const char *execution_code(const char *message) {
                          "DRAWING_CHANGED",
                          "EXPANDED_SIZE_LIMIT",
                          "UPGRADE_REQUIRED",
+                         "UNSUPPORTED_VERSION",
                          "DISCONNECTED",
                          "FILE_NOT_FOUND",
                          "FILE_ACCESS",
@@ -211,7 +212,7 @@ static JsonNode *tool_result(JsonNode *data, GError *error, gboolean modern) {
         !strcmp(code, "LOAD_FAILED") || !strcmp(code, "LOCKED") ||
         !strcmp(code, "DISPLAY_UNAVAILABLE") ||
         !strcmp(code, "STARTUP_FAILED") || !strcmp(code, "TIMEOUT") ||
-        !strcmp(code, "CANCELLED");
+        !strcmp(code, "CANCELLED") || !strcmp(code, "UNSUPPORTED_VERSION");
     json_object_set_string_member(so, "code", code);
     json_object_set_string_member(so, "message", error->message);
     json_object_set_string_member(

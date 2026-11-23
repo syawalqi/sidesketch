@@ -1,6 +1,7 @@
 """Saved-file opening against temporary drawings; never edits a user's canvas."""
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -249,6 +250,58 @@ class SavedOpenTests(unittest.TestCase):
         self.assertFalse(Path(str(named) + ".draft").exists())
         self.client.data("save_canvas", canvas=opened["canvas"])
         self.assertFalse(Path(str(named) + ".draft").exists())
+
+    def test_07_future_version_unfamiliar_shape_cli_and_both_mcp_versions(self):
+        payload = json.dumps({
+            "objects": [{"id": "u1", "type": "future_table", "columns": 4, "custom": {"nested": True}}],
+            "version": 7,
+            "id": "future-v7-doc",
+            "name": "Future Schema v7",
+            "revision": 9,
+        })
+        fut_path = self.app.root / "future-unfamiliar.ldv.json"
+        fut_bak = Path(str(fut_path) + ".bak")
+        fut_v6bak = Path(str(fut_path) + ".v6.bak")
+        fut_path.write_text(payload)
+        fut_bak.write_bytes(self.fixture)
+        fut_v6bak.write_bytes(self.fixture)
+
+        h_doc = hashlib.sha256(fut_path.read_bytes()).hexdigest()
+        h_bak = hashlib.sha256(fut_bak.read_bytes()).hexdigest()
+        h_v6 = hashlib.sha256(fut_v6bak.read_bytes()).hexdigest()
+
+        # 1. CLI export & CLI open_canvas both return UNSUPPORTED_VERSION with upgrade guidance
+        ex = subprocess.run([BIN, "export", str(fut_path), "--output", str(self.app.root / "fut.svg")],
+                            text=True, capture_output=True, env=self.app.env, timeout=15)
+        self.assertNotEqual(ex.returncode, 0)
+        self.assertIn("UNSUPPORTED_VERSION", ex.stderr + ex.stdout)
+        self.assertIn("upgrade", (ex.stderr + ex.stdout).lower())
+
+        cli_open = subprocess.run([BIN, "bridge", "agent", "open_canvas"],
+                                  input=json.dumps({"path": str(fut_path)}), text=True,
+                                  capture_output=True, env=self.app.env, timeout=15)
+        self.assertNotEqual(cli_open.returncode, 0)
+        self.assertIn("UNSUPPORTED_VERSION", cli_open.stderr + cli_open.stdout)
+        self.assertIn("upgrade", (cli_open.stderr + cli_open.stdout).lower())
+
+        # 2. Both MCP protocol versions (2025-11-25 and 2026-07-28) return UNSUPPORTED_VERSION
+        for proto in ("2025-11-25", "2026-07-28"):
+            client = MCP(self.app.env, version=proto)
+            try:
+                reply = client.call("open_canvas", path=str(fut_path))
+                self.assertNotIn("error", reply, reply)
+                res = reply["result"]
+                self.assertTrue(res["isError"], reply)
+                sc = res["structuredContent"]
+                self.assertEqual(sc["code"], "UNSUPPORTED_VERSION", reply)
+                self.assertIn("upgrade", sc["message"].lower(), reply)
+            finally:
+                client.close()
+
+        # 3. Primary drawing and backup bytes survive all attempted opens
+        self.assertEqual(hashlib.sha256(fut_path.read_bytes()).hexdigest(), h_doc)
+        self.assertEqual(hashlib.sha256(fut_bak.read_bytes()).hexdigest(), h_bak)
+        self.assertEqual(hashlib.sha256(fut_v6bak.read_bytes()).hexdigest(), h_v6)
 
 
 if __name__ == "__main__":

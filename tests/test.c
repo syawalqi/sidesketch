@@ -1957,6 +1957,26 @@ static void incremental_load_atomic(void) {
     g_assert_cmpstr(after, ==, before);
     g_free(after);
   }
+  /* Check document version before shape validation so format-7 drawings with
+   * unfamiliar shapes report UNSUPPORTED_VERSION rather than shape errors. */
+  const char *future_shapes[] = {
+      "{\"version\":7,\"id\":\"f7\",\"objects\":[{\"id\":\"u1\",\"type\":"
+      "\"future_chart\",\"rows\":3}]}",
+      "{\"objects\":[{\"id\":\"u2\",\"type\":\"quantum_table\",\"bad\":true}],"
+      "\"version\":8,\"id\":\"f8\"}",
+  };
+  for (guint i = 0; i < G_N_ELEMENTS(future_shapes); i++) {
+    g_file_set_contents(path, future_shapes[i], -1, NULL);
+    GError *error = NULL;
+    g_assert_false(doc_load(d, path, &error));
+    g_assert_true(
+        g_error_matches(error, LD_DOC_ERROR, LD_DOC_ERROR_UNSUPPORTED_VERSION));
+    g_assert_nonnull(strstr(error->message, "upgrade"));
+    g_clear_error(&error);
+    char *after = doc_serialize(d, NULL);
+    g_assert_cmpstr(after, ==, before);
+    g_free(after);
+  }
   g_free(before);
   doc_free(d);
   g_unlink(path);
