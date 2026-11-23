@@ -513,5 +513,84 @@ class CanvasTests(unittest.TestCase):
         self.assertNotEqual(cli_over.returncode,0)
         self.assertIn('EXPANDED_SIZE_LIMIT',cli_over.stderr)
         self.assertIn('262144',cli_over.stderr)
+    def test_13_frame_scope_crop_and_membership(self):
+        import zlib
+        def decode_png_rgba(png_bytes):
+            assert png_bytes[:8]==b'\x89PNG\r\n\x1a\n'
+            pos=8;idat=bytearray();w=h=0
+            while pos<len(png_bytes):
+                length=struct.unpack('>I',png_bytes[pos:pos+4])[0]
+                ctype=png_bytes[pos+4:pos+8]
+                data=png_bytes[pos+8:pos+8+length]
+                pos+=12+length
+                if ctype==b'IHDR': w,h=struct.unpack('>II',data[:8])
+                elif ctype==b'IDAT': idat.extend(data)
+            raw=zlib.decompress(bytes(idat))
+            stride=w*4;prev=bytearray(stride);rows=[]
+            for y in range(h):
+                ft=raw[y*(stride+1)]
+                row=bytearray(raw[y*(stride+1)+1:(y+1)*(stride+1)])
+                if ft==1:
+                    for i in range(4,stride): row[i]=(row[i]+row[i-4])&255
+                elif ft==2:
+                    for i in range(stride): row[i]=(row[i]+prev[i])&255
+                elif ft==3:
+                    for i in range(stride):
+                        left=row[i-4] if i>=4 else 0
+                        row[i]=(row[i]+((left+prev[i])>>1))&255
+                elif ft==4:
+                    for i in range(stride):
+                        a=row[i-4] if i>=4 else 0;b=prev[i];c=prev[i-4] if i>=4 else 0
+                        p=a+b-c;pa,pb,pc=abs(p-a),abs(p-b),abs(p-c)
+                        pr=a if pa<=pb and pa<=pc else (b if pb<=pc else c)
+                        row[i]=(row[i]+pr)&255
+                rows.append(bytes(row));prev=row
+            return w,h,rows
+        def px(rows,x,y):
+            row=rows[y];return (row[x*4],row[x*4+1],row[x*4+2])
+        # Build target frame (#102030), nearby outside rect (#ff0000), overlapping second frame (#00ff00),
+        # and a target-frame child (#0000ff) extending past the target right edge.
+        self.client.data('apply_edits',canvas=self.ref(),commands=[
+            {'op':'create','shape':{'id':'crop-target','type':'frame','label':'Target','x':9000,'y':100,'w':200,'h':160,'fill':'#102030','fill_opacity':1,'stroke':'#102030','width':1}},
+            {'op':'create','shape':{'id':'crop-child','type':'rectangle','screen':'crop-target','x':9150,'y':140,'w':100,'h':60,'fill':'#0000ff','fill_opacity':1,'stroke':'#0000ff','width':1}},
+            {'op':'create','shape':{'id':'crop-outside','type':'rectangle','x':9204,'y':110,'w':16,'h':16,'fill':'#ff0000','fill_opacity':1,'stroke':'#ff0000','width':1}},
+            {'op':'create','shape':{'id':'crop-overlap','type':'frame','label':'Overlap','x':9020,'y':120,'w':80,'h':80,'fill':'#00ff00','fill_opacity':1,'stroke':'#00ff00','width':1}},
+        ],include_image=False)
+        vp_before=self.app.state()['viewport']
+        rev_before=self.app.state()['revision']
+        rep_frame=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'frame','id':'crop-target'},include_image=True)
+        self.assertFalse(rep_frame['result']['isError'],rep_frame)
+        sc_frame=rep_frame['result']['structuredContent']
+        self.assertEqual({o['id'] for o in sc_frame['objects']},{'crop-target','crop-child'})
+        self.assertEqual(sc_frame['image_revision'],rev_before)
+        img_frame=next(c for c in rep_frame['result']['content'] if c['type']=='image')
+        fw,fh,frows=decode_png_rgba(base64.b64decode(img_frame['data']))
+        self.assertEqual((fw,fh),(248,208)) # 200+48, 160+48
+        # Inside target frame where overlap frame sits (world 9040,140 -> image 24+40,24+40 = 64,64): must be target #102030, NOT overlap #00ff00
+        self.assertEqual(px(frows,64,64),(0x10,0x20,0x30))
+        # Inside target frame on child (world 9175,170 -> image 24+175,24+70 = 199,94): must be child #0000ff
+        self.assertEqual(px(frows,199,94),(0x00,0x00,0xff))
+        # Past target right edge where child extends (world 9212,170 -> image 24+212,24+70 = 236,94): clipped to canvas bg #191e26
+        self.assertEqual(px(frows,236,94),(0x19,0x1e,0x26))
+        # Outside red object (world 9210,118 -> image 24+210,24+18 = 234,42): excluded -> canvas bg #191e26
+        self.assertEqual(px(frows,234,42),(0x19,0x1e,0x26))
+        # CLI inspect matches MCP frame crop
+        cli_fr=subprocess.run([BIN,'bridge','inspect'],
+                              input=json.dumps({'canvas':self.ref(),'scope':{'kind':'frame','id':'crop-target'},'include_image':True}),
+                              text=True,capture_output=True,env=self.app.env,timeout=15)
+        self.assertEqual(cli_fr.returncode,0,cli_fr.stderr)
+        cli_json=json.loads(cli_fr.stdout)
+        cw,ch,crows=decode_png_rgba(base64.b64decode(cli_json['image']['data']))
+        self.assertEqual((cw,ch),(fw,fh))
+        self.assertEqual(px(crows,64,64),(0x10,0x20,0x30))
+        # Matching region scope shows overlapping second frame (#00ff00) at (64,64) and outside red (#ff0000) at (234,42)
+        rep_reg=self.client.call('inspect_canvas',canvas=self.ref(),scope={'kind':'region','x':9000,'y':100,'w':200,'h':160},include_image=True)
+        img_reg=next(c for c in rep_reg['result']['content'] if c['type']=='image')
+        rw,rh,rrows=decode_png_rgba(base64.b64decode(img_reg['data']))
+        self.assertEqual((rw,rh),(248,208))
+        self.assertEqual(px(rrows,64,64),(0x00,0xff,0x00))
+        self.assertEqual(px(rrows,234,42),(0xff,0x00,0x00))
+        # Camera preserved
+        self.assertEqual(self.app.state()['viewport'],vp_before)
 
 if __name__=='__main__':unittest.main(verbosity=2)

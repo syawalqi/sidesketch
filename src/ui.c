@@ -3767,6 +3767,8 @@ static const char *renderer_source_desc(int src) {
 static void menu_renderer_sync(App *a, GtkWidget *popover) {
   if (!a || !popover)
     return;
+  if (a->window)
+    capture_actual_renderer(a, a->window);
   GtkWidget *dd = g_object_get_data(G_OBJECT(popover), "renderer-dropdown");
   GtkWidget *info = g_object_get_data(G_OBJECT(popover), "renderer-info");
   GtkWidget *restart = g_object_get_data(G_OBJECT(popover), "renderer-restart");
@@ -3782,18 +3784,22 @@ static void menu_renderer_sync(App *a, GtkWidget *popover) {
     const char *actual =
         (a->actual_renderer && *a->actual_renderer) ? a->actual_renderer
                                                     : "pending";
-    const char *req_key = ui_renderer_key(a->renderer_pref);
+    const char *saved_key = ui_renderer_key(a->renderer_pref);
+    const char *override_val =
+        a->renderer_source == UI_RENDERER_SRC_CLI
+            ? (g_cli_renderer[0] ? g_cli_renderer : "auto")
+        : a->renderer_source == UI_RENDERER_SRC_ENV
+            ? (g_getenv("GSK_RENDERER") ? g_getenv("GSK_RENDERER") : "")
+            : NULL;
     char *msg = NULL;
-    if (a->renderer_source == UI_RENDERER_SRC_CLI ||
-        a->renderer_source == UI_RENDERER_SRC_ENV)
-      msg = g_strdup_printf("Active: %s (%s; saved: %s)", actual,
-                            renderer_source_desc(a->renderer_source), req_key);
-    else if (a->renderer_pref != UI_RENDERER_AUTO &&
-             g_ascii_strcasecmp(actual, req_key) != 0)
-      msg = g_strdup_printf("Active: %s (requested: %s)", actual, req_key);
+    if (override_val)
+      msg = g_strdup_printf("Active: %s\nOverride: %s (%s)\nSaved preference: %s",
+                            actual, renderer_source_desc(a->renderer_source),
+                            override_val, saved_key);
     else
-      msg = g_strdup_printf("Active: %s (%s)", actual,
-                            renderer_source_desc(a->renderer_source));
+      msg = g_strdup_printf("Active: %s (%s)\nSaved preference: %s", actual,
+                            renderer_source_desc(a->renderer_source),
+                            saved_key);
     gtk_label_set_text(GTK_LABEL(info), msg);
     g_free(msg);
   }
@@ -4854,6 +4860,9 @@ static void on_window_size_notify(GObject *obj, GParamSpec *pspec,
 
 static void on_window_realize(GtkWidget *w, gpointer data) {
   App *a = data;
+  capture_actual_renderer(a, w);
+  if (a->popover)
+    menu_renderer_sync(a, a->popover);
   GtkNative *native = GTK_NATIVE(w);
   GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
   if (surface) {
@@ -4862,6 +4871,13 @@ static void on_window_realize(GtkWidget *w, gpointer data) {
     g_signal_connect_object(surface, "notify::height",
                             G_CALLBACK(on_surface_size_changed), a->window, 0);
   }
+}
+
+static void on_window_map(GtkWidget *w, gpointer data) {
+  App *a = data;
+  capture_actual_renderer(a, w);
+  if (a->popover)
+    menu_renderer_sync(a, a->popover);
 }
 
 static void open_startup_report(const char *message) {
@@ -5204,7 +5220,8 @@ static int app_run_full(int argc, char **argv, const char *path,
   if (gtk_settings)
     g_signal_connect_object(gtk_settings, "notify::gtk-xft-dpi",
                             G_CALLBACK(on_settings_dpi_notify), a.window, 0);
-  g_signal_connect(a.window, "realize", G_CALLBACK(on_window_realize), &a);
+  g_signal_connect_after(a.window, "realize", G_CALLBACK(on_window_realize), &a);
+  g_signal_connect_after(a.window, "map", G_CALLBACK(on_window_map), &a);
   g_signal_connect(a.window, "notify::default-width",
                    G_CALLBACK(on_window_size_notify), &a);
   g_signal_connect(a.window, "notify::default-height",

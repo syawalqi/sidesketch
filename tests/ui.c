@@ -2547,6 +2547,7 @@ typedef struct {
   gboolean *wait_for;
   gboolean done;
   int attempts;
+  int settle;
 } DialogAuto;
 static gboolean label_matches_text(const char *lbl, const char *text) {
   if (!lbl || !text)
@@ -2583,7 +2584,7 @@ static gboolean auto_respond_dialog(gpointer data) {
     G_GNUC_END_IGNORE_DEPRECATIONS
     if (d->is_chooser != has_chooser)
       continue;
-    if (d->is_chooser && !gtk_widget_get_mapped(w))
+    if (d->is_chooser && (!gtk_widget_get_mapped(w) || d->settle++ < 6))
       continue;
     GtkWidget *btn =
         d->button_label ? find_button_by_label(w, d->button_label) : NULL;
@@ -3482,6 +3483,54 @@ static gboolean run_scenario(gpointer unused) {
     if (!gtk_widget_get_mapped(a->window))
       return G_SOURCE_CONTINUE;
     if (ui_start_is_visible(a)) {
+      /* CP3 S1111: realized window renderer must be captured on Home before
+       * entering the editor, and preference changes show restart semantics
+       * without changing the active backend. */
+      g_assert_nonnull(a->actual_renderer);
+      g_assert_true(g_str_has_prefix(a->actual_renderer, "Gsk"));
+      char *initial_actual = g_strdup(a->actual_renderer);
+      GtkWidget *home_menu_btn = ui_shell_app_menu_button(a);
+      g_assert_nonnull(home_menu_btn);
+      menu_set_open(home_menu_btn, TRUE);
+      pump_gtk();
+      GtkPopover *hpop =
+          gtk_menu_button_get_popover(GTK_MENU_BUTTON(home_menu_btn));
+      g_assert_nonnull(hpop);
+      GtkWidget *rexp =
+          find_named_widget(GTK_WIDGET(hpop), "advanced-rendering-expander");
+      if (rexp) {
+        gtk_expander_set_expanded(GTK_EXPANDER(rexp), TRUE);
+        pump_gtk();
+      }
+      GtkWidget *rinfo = g_object_get_data(G_OBJECT(hpop), "renderer-info");
+      GtkWidget *rdd = g_object_get_data(G_OBJECT(hpop), "renderer-dropdown");
+      GtkWidget *rbanner = g_object_get_data(G_OBJECT(hpop), "renderer-restart");
+      g_assert_nonnull(rinfo);
+      g_assert_nonnull(rdd);
+      g_assert_nonnull(rbanner);
+      const char *info_txt = gtk_label_get_text(GTK_LABEL(rinfo));
+      g_assert_nonnull(strstr(info_txt, initial_actual));
+      g_assert_null(strstr(info_txt, "pending"));
+      g_assert_nonnull(strstr(info_txt, "Saved preference:"));
+      g_assert_false(gtk_widget_get_visible(rbanner));
+      /* Switch saved preference -> restart banner shows, active backend unchanged. */
+      gtk_drop_down_set_selected(GTK_DROP_DOWN(rdd), UI_RENDERER_CAIRO);
+      pump_gtk();
+      g_assert_true(gtk_widget_get_visible(rbanner));
+      g_assert_cmpstr(a->actual_renderer, ==, initial_actual);
+      g_assert_nonnull(strstr(gtk_label_get_text(GTK_LABEL(rinfo)),
+                              "Saved preference: cairo"));
+      /* Switch back to launch preference -> restart banner hides when not overridden. */
+      gtk_drop_down_set_selected(GTK_DROP_DOWN(rdd),
+                                 (guint)a->launch_renderer_pref);
+      pump_gtk();
+      if (a->renderer_source != UI_RENDERER_SRC_CLI &&
+          a->renderer_source != UI_RENDERER_SRC_ENV)
+        g_assert_false(gtk_widget_get_visible(rbanner));
+      menu_set_open(home_menu_btn, FALSE);
+      pump_gtk();
+      g_free(initial_actual);
+
       GtkWidget *ret = ui_shell_return_button(a);
       g_assert_nonnull(ret);
       g_assert_true(gtk_widget_get_visible(ret));
@@ -3490,6 +3539,8 @@ static gboolean run_scenario(gpointer unused) {
       click_button(ret);
       pump_gtk();
       g_assert_false(ui_start_is_visible(a));
+      g_print("CP3 Home realized renderer (%s) and restart semantics passed.\n",
+              a->actual_renderer ? a->actual_renderer : "null");
     }
     verified_initial_home = TRUE;
     return G_SOURCE_CONTINUE;
