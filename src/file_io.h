@@ -21,6 +21,8 @@ gboolean file_target_write(FileTarget *target, const void *data, gsize length,
 gboolean file_target_read(FileTarget *target, gsize maximum, char **data,
                           gsize *length, GError **error);
 gboolean file_target_commit(FileTarget *target, GError **error);
+/* Publish under the target name or a numbered variant without replacement. */
+gboolean file_target_commit_unique(FileTarget *target, GError **error);
 void file_target_free(FileTarget *target);
 gboolean file_write_contents(const char *path, const char *protected_path,
                              const char *data, gsize length, GError **error);

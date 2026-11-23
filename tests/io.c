@@ -1660,6 +1660,117 @@ static void recovery_validates_and_preserves_distinct_bak(void) {
   g_free(dir);
 }
 
+static void recovery_archive_never_replaces(void) {
+  g_autofree char *dir = root();
+  g_autofree char *path = g_build_filename(dir, "drawing.ldv.json", NULL);
+  g_autofree char *bak = g_strconcat(path, ".bak", NULL);
+  g_autofree char *prev6 = g_strconcat(path, ".pre-v6.bak", NULL);
+  g_autofree char *v6bak = g_strconcat(path, ".v6.bak", NULL);
+  g_autofree char *archive = g_strconcat(path, ".bak.preserved", NULL);
+  g_autofree char *extra = g_strconcat(archive, "-extra", NULL);
+  const char *current = "{\"version\":6,\"id\":\"current\",\"objects\":[]}";
+  const char *rollback = "{\"version\":5,\"id\":\"current\",\"objects\":[]}";
+  g_assert_true(g_file_set_contents(extra, rollback, -1, NULL));
+  g_assert_true(g_file_set_contents(prev6, rollback, -1, NULL));
+  for (int i = 1; i <= 16; i++) {
+    g_autofree char *slot = i == 1 ? g_strdup(archive)
+                                  : g_strdup_printf("%s-%d", archive, i);
+    g_autofree char *snapshot = g_strdup_printf(
+        "{\"version\":5,\"id\":\"archived-%d\",\"objects\":[]}", i);
+    g_assert_true(g_file_set_contents(slot, snapshot, -1, NULL));
+  }
+
+  for (int i = 17; i <= 18; i++) {
+    g_autofree char *snapshot = g_strdup_printf(
+        "{\"version\":5,\"id\":\"archived-%d\",\"objects\":[]}", i);
+    g_assert_true(g_file_set_contents(path, "{corrupt", -1, NULL));
+    g_assert_true(g_file_set_contents(bak, snapshot, -1, NULL));
+    g_assert_true(g_file_set_contents(v6bak, current, -1, NULL));
+    struct stat st;
+    g_assert_cmpint(stat(bak, &st), ==, 0);
+    struct timespec times[2] = {st.st_atim, st.st_mtim};
+    times[1].tv_sec++;
+    g_assert_cmpint(utimensat(AT_FDCWD, v6bak, times, 0), ==, 0);
+
+    gboolean saved = FALSE;
+    g_autoptr(GError) error = NULL;
+    if (i == 17) {
+      file_io_test_fail(IO_RENAME, 0);
+      Doc *recovered = doc_recover(path, &saved, &error);
+      file_io_test_reset();
+      g_assert_nonnull(recovered);
+      g_assert_false(saved);
+      g_assert_nonnull(error);
+      g_clear_error(&error);
+      expect_contents(path, "{corrupt");
+      expect_contents(bak, snapshot);
+      doc_free(recovered);
+    }
+    Doc *recovered = doc_recover(path, &saved, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(recovered);
+    g_assert_true(saved);
+    g_assert_cmpstr(recovered->id, ==, "current");
+    expect_exists(bak, FALSE);
+    doc_free(recovered);
+  }
+  for (int i = 1; i <= 18; i++) {
+    g_autofree char *slot = i == 1 ? g_strdup(archive)
+                                  : g_strdup_printf("%s-%d", archive, i);
+    g_autofree char *snapshot = g_strdup_printf(
+        "{\"version\":5,\"id\":\"archived-%d\",\"objects\":[]}", i);
+    expect_contents(slot, snapshot);
+  }
+  expect_contents(extra, rollback);
+  expect_contents(v6bak, current);
+  expect_contents(prev6, rollback);
+  remove_tree(dir);
+}
+
+static void rotation_preserves_newer_format_backups(void) {
+  g_autofree char *dir = root();
+  const struct {
+    int before, after;
+    const char *slot;
+  } cases[] = {{5, 5, ".bak"}, {5, 6, ".pre-v6.bak"},
+               {6, 6, ".v6.bak"}, {6, 5, ".v6.bak"}};
+  const char *future = "{\"version\":3000000000,\"id\":\"future\","
+                       "\"objects\":[{\"id\":\"x\",\"type\":\"future-shape\"}]}";
+  for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+    g_autofree char *path = g_strdup_printf("%s/drawing-%u.ldv.json", dir, i);
+    g_autofree char *slot = g_strconcat(path, cases[i].slot, NULL);
+    g_autofree char *archive = g_strconcat(path, ".bak.preserved", NULL);
+    g_autofree char *before = document(cases[i].before, "Before save");
+    g_autofree char *after = document(cases[i].after, "After save");
+    g_autoptr(GError) error = NULL;
+    g_assert_true(g_file_set_contents(path, before, -1, NULL));
+    g_assert_true(g_file_set_contents(slot, future, -1, NULL));
+    g_assert_true(doc_write_snapshot(path, after, &error));
+    g_assert_no_error(error);
+    expect_contents(path, after);
+    expect_contents(slot, future);
+    expect_contents(archive, before);
+  }
+  remove_tree(dir);
+}
+
+static void rotation_archives_displaced_drawing(void) {
+  g_autofree char *dir = root();
+  g_autofree char *path = g_build_filename(dir, "drawing.ldv.json", NULL);
+  g_autofree char *slot = g_strconcat(path, ".v6.bak", NULL);
+  g_autofree char *archive = g_strconcat(path, ".bak.preserved", NULL);
+  g_autofree char *before = document(6, "Before save");
+  g_autofree char *after = document(6, "After save");
+  const char *displaced = "{\"version\":6,\"id\":\"other\",\"objects\":[]}";
+  g_assert_true(g_file_set_contents(path, before, -1, NULL));
+  g_assert_true(g_file_set_contents(slot, displaced, -1, NULL));
+  g_assert_true(doc_write_snapshot(path, after, NULL));
+  expect_contents(path, after);
+  expect_contents(slot, before);
+  expect_contents(archive, displaced);
+  remove_tree(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -1684,5 +1795,11 @@ int main(int argc, char **argv) {
                   save_as_identity_and_version_range);
   g_test_add_func("/io/recovery-validates-and-preserves-distinct-bak",
                   recovery_validates_and_preserves_distinct_bak);
+  g_test_add_func("/io/recovery-archive-never-replaces",
+                  recovery_archive_never_replaces);
+  g_test_add_func("/io/rotation-preserves-newer-format-backups",
+                  rotation_preserves_newer_format_backups);
+  g_test_add_func("/io/rotation-archives-displaced-drawing",
+                  rotation_archives_displaced_drawing);
   return g_test_run();
 }

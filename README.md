@@ -268,8 +268,8 @@ Coordinates are world coordinates; zoom and panning never alter them.
     pre-upgrade format 1–5 bytes durably to `<path>.pre-v6.bak` and unlinks
     `<path>.bak` (with directory sync) **before** atomically committing the
     format-6 file. Subsequent format-6 saves rotate the previous format-6 copy
-    into `<path>.v6.bak` while leaving `<path>.pre-v6.bak` intact and keeping
-    `<path>.bak` absent.
+    into `<path>.v6.bak`. A backup from a newer SideSketch format stays in its
+    original slot. Saves archive the copy that would have used that slot.
   - **Explicit rollback to 1.0.x:** copy `<path>.pre-v6.bak` to a new
     `.ldv.json` path (or restore it over `<path>`) to reopen the pre-upgrade
     format 1–5 drawing in an older SideSketch release.
@@ -278,11 +278,12 @@ Coordinates are world coordinates; zoom and panning never alter them.
     `.v6.bak`, `.bak`, and `.pre-v6.bak`: revision numbers order backups of the
     same document ID, and backup timestamps (with `.bak > .v6.bak > .pre-v6.bak`
     recency tie-breaking) order backups across different document IDs left by
-    Save As replacements, preserving all valid backup bytes; format-6 `.bak`
-    migration validates the full drawing before replacing `.pre-v6.bak` or
-    `.v6.bak`, refuses to overwrite valid rollback files with invalid `.bak`
-    bytes, and preserves any distinct, readable `.bak` to `<path>.bak.preserved`
-    before unlinking `.bak`.
+    Save As replacements. Format-6 `.bak` migration validates the full drawing
+    before replacing a rollback copy. Save and recovery archive a backup that
+    would otherwise be discarded in favor of a different drawing. Archives use
+    `<path>.bak.preserved`, `<path>.bak.preserved-2`, and further unused numbered
+    names. To open an archive, copy it to a new `.ldv.json` path. Startup recovery
+    checks only the three active backup slots listed above.
     If the restored file cannot be saved, its contents remain open as dirty data
     for retry or Save As. Valid drawings using any newer integer format version
     (`> 6`, with no arbitrary upper cap) check their document version before

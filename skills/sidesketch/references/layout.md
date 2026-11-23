@@ -156,18 +156,20 @@ with a `rectangle` or `rounded` root, 4 ordered parts (`photo`, wrapping `text`
 - Saving a drawing in **format 6** (with roles or layouts) isolates its backups
   from `.bak` so an older `1.0.x` reader cannot auto-recover a legacy `.bak`
   over a format-6 file: the first upgrade writes the previous format 1–5 copy
-  durably to `<path>.pre-v6.bak` (validating the full drawing first so an
-  invalid `.bak` never replaces a valid rollback, comparing revisions only
-  within the same document ID, and preserving any distinct readable `.bak` to
-  `<path>.bak.preserved` before unlinking `.bak`), and repeated format-6 saves
-  rotate into `<path>.v6.bak`.
+  durably to `<path>.pre-v6.bak`, and repeated format-6 saves rotate into
+  `<path>.v6.bak`. Migration validates legacy `.bak` drawings before replacing
+  a rollback copy. Backups from newer formats keep their original slots.
+  When two different drawings compete for a slot, or a newer-format backup
+  occupies it, SideSketch archives the copy that would otherwise be lost. It
+  uses `<path>.bak.preserved` or the first unused numbered variant.
 - If a primary file is corrupt, startup recovery selects the newest valid backup
   across `.v6.bak`, `.bak`, and `.pre-v6.bak` (ordering revisions only within the
   same document ID and using backup timestamps across different Save As
   documents), while refusing recovery and returning `UNSUPPORTED_VERSION`
   across all future versions `> 6` regardless of shape schema.
 - To roll back explicitly for SideSketch `1.0.x`, copy `<path>.pre-v6.bak` to a
-  `.ldv.json` path and open that copy in the older binary.
+  `.ldv.json` path and open that copy in the older binary. Use the same copy
+  procedure to open an archived backup in a version that supports its format.
 - `open_canvas` strictly loads the target file without silently restoring any
   backup or substituting a blank canvas; valid drawings with format `> 6` check
   the document version before shape validation, return `UNSUPPORTED_VERSION`

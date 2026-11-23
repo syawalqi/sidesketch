@@ -269,7 +269,23 @@ gboolean file_target_read(FileTarget *t, gsize maximum, char **data,
     g_byte_array_unref(bytes);
   return ok;
 }
-gboolean file_target_commit(FileTarget *t, GError **error) {
+static gboolean publish_unique(FileTarget *t) {
+  if (renameat2(t->directory, t->temporary, t->directory, t->name,
+                RENAME_NOREPLACE) == 0)
+    return TRUE;
+  for (guint number = 2; errno == EEXIST && number != 0; number++) {
+    char *name = g_strdup_printf("%s-%u", t->name, number);
+    int rc = renameat2(t->directory, t->temporary, t->directory, name,
+                       RENAME_NOREPLACE);
+    int saved_errno = errno;
+    g_free(name);
+    if (rc == 0)
+      return TRUE;
+    errno = saved_errno;
+  }
+  return FALSE;
+}
+static gboolean commit_target(FileTarget *t, gboolean unique, GError **error) {
   if (t->fd < 0)
     return fail(error, "Output is not open for commit");
   if (!protected_target(t, error))
@@ -281,7 +297,8 @@ gboolean file_target_commit(FileTarget *t, GError **error) {
   if (close(fd) < 0)
     return fail(error, "Cannot close output: %s", g_strerror(errno));
   if (injected(IO_RENAME) ||
-      renameat(t->directory, t->temporary, t->directory, t->name) < 0)
+      !(unique ? publish_unique(t)
+               : renameat(t->directory, t->temporary, t->directory, t->name) == 0))
     return fail(error, "Cannot replace output: %s", g_strerror(errno));
   g_clear_pointer(&t->temporary, g_free);
   GError *local = NULL;
@@ -292,6 +309,12 @@ gboolean file_target_commit(FileTarget *t, GError **error) {
     return FALSE;
   }
   return TRUE;
+}
+gboolean file_target_commit(FileTarget *t, GError **error) {
+  return commit_target(t, FALSE, error);
+}
+gboolean file_target_commit_unique(FileTarget *t, GError **error) {
+  return commit_target(t, TRUE, error);
 }
 void file_target_free(FileTarget *t) {
   if (!t)
