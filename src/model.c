@@ -1412,17 +1412,14 @@ static gboolean shape_in_active_layout(Doc *d, const Shape *s) {
   return FALSE;
 }
 
-static gboolean doc_load_internal(Doc *d, const char *path, gboolean acquire_lock,
-                                 GError **error) {
-  GStatBuf info;
-  if (g_stat(path, &info) == 0 && info.st_size > LD_MAX_DOCUMENT)
-    return fail(error, "Document exceeds 32 MiB limit");
-  gchar *data = NULL;
-  gsize len = 0;
-  if (!g_file_get_contents(path, &data, &len, error))
-    return FALSE;
+static gboolean doc_load_bytes_internal(Doc *d, const char *data, gsize len,
+                                        char **take_data, const char *path,
+                                        gboolean acquire_lock, GError **error) {
+  if (!data)
+    return fail(error, "Empty JSON input");
   if (len > LD_MAX_DOCUMENT) {
-    g_free(data);
+    if (take_data)
+      g_clear_pointer(take_data, g_free);
     return fail(error, "Document exceeds 32 MiB limit");
   }
   LoadContext context = {
@@ -1446,7 +1443,8 @@ static gboolean doc_load_internal(Doc *d, const char *path, gboolean acquire_loc
       fail(error, "Empty JSON input");
   }
   g_object_unref(parser);
-  g_free(data);
+  if (take_data)
+    g_clear_pointer(take_data, g_free);
   /* Retain only the selected root objects array; other arrays are unknown
    * metadata. */
   LoadArray *loaded = NULL;
@@ -1639,11 +1637,28 @@ static gboolean doc_load_internal(Doc *d, const char *path, gboolean acquire_loc
   json_node_free(n);
   return TRUE;
 }
+static gboolean doc_load_internal(Doc *d, const char *path,
+                                  gboolean acquire_lock, GError **error) {
+  GStatBuf info;
+  if (g_stat(path, &info) == 0 && info.st_size > LD_MAX_DOCUMENT)
+    return fail(error, "Document exceeds 32 MiB limit");
+  gchar *data = NULL;
+  gsize len = 0;
+  if (!g_file_get_contents(path, &data, &len, error))
+    return FALSE;
+  gboolean ok = doc_load_bytes_internal(d, data, len, &data, path,
+                                        acquire_lock, error);
+  g_free(data);
+  return ok;
+}
 gboolean doc_load(Doc *d, const char *path, GError **error) {
   return doc_load_internal(d, path, TRUE, error);
 }
 gboolean doc_load_unlocked(Doc *d, const char *path, GError **error) {
   return doc_load_internal(d, path, FALSE, error);
+}
+gboolean doc_load_bytes(Doc *d, const char *data, gsize len, GError **error) {
+  return doc_load_bytes_internal(d, data, len, NULL, NULL, FALSE, error);
 }
 JsonArray *commands_new(void) { return json_array_new(); }
 void commands_add(JsonArray *a, JsonNode *n) { json_array_add_element(a, n); }

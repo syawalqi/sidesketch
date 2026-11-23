@@ -430,6 +430,107 @@ class RecoveryTests(unittest.TestCase):
                             if state:
                                 (SOCKET_DIR / f'live-{state["session"]}.sock').unlink(missing_ok=True)
 
+    def test_recovery_preserves_distinct_bak_when_v6bak_mtime_is_newer(self):
+        """Even if .v6.bak has a newer timestamp and wins recovery, distinct readable .bak bytes must survive in .bak.preserved."""
+        with tempfile.TemporaryDirectory(prefix='ss-rec-mtime-') as root:
+            root = Path(root)
+            source = root / 'replaced.ldv.json'
+            bak = Path(str(source) + '.bak')
+            v6bak = Path(str(source) + '.v6.bak')
+            prev6 = Path(str(source) + '.pre-v6.bak')
+            preserved = Path(str(source) + '.bak.preserved')
+
+            prev6.write_text(json.dumps({
+                'version': 5, 'id': 'old-drawing', 'name': 'Old drawing',
+                'revision': 49, 'objects': [],
+            }))
+            bak.write_text(json.dumps({
+                'version': 2, 'id': 'replacement-doc', 'name': 'Replacement drawing',
+                'revision': 1,
+                'objects': [{'id': 'r1', 'type': 'rectangle', 'x': 20, 'y': 20, 'w': 100, 'h': 50}],
+            }))
+            v6bak.write_text(json.dumps({
+                'version': 6, 'id': 'old-drawing', 'name': 'Old drawing',
+                'revision': 50,
+                'objects': [{'id': 'o1', 'type': 'rectangle', 'x': 10, 'y': 10, 'w': 60, 'h': 40, 'role': 'hero'}],
+            }))
+            source.write_text('{corrupt primary')
+            st = bak.stat()
+            os.utime(v6bak, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+
+            bak_sha = sha256(bak)
+            v6_sha = sha256(v6bak)
+            pre_sha = sha256(prev6)
+            env = os.environ | {'XDG_CONFIG_HOME': str(root / 'config'),
+                                'XDG_DATA_HOME': str(root / 'data')}
+            with (root / 'stderr').open('w+') as log:
+                process = subprocess.Popen([BIN, str(source)], env=env, stdout=subprocess.DEVNULL, stderr=log)
+                state = None
+                try:
+                    sock, state = find_app_socket(process.pid, time.monotonic() + 5)
+                    self.assertIsNotNone(state)
+                    self.assertEqual(state['id'], 'old-drawing')
+                    self.assertEqual(state['revision'], 50)
+                    self.assertFalse(bak.exists())
+                    self.assertTrue(preserved.exists())
+                    self.assertEqual(sha256(preserved), bak_sha)
+                    self.assertEqual(sha256(v6bak), v6_sha)
+                    self.assertEqual(sha256(prev6), pre_sha)
+                finally:
+                    if process.poll() is None:
+                        os.kill(process.pid, signal.SIGKILL)
+                    process.wait(timeout=3)
+                    if state:
+                        (SOCKET_DIR / f'live-{state["session"]}.sock').unlink(missing_ok=True)
+
+    def test_recovery_does_not_overwrite_valid_prev6bak_with_invalid_bak(self):
+        """An invalid .bak (unknown shape) must not overwrite valid .pre-v6.bak during format-6 recovery."""
+        with tempfile.TemporaryDirectory(prefix='ss-rec-invalid-bak-') as root:
+            root = Path(root)
+            source = root / 'original.ldv.json'
+            bak = Path(str(source) + '.bak')
+            v6bak = Path(str(source) + '.v6.bak')
+            prev6 = Path(str(source) + '.pre-v6.bak')
+            preserved = Path(str(source) + '.bak.preserved')
+
+            prev6.write_text(json.dumps({
+                'version': 5, 'id': 'original', 'name': 'Original',
+                'revision': 49, 'objects': [],
+            }))
+            v6bak.write_text(json.dumps({
+                'version': 6, 'id': 'original', 'name': 'Original',
+                'revision': 50,
+                'objects': [{'id': 'o1', 'type': 'rectangle', 'x': 10, 'y': 10, 'w': 60, 'h': 40, 'role': 'hero'}],
+            }))
+            bak.write_text(json.dumps({
+                'version': 5, 'id': 'original', 'name': 'Invalid Bak',
+                'revision': 51,
+                'objects': [{'id': 'u1', 'type': 'unrecognized-shape'}],
+            }))
+            source.write_text('{corrupt primary')
+            pre_sha = sha256(prev6)
+            v6_sha = sha256(v6bak)
+            env = os.environ | {'XDG_CONFIG_HOME': str(root / 'config'),
+                                'XDG_DATA_HOME': str(root / 'data')}
+            with (root / 'stderr').open('w+') as log:
+                process = subprocess.Popen([BIN, str(source)], env=env, stdout=subprocess.DEVNULL, stderr=log)
+                state = None
+                try:
+                    sock, state = find_app_socket(process.pid, time.monotonic() + 5)
+                    self.assertIsNotNone(state)
+                    self.assertEqual(state['id'], 'original')
+                    self.assertEqual(state['revision'], 50)
+                    self.assertFalse(bak.exists())
+                    self.assertFalse(preserved.exists())
+                    self.assertEqual(sha256(v6bak), v6_sha)
+                    self.assertEqual(sha256(prev6), pre_sha)
+                finally:
+                    if process.poll() is None:
+                        os.kill(process.pid, signal.SIGKILL)
+                    process.wait(timeout=3)
+                    if state:
+                        (SOCKET_DIR / f'live-{state["session"]}.sock').unlink(missing_ok=True)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

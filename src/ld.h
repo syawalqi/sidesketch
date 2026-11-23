@@ -289,6 +289,7 @@ JsonNode *doc_json(Doc *d);
 int doc_required_format(Doc *d);
 gboolean doc_load(Doc *d, const char *path, GError **error);
 gboolean doc_load_unlocked(Doc *d, const char *path, GError **error);
+gboolean doc_load_bytes(Doc *d, const char *data, gsize len, GError **error);
 gboolean doc_save(Doc *d, GError **error);
 gboolean doc_lock(Doc *d, const char *path, GError **error);
 gboolean doc_apply(Doc *d, JsonArray *commands, const char *actor,

@@ -156,10 +156,11 @@ with a `rectangle` or `rounded` root, 4 ordered parts (`photo`, wrapping `text`
 - Saving a drawing in **format 6** (with roles or layouts) isolates its backups
   from `.bak` so an older `1.0.x` reader cannot auto-recover a legacy `.bak`
   over a format-6 file: the first upgrade writes the previous format 1–5 copy
-  durably to `<path>.pre-v6.bak` (comparing revisions only within the same
-  document ID and otherwise preferring the active document's backup bytes) and
-  removes `<path>.bak` before committing the format-6 file, and repeated format-6
-  saves rotate into `<path>.v6.bak`.
+  durably to `<path>.pre-v6.bak` (validating the full drawing first so an
+  invalid `.bak` never replaces a valid rollback, comparing revisions only
+  within the same document ID, and preserving any distinct readable `.bak` to
+  `<path>.bak.preserved` before unlinking `.bak`), and repeated format-6 saves
+  rotate into `<path>.v6.bak`.
 - If a primary file is corrupt, startup recovery selects the newest valid backup
   across `.v6.bak`, `.bak`, and `.pre-v6.bak` (ordering revisions only within the
   same document ID and using backup timestamps across different Save As

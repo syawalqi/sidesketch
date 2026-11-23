@@ -279,7 +279,10 @@ Coordinates are world coordinates; zoom and panning never alter them.
     same document ID, and backup timestamps (with `.bak > .v6.bak > .pre-v6.bak`
     recency tie-breaking) order backups across different document IDs left by
     Save As replacements, preserving all valid backup bytes; format-6 `.bak`
-    migration applies the same document-identity rule before unlinking `.bak`.
+    migration validates the full drawing before replacing `.pre-v6.bak` or
+    `.v6.bak`, refuses to overwrite valid rollback files with invalid `.bak`
+    bytes, and preserves any distinct, readable `.bak` to `<path>.bak.preserved`
+    before unlinking `.bak`.
     If the restored file cannot be saved, its contents remain open as dirty data
     for retry or Save As. Valid drawings using any newer integer format version
     (`> 6`, with no arbitrary upper cap) check their document version before

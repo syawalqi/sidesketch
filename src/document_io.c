@@ -121,6 +121,160 @@ static gboolean write_sibling_bytes(FileTarget *target, const char *suffix,
   return ok;
 }
 
+static gboolean validate_snapshot_doc(const char *data, gsize length,
+                                      int *out_ver, guint64 *out_rev,
+                                      char **out_id, gboolean *out_future) {
+  if (out_ver)
+    *out_ver = 0;
+  if (out_rev)
+    *out_rev = 0;
+  if (out_id)
+    *out_id = NULL;
+  if (out_future)
+    *out_future = FALSE;
+  if (!data || strlen(data) != length)
+    return FALSE;
+  int meta_ver = 0;
+  if (parse_snapshot_meta(data, length, &meta_ver, NULL, NULL) &&
+      meta_ver > 6) {
+    if (out_ver)
+      *out_ver = meta_ver;
+    if (out_future)
+      *out_future = TRUE;
+    return FALSE;
+  }
+  Doc *probe = doc_new("Backup probe");
+  gboolean ok = doc_load_bytes(probe, data, length, NULL);
+  if (ok) {
+    if (out_ver)
+      *out_ver = probe->format;
+    if (out_rev)
+      *out_rev = probe->rev;
+    if (out_id)
+      *out_id = g_strdup(probe->id);
+  }
+  doc_free(probe);
+  return ok;
+}
+
+static gboolean preserve_distinct_backup(FileTarget *target, const char *data,
+                                         gsize length, const char *doc_id,
+                                         guint64 rev, GError **error) {
+  for (int i = 0; i < 16; i++) {
+    char *suffix =
+        i == 0 ? g_strdup(".bak.preserved")
+               : g_strdup_printf(".bak.preserved-%d", i + 1);
+    char *existing = NULL;
+    gsize existing_len = 0;
+    GError *read_err = NULL;
+    gboolean read_ok = file_target_read_sibling(target, suffix, LD_MAX_DOCUMENT,
+                                                &existing, &existing_len,
+                                                &read_err);
+    if (!read_ok) {
+      g_clear_error(&read_err);
+      g_free(suffix);
+      continue;
+    }
+    if (!existing) {
+      gboolean ok = write_sibling_bytes(target, suffix, data, length, error);
+      g_free(suffix);
+      return ok;
+    }
+    if (existing_len == length && memcmp(existing, data, length) == 0) {
+      g_free(existing);
+      g_free(suffix);
+      return TRUE;
+    }
+    char *ex_id = NULL;
+    guint64 ex_rev = 0;
+    gboolean ex_future = FALSE;
+    gboolean ex_valid = validate_snapshot_doc(existing, existing_len, NULL,
+                                              &ex_rev, &ex_id, &ex_future);
+    g_free(existing);
+    if (!ex_future &&
+        (!ex_valid || (g_strcmp0(ex_id, doc_id) == 0 && rev > ex_rev))) {
+      g_free(ex_id);
+      gboolean ok = write_sibling_bytes(target, suffix, data, length, error);
+      g_free(suffix);
+      return ok;
+    }
+    if (ex_valid && g_strcmp0(ex_id, doc_id) == 0 && rev <= ex_rev) {
+      g_free(ex_id);
+      g_free(suffix);
+      return TRUE;
+    }
+    g_free(ex_id);
+    g_free(suffix);
+  }
+  return write_sibling_bytes(target, ".bak.preserved-extra", data, length,
+                             error);
+}
+
+static gboolean migrate_or_preserve_legacy_bak(FileTarget *target,
+                                               const char *target_id,
+                                               gboolean wrote_pre,
+                                               gboolean wrote_v6,
+                                               gboolean preserve_backup,
+                                               GError **error) {
+  char *leg = NULL;
+  gsize leg_len = 0;
+  if (!file_target_read_sibling(target, ".bak", LD_MAX_DOCUMENT, &leg,
+                                &leg_len, error))
+    return FALSE;
+  if (!leg)
+    return TRUE;
+  FileMtime leg_mtime = sibling_mtime(target, ".bak");
+  int leg_ver = 0;
+  guint64 leg_rev = 0;
+  char *leg_id = NULL;
+  gboolean leg_future = FALSE;
+  gboolean leg_valid = validate_snapshot_doc(leg, leg_len, &leg_ver, &leg_rev,
+                                             &leg_id, &leg_future);
+  if (leg_future) {
+    g_free(leg_id);
+    g_free(leg);
+    return TRUE;
+  }
+  gboolean ok = TRUE;
+  if (leg_valid && leg_ver >= 1 && leg_ver <= 6) {
+    const char *slot_suffix = (leg_ver == 6) ? ".v6.bak" : ".pre-v6.bak";
+    gboolean wrote_slot = (leg_ver == 6) ? wrote_v6 : wrote_pre;
+    char *slot_bytes = NULL;
+    gsize slot_len = 0;
+    int slot_ver = 0;
+    guint64 slot_rev = 0;
+    char *slot_id = NULL;
+    gboolean slot_future = FALSE;
+    FileMtime slot_mtime = sibling_mtime(target, slot_suffix);
+    gboolean slot_valid =
+        file_target_read_sibling(target, slot_suffix, LD_MAX_DOCUMENT,
+                                 &slot_bytes, &slot_len, NULL) &&
+        slot_bytes &&
+        validate_snapshot_doc(slot_bytes, slot_len, &slot_ver, &slot_rev,
+                              &slot_id, &slot_future);
+    gboolean replace =
+        !slot_future &&
+        should_replace_slot(leg_id, leg_rev, leg_mtime, slot_valid, slot_ver,
+                            slot_id, slot_rev, slot_mtime, wrote_slot,
+                            preserve_backup, target_id);
+    if (replace) {
+      ok = write_sibling_bytes(target, slot_suffix, leg, leg_len, error);
+    } else if (!slot_valid || g_strcmp0(leg_id, slot_id) != 0) {
+      /* Preserve any distinct, readable .bak whose document is not already
+       * stored in the rollback slot before unlinking .bak. */
+      ok = preserve_distinct_backup(target, leg, leg_len, leg_id, leg_rev,
+                                    error);
+    }
+    g_free(slot_bytes);
+    g_free(slot_id);
+  }
+  g_free(leg_id);
+  g_free(leg);
+  if (ok)
+    ok = file_target_unlink_sibling(target, ".bak", error);
+  return ok;
+}
+
 static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
                                      int target_format, const char *target_id,
                                      gboolean preserve_backup, GError **error) {
@@ -137,7 +291,9 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
   gsize length = 0;
   if (ok && !preserve_backup)
     ok = file_target_read(target, LD_MAX_DOCUMENT, &old, &length, error);
-  int old_ver = (ok && old) ? parse_snapshot_version(old, length) : 0;
+  int old_ver = 0;
+  if (ok && old)
+    validate_snapshot_doc(old, length, &old_ver, NULL, NULL, NULL);
   if (ok && target_format >= 6) {
     /* Format-6 saves keep backups at .v6.bak and pre-upgrade legacy saves at
      * .pre-v6.bak, and remove any legacy .bak BEFORE committing format 6 so an
@@ -151,62 +307,9 @@ static gboolean write_snapshot_parts(const char *path, GPtrArray *parts,
       ok = write_sibling_bytes(target, ".pre-v6.bak", old, length, error);
       wrote_pre = ok;
     }
-    if (ok) {
-      char *leg = NULL;
-      gsize leg_len = 0;
-      ok = file_target_read_sibling(target, ".bak", LD_MAX_DOCUMENT, &leg,
-                                    &leg_len, error);
-      if (ok && leg) {
-        FileMtime leg_mtime = sibling_mtime(target, ".bak");
-        int leg_ver = 0;
-        guint64 leg_rev = 0;
-        char *leg_id = NULL;
-        gboolean leg_valid = parse_snapshot_meta(leg, leg_len, &leg_ver,
-                                                 &leg_rev, &leg_id);
-        gboolean keep_legacy = leg_valid && leg_ver > 6;
-        if (leg_valid && leg_ver >= 1 && leg_ver <= 5) {
-          char *pre = NULL;
-          gsize pre_len = 0;
-          int pre_ver = 0;
-          guint64 pre_rev = 0;
-          char *pre_id = NULL;
-          FileMtime pre_mtime = sibling_mtime(target, ".pre-v6.bak");
-          gboolean pre_valid =
-              file_target_read_sibling(target, ".pre-v6.bak", LD_MAX_DOCUMENT,
-                                       &pre, &pre_len, NULL) &&
-              pre &&
-              parse_snapshot_meta(pre, pre_len, &pre_ver, &pre_rev, &pre_id);
-          g_free(pre);
-          if (should_replace_slot(leg_id, leg_rev, leg_mtime, pre_valid,
-                                  pre_ver, pre_id, pre_rev, pre_mtime,
-                                  wrote_pre, preserve_backup, target_id))
-            ok = write_sibling_bytes(target, ".pre-v6.bak", leg, leg_len,
-                                     error);
-          g_free(pre_id);
-        } else if (leg_valid && leg_ver == 6) {
-          char *v6 = NULL;
-          gsize v6_len = 0;
-          int v6_ver = 0;
-          guint64 v6_rev = 0;
-          char *v6_id = NULL;
-          FileMtime v6_mtime = sibling_mtime(target, ".v6.bak");
-          gboolean v6_valid =
-              file_target_read_sibling(target, ".v6.bak", LD_MAX_DOCUMENT, &v6,
-                                       &v6_len, NULL) &&
-              v6 && parse_snapshot_meta(v6, v6_len, &v6_ver, &v6_rev, &v6_id);
-          g_free(v6);
-          if (should_replace_slot(leg_id, leg_rev, leg_mtime, v6_valid, v6_ver,
-                                  v6_id, v6_rev, v6_mtime, wrote_v6,
-                                  preserve_backup, target_id))
-            ok = write_sibling_bytes(target, ".v6.bak", leg, leg_len, error);
-          g_free(v6_id);
-        }
-        g_free(leg_id);
-        if (ok && !keep_legacy)
-          ok = file_target_unlink_sibling(target, ".bak", error);
-      }
-      g_free(leg);
-    }
+    if (ok)
+      ok = migrate_or_preserve_legacy_bak(target, target_id, wrote_pre,
+                                          wrote_v6, preserve_backup, error);
   } else if (ok && !preserve_backup) {
     if (old_ver >= 1 && old_ver <= 5)
       ok = write_sibling_bytes(target, ".bak", old, length, error);

@@ -1568,6 +1568,98 @@ static void save_as_identity_and_version_range(void) {
   g_free(dir);
 }
 
+static void recovery_validates_and_preserves_distinct_bak(void) {
+  char *dir = g_dir_make_tmp("ss-bak-preserve-io-XXXXXX", NULL);
+  char *path = g_build_filename(dir, "probe.ldv.json", NULL);
+  char *bak = g_strconcat(path, ".bak", NULL);
+  char *v6bak = g_strconcat(path, ".v6.bak", NULL);
+  char *prev6 = g_strconcat(path, ".pre-v6.bak", NULL);
+  char *preserved = g_strconcat(path, ".bak.preserved", NULL);
+
+  /* Case 1: .v6.bak (old-drawing f6 rev 50) has a newer timestamp than valid
+   * distinct .bak (replacement f2 rev 1) while .pre-v6.bak holds old-drawing f5
+   * rev 49. Recovery must preserve replacement .bak bytes in .bak.preserved
+   * before unlinking .bak. */
+  const char *pre_json =
+      "{\"version\":5,\"id\":\"old-drawing\",\"name\":\"Old\",\"revision\":49,"
+      "\"objects\":[]}";
+  const char *v6_json =
+      "{\"version\":6,\"id\":\"old-drawing\",\"name\":\"Old\",\"revision\":50,"
+      "\"objects\":[{\"id\":\"s1\",\"type\":\"rectangle\",\"x\":10,\"y\":10,"
+      "\"w\":60,\"h\":40,\"role\":\"hero\"}]}";
+  const char *rep_json =
+      "{\"version\":2,\"id\":\"replacement-doc\",\"name\":\"Replacement\","
+      "\"revision\":1,\"objects\":[{\"id\":\"r1\",\"type\":\"rectangle\","
+      "\"x\":20,\"y\":20,\"w\":80,\"h\":50,\"label\":\"Keep Me\"}]}";
+
+  g_assert_true(g_file_set_contents(prev6, pre_json, -1, NULL));
+  g_assert_true(g_file_set_contents(bak, rep_json, -1, NULL));
+  g_assert_true(g_file_set_contents(v6bak, v6_json, -1, NULL));
+  g_assert_true(g_file_set_contents(path, "{corrupt", -1, NULL));
+
+  struct stat st;
+  g_assert_cmpint(stat(bak, &st), ==, 0);
+  struct timespec times[2] = {st.st_atim, st.st_mtim};
+  times[1].tv_sec += 2;
+  g_assert_cmpint(utimensat(AT_FDCWD, v6bak, times, 0), ==, 0);
+
+  GError *err = NULL;
+  gboolean saved = FALSE;
+  Doc *rec = doc_recover(path, &saved, &err);
+  g_assert_nonnull(rec);
+  g_assert_no_error(err);
+  g_assert_true(saved);
+  g_assert_cmpstr(rec->id, ==, "old-drawing");
+  g_assert_cmpuint(rec->rev, ==, 50);
+  doc_free(rec);
+
+  expect_exists(bak, FALSE);
+  expect_exists(preserved, TRUE);
+  expect_contents(preserved, rep_json);
+  expect_contents(prev6, pre_json);
+  expect_contents(v6bak, v6_json);
+
+  /* Case 2: Invalid .bak (valid metadata rev 51, unknown shape) must NOT
+   * overwrite valid .pre-v6.bak (rev 49) during format-6 recovery write. */
+  g_unlink(preserved);
+  const char *orig_pre =
+      "{\"version\":5,\"id\":\"original\",\"name\":\"Orig\",\"revision\":49,"
+      "\"objects\":[]}";
+  const char *orig_v6 =
+      "{\"version\":6,\"id\":\"original\",\"name\":\"Orig\",\"revision\":50,"
+      "\"objects\":[{\"id\":\"s1\",\"type\":\"rectangle\",\"x\":10,\"y\":10,"
+      "\"w\":60,\"h\":40,\"role\":\"hero\"}]}";
+  const char *bad_bak =
+      "{\"version\":5,\"id\":\"original\",\"name\":\"Bad Bak\",\"revision\":51,"
+      "\"objects\":[{\"id\":\"u1\",\"type\":\"unrecognized-shape\"}]}";
+  g_assert_true(g_file_set_contents(prev6, orig_pre, -1, NULL));
+  g_assert_true(g_file_set_contents(v6bak, orig_v6, -1, NULL));
+  g_assert_true(g_file_set_contents(bak, bad_bak, -1, NULL));
+  g_assert_true(g_file_set_contents(path, "{corrupt", -1, NULL));
+
+  saved = FALSE;
+  rec = doc_recover(path, &saved, &err);
+  g_assert_nonnull(rec);
+  g_assert_no_error(err);
+  g_assert_true(saved);
+  g_assert_cmpstr(rec->id, ==, "original");
+  g_assert_cmpuint(rec->rev, ==, 50);
+  doc_free(rec);
+
+  expect_exists(bak, FALSE);
+  expect_exists(preserved, FALSE);
+  expect_contents(prev6, orig_pre);
+  expect_contents(v6bak, orig_v6);
+
+  g_free(path);
+  g_free(bak);
+  g_free(v6bak);
+  g_free(prev6);
+  g_free(preserved);
+  remove_tree(dir);
+  g_free(dir);
+}
+
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
   g_test_add_func("/io/backup-formats-upgrades", backups);
@@ -1590,5 +1682,7 @@ int main(int argc, char **argv) {
                   recovery_prefers_newest_revision_and_preserves_bytes);
   g_test_add_func("/io/save-as-identity-and-version-range",
                   save_as_identity_and_version_range);
+  g_test_add_func("/io/recovery-validates-and-preserves-distinct-bak",
+                  recovery_validates_and_preserves_distinct_bak);
   return g_test_run();
 }
