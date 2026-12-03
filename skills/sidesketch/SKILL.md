@@ -24,6 +24,17 @@ offline image alone:
   visible editor or reuses that exact file's current canvas, including unsaved
   edits. Do not rebuild its objects into a new document to simulate opening.
   See [connection.md](references/connection.md) for examples and failures.
+- **Viewer vs. full app:** when the user asks you to *open* SideSketch (new or
+  saved file), use `create_canvas` / `open_canvas` (or `sidesketch-viewer` in a
+  CLI fallback), which launches the lightweight Wayland `sidesketch-viewer` by
+  default (Select `V`, Draw `D`/`P`, pan/zoom, full live MCP support—no GTK
+  panels or interactive Play mode). Only request the full GTK 4 app
+  (`SIDESKETCH_FULL_EDITOR=1` or launching `sidesketch` directly) when the user
+  explicitly asks for the full editor, inspector panels, or interactive
+  Prototype Play mode. When the user asks you to use an *already-open*
+  SideSketch window, discover it with `list_canvases` and edit that session
+  as-is—it is most likely the full GTK 4 app, and all 17 MCP tools work
+  identically on both.
 - Verify that discovery/inspection identifies the ready editor and document.
   If the window is currently showing the **Home** screen (`state_page` reports
   `"start_screen": true`), read-only inspection leaves Home visible while

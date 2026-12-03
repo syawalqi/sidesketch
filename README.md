@@ -48,9 +48,18 @@ sidesketch
 sidesketch /path/to/drawing.ldv.json
 ```
 
-The application launcher entry is **SideSketch**. The installed executable
-is `~/.local/bin/sidesketch`. Build artifacts are separate from the installed
-app; measurements and verification are recorded in `VALIDATION.md`.
+The application launcher entry is **SideSketch**. `make install` installs both
+`~/.local/bin/sidesketch` (the complete GTK 4 editor + MCP/bridge CLI) and
+`~/.local/bin/sidesketch-viewer` (a lightweight Wayland SHM + Cairo live viewer
+with no GTK 4 or GPU/VRAM dependency). Launching `sidesketch` directly opens the
+full GTK 4 app; on Wayland, MCP `create_canvas` / `open_canvas` launches sibling
+`sidesketch-viewer` by default (set `SIDESKETCH_FULL_EDITOR=1` to open the full
+GTK 4 editor instead). The viewer supports **Select** (`V`), **Draw** (`D`/`P`),
+cursor-centered scroll zoom, drag pan, Fit (`F`/`0`), Dark/Light (`T`), Grid
+(`G`), Save (`Ctrl+S`), and Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), while sharing the
+exact same Cairo renderer and all 17 MCP tools. Build artifacts are separate
+from the installed app; measurements and verification are recorded in
+`VALIDATION.md`.
 
 SideSketch was previously named LazyDraw Desktop. The old `lazydraw-desktop`
 command remains a symlink to `sidesketch`, so existing command references keep
@@ -110,6 +119,7 @@ need Python 3 and installed fonts. The pinned CI workflow
 ```sh
 make -j2
 make check-headless  # core, file I/O, protocol, discovery and HTML compiler
+make test-viewer     # lightweight Wayland viewer SHM, MCP, and fallback checks
 make check           # complete normal suite; needs a working desktop display
 GSK_RENDERER=cairo make -j2 check-sanitize  # address/undefined/float-cast-overflow checks; display required
 make check-clients   # optional: installed Codex/Hermes/OpenCode host adapters

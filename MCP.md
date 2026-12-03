@@ -62,6 +62,11 @@ select it for matching requests when installed with implicit invocation enabled.
 
 1. Call `list_canvases`, `create_canvas` for a separate empty drawing, or
    `open_canvas` with an absolute path to resume a saved drawing (0.5.2+).
+   On Wayland, `create_canvas` and `open_canvas` launch the lightweight sibling
+   `sidesketch-viewer` by default (`SIDESKETCH_FULL_EDITOR=1` opens the full
+   GTK 4 `sidesketch` editor instead). `list_canvases` discovers both
+   `sidesketch-viewer` and already-open full GTK 4 `sidesketch` windows, and
+   all 17 tools work identically on both.
 2. Copy the returned `canvas` object into subsequent tool calls. It contains
    `session`, `document`, `generation`, and `revision`.
 3. Inspect the intended canvas, then compose or edit in atomic batches.
