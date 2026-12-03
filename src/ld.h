@@ -2,7 +2,16 @@
 #include "file_io.h"
 #include "visual.h"
 #include <gio/gunixsocketaddress.h>
+#ifdef SIDESKETCH_NO_GTK
+#include <cairo.h>
+#include <pango/pangocairo.h>
+typedef void GtkWidget;
+typedef struct {
+  int x, y, width, height;
+} GdkRectangle;
+#else
 #include <gtk/gtk.h>
+#endif
 #include <json-glib/json-glib.h>
 #include <math.h>
 

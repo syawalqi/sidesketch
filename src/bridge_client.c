@@ -1024,6 +1024,35 @@ static JsonNode *open_canvas_find(const char *path, GPid pid, GError **error) {
   }
 }
 static gboolean open_canvas_cancelled(void) { return cancelled(); }
+static char *resolve_canvas_executable(GError **error) {
+  char *self = g_file_read_link("/proc/self/exe", error);
+  if (!self)
+    return NULL;
+  const char *force_full = g_getenv("SIDESKETCH_FULL_EDITOR");
+  if (force_full && !strcmp(force_full, "1"))
+    return self;
+  const char *override = g_getenv("SIDESKETCH_VIEWER_BIN");
+  if (override && *override && access(override, X_OK) == 0) {
+    g_free(self);
+    return g_strdup(override);
+  }
+  char *base = g_path_get_basename(self);
+  gboolean is_san = g_str_has_suffix(base, "-sanitize");
+  g_free(base);
+  const char *wl = g_getenv("WAYLAND_DISPLAY");
+  if (!is_san && wl && *wl) {
+    char *dir = g_path_get_dirname(self);
+    char *viewer = g_build_filename(dir, "sidesketch-viewer", NULL);
+    g_free(dir);
+    if (access(viewer, X_OK) == 0) {
+      g_free(self);
+      return viewer;
+    }
+    g_free(viewer);
+  }
+  return self;
+}
+
 static JsonNode *open_canvas_remote(JsonObject *args, GError **error) {
   const char *input = jstr(args, "path", "");
   if (!g_path_is_absolute(input)) {
@@ -1051,7 +1080,7 @@ static JsonNode *open_canvas_remote(JsonObject *args, GError **error) {
                 "retrying");
     goto done;
   }
-  char *exe = g_file_read_link("/proc/self/exe", error);
+  char *exe = resolve_canvas_executable(error);
   if (!exe)
     goto done;
   gchar *argv[] = {exe, "--open-existing", path, NULL};
@@ -1150,7 +1179,7 @@ static JsonNode *agent_remote_inner(const char *tool, JsonObject *args,
       fail(error, "Canvas name must not be empty");
       return NULL;
     }
-    char *exe = g_file_read_link("/proc/self/exe", error);
+    char *exe = resolve_canvas_executable(error);
     if (!exe)
       return NULL;
     gchar *argv[] = {exe, "--new", (char *)name, NULL};

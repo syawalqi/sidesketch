@@ -17,13 +17,18 @@ HTML_SOURCES = src/html_compile.c src/svg.c src/text.c src/visual.c
 HTML_HEADERS = src/svg.h src/text.h src/visual.h
 HTML_FLAGS = $(shell pkg-config --cflags $(HTML_PKGS))
 HTML_LIBS = $(shell pkg-config --libs $(HTML_PKGS)) -lm
+VIEWER_PKGS = wayland-client wayland-cursor xkbcommon pangocairo gio-unix-2.0 json-glib-1.0
+VIEWER_FLAGS = $(shell pkg-config --cflags $(VIEWER_PKGS)) -Isrc -Ibuild -DSIDESKETCH_NO_GTK
+VIEWER_LIBS = $(shell pkg-config --libs $(VIEWER_PKGS)) -lz -lm
+VIEWER_SOURCES = src/viewer.c $(CORE_SOURCES) src/bridge.c src/agent.c
+XDG_SHELL_XML = $(shell pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
 GTK4_PKGS = gtk4 pangocairo gio-unix-2.0 json-glib-1.0
 GTK4_FLAGS = $(shell pkg-config --cflags $(GTK4_PKGS)) -Isrc
 GTK4_LIBS = $(shell pkg-config --libs $(GTK4_PKGS)) -lz -lm
 OBJECTS = $(SOURCES:src/%.c=build/%.o)
 SANITIZERS = -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-omit-frame-pointer
 
-all: build/sidesketch build/sidesketch-html
+all: build/sidesketch build/sidesketch-html build/sidesketch-viewer
 build/%.o: src/%.c Makefile
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -33,6 +38,15 @@ build/sidesketch: $(OBJECTS)
 build/sidesketch-html: $(HTML_SOURCES) $(HTML_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) $(HTML_FLAGS) $(HTML_SOURCES) $(HTML_LIBS) -o $@
+build/xdg-shell-client-protocol.h: Makefile
+	@mkdir -p build
+	wayland-scanner client-header $(XDG_SHELL_XML) $@
+build/xdg-shell-protocol.c: Makefile
+	@mkdir -p build
+	wayland-scanner private-code $(XDG_SHELL_XML) $@
+build/sidesketch-viewer: $(VIEWER_SOURCES) build/xdg-shell-client-protocol.h build/xdg-shell-protocol.c $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) $(VIEWER_FLAGS) $(VIEWER_SOURCES) build/xdg-shell-protocol.c $(VIEWER_LIBS) -o $@
 
 build/test: tests/test.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
@@ -154,9 +168,11 @@ check-sanitize: build/test-visual-sanitize build/sidesketch-html-sanitize build/
 check-clients: all
 	python3 tests/client_smoke.py
 
-install: build/sidesketch build/sidesketch-html
+install: build/sidesketch build/sidesketch-html build/sidesketch-viewer
 	install -Dm755 build/sidesketch $(HOME)/.local/bin/sidesketch
 	strip $(HOME)/.local/bin/sidesketch
+	install -Dm755 build/sidesketch-viewer $(HOME)/.local/bin/sidesketch-viewer
+	strip $(HOME)/.local/bin/sidesketch-viewer
 	install -Dm755 build/sidesketch-html $(HOME)/.local/libexec/sidesketch-html
 	strip $(HOME)/.local/libexec/sidesketch-html
 	ln -sfn sidesketch $(HOME)/.local/bin/lazydraw-desktop

@@ -1,10 +1,10 @@
 #include "ld.h"
 #include "text.h"
 static void source(cairo_t *c, const char *hex, double alpha) {
-  GdkRGBA color;
-  if (!gdk_rgba_parse(&color, hex))
-    gdk_rgba_parse(&color, "#83baff");
-  cairo_set_source_rgba(c, color.red, color.green, color.blue, alpha);
+  VisualColor color;
+  if (!visual_color_parse(hex, &color))
+    visual_color_parse("#83baff", &color);
+  cairo_set_source_rgba(c, color.r, color.g, color.b, alpha);
 }
 static Point anchor(Shape *s, Point toward) {
   Point vector;
@@ -188,8 +188,8 @@ static cairo_user_data_key_t background_key;
 void render_background(cairo_t *c, const char *background) {
   cairo_set_user_data(c, &background_key, (void *)background, NULL);
 }
-static double luminance(GdkRGBA color) {
-  double rgb[] = {color.red, color.green, color.blue};
+static double luminance(VisualColor color) {
+  double rgb[] = {color.r, color.g, color.b};
   for (int i = 0; i < 3; i++)
     rgb[i] =
         rgb[i] <= .04045 ? rgb[i] / 12.92 : pow((rgb[i] + .055) / 1.055, 2.4);
@@ -201,30 +201,31 @@ static const char *label_color(cairo_t *c, Shape *s) {
   const char *background = cairo_get_user_data(c, &background_key);
   if (!background)
     background = "#191e26";
-  GdkRGBA bg, fill;
-  gdk_rgba_parse(&bg, background);
+  VisualColor bg = {0}, fill = {0};
+  if (!visual_color_parse(background, &bg))
+    visual_color_parse("#191e26", &bg);
   if (visual_has_gradient(s->visual)) {
-    VisualColor c = visual_center_color(s->visual);
-    double alpha = c.a * s->fill_opacity;
-    bg.red = bg.red * (1 - alpha) + c.r * alpha;
-    bg.green = bg.green * (1 - alpha) + c.g * alpha;
-    bg.blue = bg.blue * (1 - alpha) + c.b * alpha;
-  } else if (strcmp(s->fill, "none") && gdk_rgba_parse(&fill, s->fill)) {
-    bg.red = bg.red * (1 - s->fill_opacity) + fill.red * s->fill_opacity;
-    bg.green = bg.green * (1 - s->fill_opacity) + fill.green * s->fill_opacity;
-    bg.blue = bg.blue * (1 - s->fill_opacity) + fill.blue * s->fill_opacity;
+    VisualColor vc = visual_center_color(s->visual);
+    double alpha = vc.a * s->fill_opacity;
+    bg.r = bg.r * (1 - alpha) + vc.r * alpha;
+    bg.g = bg.g * (1 - alpha) + vc.g * alpha;
+    bg.b = bg.b * (1 - alpha) + vc.b * alpha;
+  } else if (strcmp(s->fill, "none") && visual_color_parse(s->fill, &fill)) {
+    bg.r = bg.r * (1 - s->fill_opacity) + fill.r * s->fill_opacity;
+    bg.g = bg.g * (1 - s->fill_opacity) + fill.g * s->fill_opacity;
+    bg.b = bg.b * (1 - s->fill_opacity) + fill.b * s->fill_opacity;
   }
   double value = luminance(bg);
   if (!strcmp(s->type, "text")) {
-    GdkRGBA stroke;
-    gdk_rgba_parse(&stroke, s->stroke);
+    VisualColor stroke = {0};
+    visual_color_parse(s->stroke, &stroke);
     double foreground = luminance(stroke);
     if ((MAX(value, foreground) + .05) / (MIN(value, foreground) + .05) >= 4.5)
       return s->stroke;
   }
-  GdkRGBA dark, light;
-  gdk_rgba_parse(&dark, "#191e26");
-  gdk_rgba_parse(&light, "#edf2f8");
+  VisualColor dark = {0}, light = {0};
+  visual_color_parse("#191e26", &dark);
+  visual_color_parse("#edf2f8", &light);
   double dark_contrast =
       (MAX(value, luminance(dark)) + .05) / (MIN(value, luminance(dark)) + .05);
   double light_contrast = (MAX(value, luminance(light)) + .05) /

@@ -113,12 +113,12 @@ static void paint_export(cairo_t *c, Doc *d, ExportOptions *o, double x,
       o->theme && !strcmp(o->theme, "light") ? "#ffffff" : "#191e26";
   if (strcmp(background, "canvas") && strcmp(background, "transparent"))
     color = background;
-  GdkRGBA bg;
-  if (!gdk_rgba_parse(&bg, color))
-    gdk_rgba_parse(&bg, "#191e26");
+  VisualColor bg;
+  if (!visual_color_parse(color, &bg))
+    visual_color_parse("#191e26", &bg);
   render_background(c, color);
   if (strcmp(background, "transparent")) {
-    cairo_set_source_rgb(c, bg.red, bg.green, bg.blue);
+    cairo_set_source_rgb(c, bg.r, bg.g, bg.b);
     cairo_paint(c);
   }
   if (o->frame) {
@@ -134,8 +134,8 @@ static void paint_export(cairo_t *c, Doc *d, ExportOptions *o, double x,
       pango_layout_set_text(l, labels[i], -1);
       pango_layout_set_width(l, MAX(1, w - 48) * PANGO_SCALE);
       pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_END);
-      cairo_set_source_rgb(c, bg.red > .5 ? .1 : .94, bg.red > .5 ? .1 : .95,
-                           bg.red > .5 ? .1 : .97);
+      cairo_set_source_rgb(c, bg.r > .5 ? .1 : .94, bg.r > .5 ? .1 : .95,
+                           bg.r > .5 ? .1 : .97);
       cairo_move_to(c, 24, i ? total - legend : 8);
       pango_cairo_show_layout(c, l);
       g_object_unref(l);
@@ -355,8 +355,8 @@ gboolean export_image_options(Doc *d, const char *path, ExportOptions *o,
       !strcmp(o->theme ? o->theme : "dark", "light") ? "#ffffff" : "#191e26";
   if (strcmp(background, "canvas") && strcmp(background, "transparent"))
     color = background;
-  GdkRGBA bg;
-  if (!gdk_rgba_parse(&bg, color))
+  VisualColor bg;
+  if (!strcmp(color, "none") || !visual_color_parse(color, &bg))
     return fail(error, "Invalid export background");
   FileTarget *target = file_target_open(path, d->path, error);
   if (!target)
