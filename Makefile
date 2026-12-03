@@ -21,7 +21,12 @@ VIEWER_PKGS = wayland-client wayland-cursor xkbcommon pangocairo gio-unix-2.0 js
 VIEWER_FLAGS = $(shell pkg-config --cflags $(VIEWER_PKGS)) -Isrc -Ibuild -DSIDESKETCH_NO_GTK
 VIEWER_LIBS = $(shell pkg-config --libs $(VIEWER_PKGS)) -lz -lm
 VIEWER_SOURCES = src/viewer.c $(CORE_SOURCES) src/bridge.c src/agent.c
-XDG_SHELL_XML = $(shell pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
+WP_DIR = $(shell pkg-config --variable=pkgdatadir wayland-protocols)
+XDG_SHELL_XML = $(WP_DIR)/stable/xdg-shell/xdg-shell.xml
+FRAC_SCALE_XML = $(WP_DIR)/staging/fractional-scale/fractional-scale-v1.xml
+VIEWPORTER_XML = $(WP_DIR)/stable/viewporter/viewporter.xml
+VIEWER_PROTO_H = build/xdg-shell-client-protocol.h build/fractional-scale-v1-client-protocol.h build/viewporter-client-protocol.h
+VIEWER_PROTO_C = build/xdg-shell-protocol.c build/fractional-scale-v1-protocol.c build/viewporter-protocol.c
 GTK4_PKGS = gtk4 pangocairo gio-unix-2.0 json-glib-1.0
 GTK4_FLAGS = $(shell pkg-config --cflags $(GTK4_PKGS)) -Isrc
 GTK4_LIBS = $(shell pkg-config --libs $(GTK4_PKGS)) -lz -lm
@@ -44,9 +49,21 @@ build/xdg-shell-client-protocol.h: Makefile
 build/xdg-shell-protocol.c: Makefile
 	@mkdir -p build
 	wayland-scanner private-code $(XDG_SHELL_XML) $@
-build/sidesketch-viewer: $(VIEWER_SOURCES) build/xdg-shell-client-protocol.h build/xdg-shell-protocol.c $(NATIVE_HEADERS) Makefile
+build/fractional-scale-v1-client-protocol.h: Makefile
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(LDFLAGS) $(VIEWER_FLAGS) $(VIEWER_SOURCES) build/xdg-shell-protocol.c $(VIEWER_LIBS) -o $@
+	wayland-scanner client-header $(FRAC_SCALE_XML) $@
+build/fractional-scale-v1-protocol.c: Makefile
+	@mkdir -p build
+	wayland-scanner private-code $(FRAC_SCALE_XML) $@
+build/viewporter-client-protocol.h: Makefile
+	@mkdir -p build
+	wayland-scanner client-header $(VIEWPORTER_XML) $@
+build/viewporter-protocol.c: Makefile
+	@mkdir -p build
+	wayland-scanner private-code $(VIEWPORTER_XML) $@
+build/sidesketch-viewer: $(VIEWER_SOURCES) $(VIEWER_PROTO_H) $(VIEWER_PROTO_C) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) $(VIEWER_FLAGS) $(VIEWER_SOURCES) $(VIEWER_PROTO_C) $(VIEWER_LIBS) -o $@
 
 build/test: tests/test.c $(CORE_SOURCES) $(NATIVE_HEADERS) Makefile
 	@mkdir -p build
@@ -134,6 +151,12 @@ build/test-ui-sanitize: tests/ui.c $(SOURCES) $(NATIVE_HEADERS) Makefile
 build/sidesketch-html-sanitize: $(HTML_SOURCES) $(HTML_HEADERS) Makefile
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $(HTML_FLAGS) $(HTML_SOURCES) $(HTML_LIBS) -o $@
+build/sidesketch-viewer-sanitize: $(VIEWER_SOURCES) $(VIEWER_PROTO_H) $(VIEWER_PROTO_C) $(NATIVE_HEADERS) Makefile
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(LDFLAGS) $(SANITIZERS) $(VIEWER_FLAGS) $(VIEWER_SOURCES) $(VIEWER_PROTO_C) $(VIEWER_LIBS) -o $@
+
+test-viewer: build/sidesketch build/sidesketch-viewer build/sidesketch-html
+	python3 tests/viewer_check.py
 
 check-headless: all
 	$(MAKE) test
@@ -204,4 +227,4 @@ install: build/sidesketch build/sidesketch-html build/sidesketch-viewer
 	update-mime-database $(HOME)/.local/share/mime
 clean:
 	rm -rf build
-.PHONY: all test test-ui check check-headless check-sanitize check-clients install clean
+.PHONY: all test test-ui test-viewer check check-headless check-sanitize check-clients install clean
